@@ -29,12 +29,13 @@ pub enum Setting {
     WindowsPrograms,
     WindowsPath,
     CudaRuntime,
+    Proxy,
 }
 
 use Setting::*;
 
 impl Setting {
-    pub const ALL: [Setting; 10] = [
+    pub const ALL: [Setting; 11] = [
         DefaultUser,
         BootCommand,
         HostName,
@@ -45,6 +46,7 @@ impl Setting {
         WindowsPrograms,
         WindowsPath,
         CudaRuntime,
+        Proxy,
     ];
 
     /// What the `dsl` command, the settings app and the file on the host call it.
@@ -60,6 +62,7 @@ impl Setting {
             WindowsPrograms => "windows-programs",
             WindowsPath => "windows-path",
             CudaRuntime => "cuda-runtime",
+            Proxy => "proxy",
         }
     }
 
@@ -81,6 +84,8 @@ impl Setting {
             WindowsPath => ("interop", "appendWindowsPath"),
             // WSL has the section, and nothing like it in there.
             CudaRuntime => ("gpu", "cudaRuntime"),
+            // WSL has it in the file of the host's, for all of its distributions.
+            Proxy => ("network", "autoProxy"),
         }
     }
 
@@ -143,6 +148,7 @@ impl Settings {
             WindowsPrograms => self.windows_programs = Some(switch(value)?),
             WindowsPath => self.windows_path = Some(switch(value)?),
             CudaRuntime => self.cuda_runtime = Some(switch(value)?),
+            Proxy => self.proxy = Some(switch(value)?),
         }
         Ok(())
     }
@@ -161,6 +167,7 @@ impl Settings {
             WindowsPrograms => word(self.windows_programs),
             WindowsPath => word(self.windows_path),
             CudaRuntime => word(self.cuda_runtime),
+            Proxy => word(self.proxy),
         }
     }
 
@@ -193,6 +200,12 @@ pub fn host_name_of(id: &str, settings: &Settings, host: Option<&str>) -> String
     (settings.host_name.clone())
         .or_else(host)
         .unwrap_or_else(|| id.replace(['.', JOINS], "-"))
+}
+
+/// What the host's SSH calls the system `id`: a `+` stands for something else in the names that editors make
+/// of it.
+pub fn ssh_name(id: &str) -> String {
+    format!("{}.dsl", id.replace(JOINS, "."))
 }
 
 /// `settings` of a desktop with files of its own, which is added to a distribution: one that was
@@ -232,6 +245,7 @@ pub fn effective(chosen: &Settings, first: &Settings, sandbox: bool) -> Settings
         windows_programs: Some(programs),
         windows_path: Some(programs && opens(chosen.windows_path, first.windows_path)),
         cuda_runtime: own(chosen.cuda_runtime, first.cuda_runtime),
+        proxy: own(chosen.proxy, first.proxy),
     }
 }
 
@@ -239,25 +253,18 @@ pub fn effective(chosen: &Settings, first: &Settings, sandbox: bool) -> Settings
 /// line for each setting that DSL does not have or whose value it cannot take.
 pub fn read(text: &str) -> (Settings, Vec<String>) {
     let (mut settings, mut wrong) = (Settings::default(), Vec::new());
-    let mut section = String::new();
-    for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with(['#', ';']) {
-            continue;
-        }
-        if let Some(name) = line.strip_prefix('[').and_then(|rest| rest.split_once(']')) {
-            section = name.0.trim().to_owned();
-            continue;
-        }
-        let Some((key, value)) = line.split_once('=') else {
-            wrong.push(format!("{} is no setting", shown(line)));
-            continue;
+    for line in lines(text) {
+        let (section, key, value) = match line {
+            Ok(line) => line,
+            Err(why) => {
+                wrong.push(why);
+                continue;
+            }
         };
-        let (key, value) = (key.trim(), plain(value));
         let name = shown(&format!("{section}.{key}"));
         let known = Setting::ALL.into_iter().find(|one| {
             let (of, called) = one.in_file();
-            of.eq_ignore_ascii_case(&section) && called.eq_ignore_ascii_case(key)
+            of.eq_ignore_ascii_case(&section) && called.eq_ignore_ascii_case(&key)
         });
         match known {
             None => wrong.push(format!("{name} is not a setting of DSL's")),
@@ -271,6 +278,27 @@ pub fn read(text: &str) -> (Settings, Vec<String>) {
         }
     }
     (settings, wrong)
+}
+
+/// The settings in a file such as `/etc/wsl.conf`: the section, the key and the value of each, or what is
+/// wrong with a line.
+pub fn lines(text: &str) -> Vec<Result<(String, String, String), String>> {
+    let (mut all, mut section) = (Vec::new(), String::new());
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with(['#', ';']) {
+            continue;
+        }
+        if let Some(name) = line.strip_prefix('[').and_then(|rest| rest.split_once(']')) {
+            section = name.0.trim().to_owned();
+            continue;
+        }
+        all.push(match line.split_once('=') {
+            Some((key, value)) => Ok((section.clone(), key.trim().to_owned(), plain(value))),
+            None => Err(format!("{} is no setting", shown(line))),
+        });
+    }
+    all
 }
 
 /// A name of the guest's as a line of the log may have it.
@@ -370,6 +398,17 @@ mod tests {
         assert_eq!(runs(&nothing, &first).cuda_runtime, Some(false));
         let chosen = of(&[(CudaRuntime, "on")]);
         assert_eq!(runs(&chosen, &first).cuda_runtime, Some(true));
+    }
+
+    #[test]
+    fn l_fr27_a_distribution_goes_by_the_hosts_proxy_unless_it_says_otherwise() {
+        let runs = |chosen: &Settings, first: &Settings| effective(chosen, first, false).proxy;
+        let nothing = Settings::default();
+        assert_eq!(runs(&nothing, &nothing), Some(true));
+        let (first, wrong) = read("[network]\nautoProxy=false\n");
+        assert_eq!((wrong.len(), runs(&nothing, &first)), (0, Some(false)));
+        assert_eq!(runs(&of(&[(Proxy, "on")]), &first), Some(true));
+        assert_eq!(runs(&of(&[(Proxy, "off")]), &nothing), Some(false));
     }
 
     #[test]

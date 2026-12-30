@@ -19,16 +19,26 @@ mod cuda;
 #[path = "../../../host/cuda/src/driver.rs"]
 #[allow(dead_code)]
 mod driver;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod file_systems;
 #[path = "../../graphics/additions.rs"]
 mod graphics;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod jobs;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod names_disk;
 mod parts;
 mod shown;
 
 #[cfg(target_os = "linux")]
+#[path = "attached.linux.rs"]
+mod attached;
+#[cfg(target_os = "linux")]
 #[path = "carry.linux.rs"]
 mod carry;
+#[cfg(target_os = "linux")]
+#[path = "devices.linux.rs"]
+mod devices;
 #[cfg(target_os = "linux")]
 #[path = "disks.linux.rs"]
 mod disks;
@@ -39,6 +49,9 @@ mod distribution;
 #[path = "export.linux.rs"]
 mod export;
 #[cfg(target_os = "linux")]
+#[path = "formats.linux.rs"]
+mod formats;
+#[cfg(target_os = "linux")]
 #[path = "init.linux.rs"]
 mod init;
 #[cfg(target_os = "linux")]
@@ -47,6 +60,9 @@ mod live;
 #[cfg(target_os = "linux")]
 #[path = "programs.linux.rs"]
 mod programs;
+#[cfg(target_os = "linux")]
+#[path = "proxy.linux.rs"]
+mod proxy;
 #[cfg(target_os = "linux")]
 #[path = "services.linux.rs"]
 mod services;
@@ -70,6 +86,7 @@ fn main() {
         _ => match (std::env::args().nth(1), std::env::args().nth(2)) {
             (Some(word), Some(id)) if word == distribution::MOUNT => distribution::mount_main(&id),
             (Some(word), Some(id)) if word == export::EXPORT => export::main(&id),
+            (Some(word), _) if word == attached::DISK => attached::main(),
             _ => init::main(),
         },
     }

@@ -84,6 +84,19 @@ impl Disk {
     }
 }
 
+/// Has the disk `name` there, which is somebody else's: the host lends it by the folder `folder`.
+pub fn attach(name: &str, folder: &str, only_read: bool) -> io::Result<()> {
+    let how = if only_read { "attach-read" } else { "attach" };
+    let asked = format!("{how} {name}={folder}/disk");
+    std::fs::write(Path::new(HOSTED).join("add"), asked)
+}
+
+/// Lets go of the disk `name`, which has all that was written to it when this returns. The error is of the
+/// kind [`io::ErrorKind::ResourceBusy`] while it is in use, and it stays then.
+pub fn detach(name: &str) -> io::Result<()> {
+    std::fs::write(Path::new(HOSTED).join("remove"), name)
+}
+
 /// Closes the disks of `id`. The error is of the kind [`io::ErrorKind::ResourceBusy`] while one is in
 /// use, which then stays.
 pub fn remove(id: &str) -> io::Result<()> {

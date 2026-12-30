@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use dsl_integration_protocol::{ChangeFeatures, Installed, Starts};
 use dsx_files::feature_store::Looks;
-use dsx_files::folder::{is_same_volume, Bringing, Offered};
+use dsx_files::folder::{is_same_volume, Bringing, LentDisk, Offered};
 use dsx_process::admissions::Admissions;
 use dsx_window::notice_waiting;
 
@@ -299,6 +299,17 @@ impl Held {
         for folder in gone {
             brings.remove(&folder.name);
         }
+    }
+
+    /// Lends the kernel a disk of the host's by the folder `name` ([`crate::disks`]).
+    pub fn lend_disk(&self, name: &str, disk: LentDisk) -> Result<(), String> {
+        let lent = self.offered.lend_disk(name, disk);
+        lent.map_err(|why| format!("the kernel does not take the disk: {why}"))
+    }
+
+    /// Takes it back. The kernel's process has it no longer when this returns.
+    pub fn take_disk(&self, name: &str) {
+        self.offered.remove(name);
     }
 
     fn now(&self) -> MutexGuard<'_, BTreeMap<String, Vec<Folder>>> {

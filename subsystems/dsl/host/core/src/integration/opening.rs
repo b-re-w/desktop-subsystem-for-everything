@@ -9,25 +9,31 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::Instant;
 
+use dsl_base_protocol::types::Variable;
 use dsl_integration_protocol::{
-    answer, decode, encode, send, Apps, Body, ChangeShares, DistributionMemory, MemoryUse, OpenApp,
-    OpenShell, Opened, ServeFiles, ShareFolder, TellApps, UseDefaultUser,
+    answer, decode, encode, program_name, send, Apps, AskPath, Body, BringDisk, ChangeShares,
+    DiskMounted, DistributionMemory, MemoryUse, MountDisk, OpenApp, OpenLink, OpenShell, Opened,
+    PathTold, ServeFiles, ShareFolder, TellApps, UseDefaultUser,
 };
 #[cfg(windows)]
 use dsl_integration_protocol::{OpenWindow, WindowProgram};
 use dsx_api::answers::{Answers, Owed};
 use dsx_transport::{Connection, FrameSender};
+use dsx_window::links::{HostBrowser, LinkGate, LinkOpener, LINKS_PER_WINDOW, LINK_WINDOW};
 
 #[cfg(windows)]
 use super::app_programs::AppPrograms;
 use super::menu::Menu;
 use super::shares::Sharing;
-use super::{lock, say, BUILD};
+use super::{is_sandbox, lock, say, BUILD};
+use crate::disks::rights;
 use crate::power::Power;
 use crate::session::{NoStart, Session};
 use crate::shells;
 use crate::systems::kernel_of;
+use crate::windows::paths::Paths;
 
 /// The guest of one kernel.
 #[derive(Default)]
@@ -50,8 +56,25 @@ pub struct Opening {
     /// By the kernel, from when it is about to start until it is gone.
     guests: Mutex<BTreeMap<String, Guest>>,
     came: Condvar,
+    /// Opens the links of programs whose distribution has no browser.
+    browser: Mutex<Box<dyn LinkOpener>>,
+    /// What holds back a program that opens many at once.
+    gate: Mutex<LinkGate>,
     /// What lets go of a distribution's file server, which serves as one user.
     file_servers: Mutex<BTreeMap<String, LetGo>>,
+}
+
+/// Why no link of a program is opened now, if none is.
+fn refused(gate: &mut LinkGate, is_sandbox: bool) -> Option<String> {
+    if is_sandbox {
+        return Some("a sandbox opens nothing on the host".into());
+    }
+    (!gate.allow(Instant::now())).then(|| {
+        format!(
+            "more than {LINKS_PER_WINDOW} links in {} seconds; this one is not opened",
+            LINK_WINDOW.as_secs()
+        )
+    })
 }
 
 pub type LetGo = Box<dyn Fn() + Send + Sync>;
@@ -75,6 +98,8 @@ impl Opening {
             answers,
             guests: Mutex::default(),
             came: Condvar::new(),
+            browser: Mutex::new(Box::new(HostBrowser)),
+            gate: Mutex::default(),
             file_servers: Mutex::default(),
         }
     }
@@ -97,7 +122,7 @@ impl Opening {
     }
 
     /// The first program of `kernel`'s guest, until it goes away.
-    pub fn serve_guest(&self, kernel: &str, mut connection: Box<dyn Connection>) {
+    pub fn serve_guest(self: &Arc<Self>, kernel: &str, mut connection: Box<dyn Connection>) {
         if let Err(why) = answer(&mut *connection, BUILD) {
             return say(&format!("the guest is turned away: {why}"));
         }
@@ -125,6 +150,8 @@ impl Opening {
                         let _ = asked.send(opened.error);
                     }
                 }
+                Ok(Some(Body::OpenLink(asked))) => self.open_link(kernel, asked),
+                Ok(Some(Body::AskPath(asked))) => self.tell_path(kernel, asked),
                 Ok(_) => {}
                 Err(why) => {
                     say(&format!("the guest is not understood: {why}"));
@@ -153,6 +180,63 @@ impl Opening {
         }
         #[cfg(not(windows))]
         drop(told);
+    }
+
+    /// Tells the first program of `kernel`'s guest something, when it is there.
+    fn tell_guest(&self, kernel: &str, body: Body) {
+        let mut guests = lock(&self.guests);
+        let guest = guests.get_mut(kernel);
+        if let Some((_, sender)) = guest.and_then(|guest| guest.sender.as_mut()) {
+            let _ = sender.send(&encode(body));
+        }
+    }
+
+    /// What a path of the host's or a place of the guest's is on the other side.
+    fn tell_path(&self, kernel: &str, asked: AskPath) {
+        let paths = Paths::new(self.shares.state());
+        let told = if asked.to_host {
+            paths.to_host(&asked.distribution, &asked.path)
+        } else {
+            paths.to_guest(&asked.distribution, &asked.path)
+        };
+        let (path, error) = match told {
+            Ok(path) => (path, String::new()),
+            Err(why) => (String::new(), why),
+        };
+        let request = asked.request;
+        let told = PathTold {
+            request,
+            path,
+            error,
+        };
+        self.tell_guest(kernel, Body::PathTold(told));
+    }
+
+    /// Opens a link for a program of the guest's and says how it went. The host's shell may take a while, so that is on
+    /// a thread which ends with it: the guest says other things meanwhile.
+    fn open_link(self: &Arc<Self>, kernel: &str, asked: OpenLink) {
+        let request = asked.request;
+        let told = move |own: &Opening, kernel: &str, error: String| {
+            if !error.is_empty() {
+                say(&format!(
+                    "a link of {} is not opened: {error}",
+                    asked.distribution
+                ));
+            }
+            own.tell_guest(kernel, Body::Opened(Opened { request, error }));
+        };
+        if let Some(why) = refused(&mut lock(&self.gate), is_sandbox()) {
+            return told(self, kernel, why);
+        }
+        let (own, of) = (Arc::clone(self), kernel.to_owned());
+        let run = move || {
+            let opened = lock(&own.browser).open(&asked.url);
+            told(&own, &of, opened.err().unwrap_or_default());
+        };
+        if let Err(why) = std::thread::Builder::new().name("link".into()).spawn(run) {
+            let error = why.to_string();
+            self.tell_guest(kernel, Body::Opened(Opened { request, error }));
+        }
     }
 
     /// An entry of the start menu, or the `dsl` command. What it asks for is answered before the service
@@ -207,6 +291,11 @@ impl Opening {
                 return;
             }
             Ok(Some(Body::OpenShell(asked))) => return self.shell(connection, owed, asked),
+            Ok(Some(Body::MountDisk(asked))) => return self.mount(connection, owed, &asked),
+            Ok(Some(Body::UnmountDisk(asked))) => {
+                let done = self.power.unmount_disks(&asked.disk);
+                (asked.request, done.map_err(NoStart::from))
+            }
             Ok(Some(Body::AskMemory(asked))) => {
                 let used = self.memory(asked.request);
                 let _ = send(&mut *connection, Body::MemoryUse(used));
@@ -293,6 +382,11 @@ impl Opening {
     /// Opens a shell, which has the connection for itself from then on.
     fn shell(&self, mut connection: Box<dyn Connection>, owed: Owed, asked: OpenShell) {
         let request = asked.request;
+        let variables = asked.variables.into_iter().map(|one| Variable {
+            name: one.name,
+            value: one.value,
+            places: one.places,
+        });
         let opened = self.power.shell(dsl_base_protocol::types::OpenShell {
             distribution: asked.distribution,
             user: asked.user,
@@ -302,6 +396,7 @@ impl Opening {
             pty: asked.pty,
             folder: asked.folder,
             folder_or_home: asked.folder_or_home,
+            variables: variables.collect(),
             ..Default::default()
         });
         let (shell, error) = match opened {
@@ -358,6 +453,41 @@ impl Opening {
         let _ = send(&mut *connection, Body::Opened(opened));
     }
 
+    /// Has a distribution run, and then gives it a disk. The user may be asked for an administrator's rights by
+    /// the program at the other end meanwhile, for which the service's end does not wait.
+    fn mount(&self, mut connection: Box<dyn Connection>, owed: Owed, asked: &MountDisk) {
+        let request = asked.request;
+        let error = match self.power.start_and_wait(&asked.distribution) {
+            Ok(()) => String::new(),
+            Err(NoStart::Ends(_)) => return self.session.wait_until_stopped(),
+            Err(NoStart::Refused(why)) => why,
+        };
+        let runs = error.is_empty();
+        let told = send(&mut *connection, Body::Opened(Opened { request, error }));
+        drop(owed);
+        if !runs || told.is_err() {
+            return;
+        }
+        let state = self.power.state.clone();
+        let mounted = self.power.mount_disk(asked, |_| {
+            rights::wait_for(&state, |place, key| {
+                let (place, key) = (place.to_owned(), key.to_vec());
+                send(&mut *connection, Body::BringDisk(BringDisk { place, key }))
+                    .map_err(|why| why.to_string())?;
+                let said = connection.recv(None).map_err(|why| why.to_string())?;
+                match decode(&said) {
+                    Ok(Some(Body::DiskBrought(_))) => Ok(()),
+                    _ => Err("nobody brought the disk".to_owned()),
+                }
+            })
+        });
+        let mounted = mounted.unwrap_or_else(|error| DiskMounted {
+            error,
+            ..DiskMounted::default()
+        });
+        let _ = send(&mut *connection, Body::DiskMounted(mounted));
+    }
+
     fn memory(&self, request: u64) -> MemoryUse {
         let used = self.power.memory().into_iter();
         let distributions = used.map(|one| DistributionMemory {
@@ -404,6 +534,11 @@ impl Opening {
             })?;
         }
         self.start(&asked.distribution)?;
+        // Its first process is made while the guest hears of it.
+        self.power.app_opens(
+            &asked.distribution,
+            &program_name(&asked.distribution, &asked.app),
+        );
         asked.user = self.power.default_user(&asked.distribution);
         let distribution = asked.distribution.clone();
         Ok(self.ask_and_wait(&distribution, |request| {
@@ -564,6 +699,21 @@ mod tests {
     use dsl_integration_protocol::greet;
     use dsx_transport::memory::connection_pair;
 
+    /// What a kernel is told.
+    #[derive(Clone, Default)]
+    struct Orders(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Orders {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
     /// A service of its own state, in which `ubuntu` sees nothing of the host's.
     fn opening(name: &str) -> (Arc<Opening>, std::path::PathBuf) {
         let state = std::env::temp_dir().join(format!("dsl-opening-{}-{name}", std::process::id()));
@@ -633,6 +783,8 @@ mod tests {
     #[test]
     fn lfr5_an_entry_waits_for_the_guest_and_hears_how_it_went() {
         let (opening, state) = opening("waits");
+        let orders = Orders::default();
+        opening.power.kernel("ubuntu").orders.runs(orders.clone());
         // Nobody runs yet: the entry waits for the guest to come.
         let waits = entry(&opening, asked(&["https://example.org/a b"]));
         let (mut guest, theirs) = connection_pair();
@@ -646,6 +798,9 @@ mod tests {
         };
         assert_eq!(open.files, ["https://example.org/a b"]);
         assert_eq!(open.user, "root");
+        // The kernel heard of it before the guest did.
+        let said = String::from_utf8(orders.0.lock().unwrap().clone()).unwrap();
+        assert_eq!(said, "opens\n");
         let opened = Opened {
             request: open.request,
             error: "no".into(),
@@ -660,6 +815,53 @@ mod tests {
         assert!(!waits.join().unwrap().is_empty());
         serving.join().unwrap();
         std::fs::remove_dir_all(state).unwrap();
+    }
+
+    struct Recorded(mpsc::Sender<String>);
+
+    impl LinkOpener for Recorded {
+        fn open(&mut self, url: &str) -> Result<(), String> {
+            self.0.send(url.to_owned()).map_err(|why| why.to_string())
+        }
+    }
+
+    #[test]
+    fn l_fr24_a_link_is_opened_on_the_host_and_its_program_hears_that() {
+        let (opening, state) = opening("links");
+        let (opens, opened) = mpsc::channel();
+        *lock(&opening.browser) = Box::new(Recorded(opens));
+        let (mut guest, theirs) = connection_pair();
+        let serving = {
+            let opening = Arc::clone(&opening);
+            std::thread::spawn(move || opening.serve_guest("ubuntu", Box::new(theirs)))
+        };
+        greet(&mut guest, "guest").unwrap();
+        let link = OpenLink {
+            request: 3,
+            distribution: "ubuntu".into(),
+            url: "https://example.com/".into(),
+        };
+        send(&mut guest, Body::OpenLink(link)).unwrap();
+        let Some(Body::Opened(answer)) = decode(&guest.recv(None).unwrap()).unwrap() else {
+            panic!("the guest was not answered");
+        };
+        assert_eq!(answer.request, 3);
+        // On a host of the guest's own system it is a sandbox, which opens nothing.
+        assert_eq!(answer.error.is_empty(), !is_sandbox());
+        assert_eq!(opened.try_recv().is_ok(), !is_sandbox());
+        drop(guest);
+        serving.join().unwrap();
+        std::fs::remove_dir_all(state).unwrap();
+    }
+
+    #[test]
+    fn l_fr24_a_sandbox_and_a_flood_open_nothing_on_the_host() {
+        let mut gate = LinkGate::default();
+        assert!(refused(&mut gate, true).is_some());
+        for _ in 0..LINKS_PER_WINDOW {
+            assert_eq!(refused(&mut gate, false), None);
+        }
+        assert!(refused(&mut gate, false).is_some());
     }
 
     #[test]

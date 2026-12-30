@@ -55,7 +55,7 @@ PROGRAMS = {
         "host": ["dsl-host-core", "dsl-host-cuda", "dsl-host-kernel"],
         "windows": ["dsl-setup-actions", "dsl-gfx"],
         "guest": ["dsl-init", "dsl-integration", "dsl-run"],
-        "distribution": ["dsl-compositor", "dsl-guest-cuda", "dsl-guest-nvml"],
+        "distribution": ["dsl-compositor", "dsl-guest-cuda", "dsl-guest-nvml", "dsl-guest-cuda-manager", "dsl-guest-cuda-services"],
     },
     # On the other hosts the settings app is no Rust program.
     "apps/settings/linux": {"linux": ["dsx-settings"]},

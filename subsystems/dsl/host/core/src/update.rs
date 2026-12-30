@@ -250,7 +250,9 @@ pub fn run(state: &Path, words: &[&str]) -> Result<(), String> {
         }
         ["--check", "--json"] => {
             let newest = newer()?.map(|list| list.version);
-            let answer = serde_json::json!({ "version": running, "newer": newest });
+            // Whoever installs it is asked first when it shuts something down.
+            let stops = newest.is_some() && Runs::now(state).any();
+            let answer = serde_json::json!({ "version": running, "newer": newest, "stops": stops });
             println!("{answer}");
             Ok(())
         }
@@ -276,8 +278,7 @@ pub fn run(state: &Path, words: &[&str]) -> Result<(), String> {
 fn install(state: &Path, list: &ProgramManifest, may_stop: bool) -> Result<(), String> {
     let mut consent = Consent {
         given: may_stop,
-        // A service that does not understand this program runs as well.
-        runs: &|| Service::connect(state).map_or(true, |service| service.is_some()),
+        runs: &|| Runs::now(state),
         ask: &ask,
     };
     // Before the download, so that nobody waits for it to be asked.
@@ -296,10 +297,51 @@ fn install(state: &Path, list: &ProgramManifest, may_stop: bool) -> Result<(), S
     done
 }
 
+/// The program that runs while a user's distributions do.
+const SERVICE: &str = if cfg!(windows) {
+    "dsl-hostd.exe"
+} else {
+    "dsl-hostd"
+};
+
+/// Whose distributions run. An update replaces the programs of every user of the computer, so it shuts
+/// them all down.
+#[derive(Clone, Copy)]
+struct Runs {
+    own: bool,
+    others: bool,
+}
+
+impl Runs {
+    fn now(state: &Path) -> Runs {
+        // A service that does not understand this program runs as well.
+        let own = Service::connect(state).map_or(true, |service| service.is_some());
+        let all = dsx_setup::running::count(SERVICE).unwrap_or_else(|why| {
+            eprintln!("dsl: whether another user's distributions run is not known: {why}");
+            0
+        });
+        let others = all > usize::from(own);
+        Runs { own, others }
+    }
+
+    fn any(self) -> bool {
+        self.own || self.others
+    }
+
+    /// Who they are, for a sentence that goes on with what they do.
+    fn whose(self) -> &'static str {
+        match (self.own, self.others) {
+            (true, true) => "Your distributions and those of another user of this computer",
+            (false, true) => "Distributions of another user of this computer",
+            _ => "Your distributions",
+        }
+    }
+}
+
 /// Whether the distributions that run may be shut down, which only the user says.
 struct Consent<'a> {
     given: bool,
-    runs: &'a dyn Fn() -> bool,
+    runs: &'a dyn Fn() -> Runs,
     /// Asks the user; `None` when nobody is there to answer.
     ask: &'a dyn Fn(&str) -> Result<Option<bool>, String>,
 }
@@ -308,18 +350,25 @@ impl Consent<'_> {
     /// Setup shuts them down itself, once the administrator approved it, so nothing is shut down
     /// here.
     fn stop(&mut self) -> Result<(), String> {
-        if self.given || !(self.runs)() {
+        if self.given {
             return Ok(());
         }
-        match (self.ask)("Your distributions run. Shut them down and update DSL? [y/N] ")? {
+        let runs = (self.runs)();
+        if !runs.any() {
+            return Ok(());
+        }
+        let whose = runs.whose();
+        match (self.ask)(&format!(
+            "{whose} run. Shut them down and update DSL? [y/N] "
+        ))? {
             Some(true) => {
                 self.given = true;
                 Ok(())
             }
             Some(false) => Err("DSL was not updated, and the distributions run on".to_owned()),
-            None => Err("your distributions run, and an update shuts them down: \
-                         `dsl update --stop`"
-                .to_owned()),
+            None => Err(format!(
+                "{whose} run, and an update shuts them down: `dsl update --stop`"
+            )),
         }
     }
 }
@@ -493,7 +542,10 @@ mod tests {
             };
             let mut consent = Consent {
                 given,
-                runs: &|| runs,
+                runs: &|| Runs {
+                    own: runs,
+                    others: false,
+                },
                 ask: &ask,
             };
             let done = consent.stop().and_then(|()| consent.stop());
@@ -504,6 +556,35 @@ mod tests {
         assert_eq!(with(false, true, Some(true)), (true, 1));
         assert_eq!(with(false, true, Some(false)), (false, 1));
         assert_eq!(with(false, true, None), (false, 1));
+    }
+
+    #[test]
+    fn l_fr17_who_updates_is_told_that_another_users_distributions_run() {
+        let said = |own, others, answer| {
+            let asked = Cell::new(String::new());
+            let ask = |question: &str| {
+                asked.set(question.to_owned());
+                Ok(answer)
+            };
+            let mut consent = Consent {
+                given: false,
+                runs: &|| Runs { own, others },
+                ask: &ask,
+            };
+            let done = consent.stop();
+            (asked.take(), done)
+        };
+        for own in [false, true] {
+            let (asked, done) = said(own, true, Some(false));
+            assert!(asked.contains("another user"), "{asked}");
+            assert_eq!(asked.contains("Your"), own, "{asked}");
+            assert!(done.is_err());
+            // Nobody is there to ask, so nothing of theirs is shut down.
+            let why = said(own, true, None).1.unwrap_err();
+            assert!(why.contains("another user") && why.contains("dsl update --stop"));
+        }
+        assert!(!said(true, false, Some(true)).0.contains("another"));
+        assert_eq!(said(false, false, None), (String::new(), Ok(())));
     }
 
     #[test]

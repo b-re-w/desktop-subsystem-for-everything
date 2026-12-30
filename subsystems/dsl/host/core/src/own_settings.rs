@@ -22,8 +22,8 @@ pub use dsl_base_protocol::types::Settings;
 
 use crate::integration::shares::{Chosen, ALL_DRIVES};
 use crate::integration::{is_sandbox, shares};
-use crate::layout;
 use crate::systems::kernel_of;
+use crate::{layout, ssh};
 
 /// What the name of a file ends with until it takes the place of the one before.
 const NEW: &str = "new";
@@ -145,7 +145,11 @@ pub fn choose(state: &Path, id: &str, setting: Setting, value: Option<&str>) -> 
         .map(|line| format!("{line}\n"))
         .collect();
     dsx_files::file_write::replace_on_disk(&path, (others + &line).as_bytes(), NEW)
-        .map_err(|why| format!("{}: {why}", path.display()))
+        .map_err(|why| format!("{}: {why}", path.display()))?;
+    if setting == Setting::DefaultUser {
+        ssh::follow_or_say(state);
+    }
+    Ok(())
 }
 
 /// Keeps what the guest read in the distribution's own file, for the settings app and for the next
@@ -160,7 +164,10 @@ pub fn keep_first(state: &Path, id: &str, read: &Settings) -> io::Result<()> {
         return Ok(());
     }
     // The guest sends it again at each start, so nothing waits for the disk.
-    dsx_files::file_write::replace_in_new_folder(&path, text.as_bytes(), NEW)
+    dsx_files::file_write::replace_in_new_folder(&path, text.as_bytes(), NEW)?;
+    // Its file may name another default user.
+    ssh::follow_or_say(state);
+    Ok(())
 }
 
 #[cfg(test)]

@@ -122,6 +122,9 @@ $parts = @(
     "cuda\libcusolver.so.11"        # and systems of equations
     "cuda\libcusolver.so.12"
     "cuda\dsl-audit.so"             # what has them take it instead of one they come with
+    "cuda\dsl-again.so"             # the same for programs started in a container later
+    "cuda\dsl-gpu"                  # what a container finds as nvidia-smi
+    "cuda\dsl-cuda-services"        # finds the services that come with a runtime of their own
     "graphics\libvulkan_dsl.so"     # the Vulkan driver of a distribution's programs
     "x-server\Xwayland"             # shows the X11 apps of a distribution without an X server
     "x-server\xkbcomp"              # reads the keyboards' layouts for it

@@ -489,7 +489,7 @@ fn run() -> io::Result<()> {
                         .spawn(move || this.serve(&pipe, more))?;
                 }
                 // The service has those itself.
-                LineKind::Shared => {}
+                LineKind::Shared | LineKind::Manager => {}
             }
         } else if kind == ANSWER {
             let mut bytes = vec![0; second as usize];

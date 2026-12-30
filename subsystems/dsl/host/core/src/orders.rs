@@ -45,6 +45,14 @@ impl Kernel {
     pub fn let_go(&self) {
         let _ = self.orders.let_go();
     }
+
+    /// The user opened the app that the kernel calls `name`, so the guest starts its program next, and the
+    /// host process for that is made of the app's own program meanwhile. One that does not run yet starts many
+    /// before it.
+    pub fn app_opens(&self, name: &str) {
+        // A name that no order can carry has the process made of the program that every other's is of.
+        let _ = (self.orders.opens(name)).or_else(|_| self.orders.opens_one());
+    }
 }
 
 #[cfg(test)]
@@ -90,6 +98,23 @@ mod tests {
         kernel.press();
         kernel.let_go();
         assert_eq!(input.orders(), [Some(Order::LetGo(Quiet::Rests))]);
+    }
+
+    const APP: &str = "ubuntu-26.04/org.gnome.TextEditor.desktop";
+
+    #[test]
+    fn x_fr23_an_app_that_the_user_opens_is_told_to_a_kernel_that_runs() {
+        let (kernel, input) = (Kernel::default(), Input::default());
+        kernel.app_opens(APP);
+        kernel.runs(input.clone());
+        assert_eq!(input.orders(), []);
+        kernel.app_opens(APP);
+        assert_eq!(input.orders(), [Some(Order::Opens(Some(APP.to_owned())))]);
+        kernel.app_opens("ubuntu-26.04/two words.desktop");
+        assert_eq!(input.orders()[1..], [Some(Order::Opens(None))]);
+        kernel.press();
+        kernel.app_opens(APP);
+        assert_eq!(input.orders().len(), 2);
     }
 
     #[test]

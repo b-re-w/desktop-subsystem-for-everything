@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
-use dsl_integration_protocol::{Distribution, DistributionState, Distributions};
+use dsl_integration_protocol::{AttachedDisk, Distribution, DistributionState, Distributions};
 use dsx_api::status::state_to_wire;
 use dsx_process::orders::code;
 use dsx_process::session::SessionState;
@@ -85,6 +85,8 @@ struct Now {
     offs: BTreeMap<String, u64>,
     /// Why each one that ended by itself did.
     failures: BTreeMap<String, String>,
+    /// The disks that the user gave each one.
+    disks: BTreeMap<String, Vec<AttachedDisk>>,
     watches: Vec<Box<dyn FrameSender>>,
     /// Who hears how each distribution is, by [`Session::watch_distributions`]'s numbers.
     distribution_watches: BTreeMap<u64, Box<dyn FrameSender>>,
@@ -188,6 +190,7 @@ impl Session {
             closing: BTreeMap::new(),
             offs: BTreeMap::new(),
             failures: BTreeMap::new(),
+            disks: BTreeMap::new(),
             watches: Vec::new(),
             distribution_watches: BTreeMap::new(),
             last_watch: 0,
@@ -270,6 +273,11 @@ impl Session {
             now.failures.insert(id.to_owned(), why.to_owned());
             now.status.problem = now.problem();
         });
+    }
+
+    /// The distribution `id` has these disks of the user's from now on.
+    pub fn disks(&self, id: &str, disks: Vec<AttachedDisk>) {
+        self.change(|now| drop(now.disks.insert(id.to_owned(), disks)));
     }
 
     /// These are the distributions from now on.
@@ -645,6 +653,7 @@ impl Now {
             id: id.clone(),
             state: state(id) as i32,
             problem: self.failures.get(id).cloned().unwrap_or_default(),
+            disks: self.disks.get(id).cloned().unwrap_or_default(),
         };
         self.all.iter().map(one).collect()
     }

@@ -22,7 +22,7 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::{Mutex, PoisonError};
 
-use dsl_base_protocol::types::{OpenShell, ShellOpened};
+use dsl_base_protocol::types::{OpenShell, ShellOpened, Variable};
 use dsl_base_protocol::{Body, SHELL_LINK};
 use dsl_integration::open::here;
 use dsl_integration::session::prepare::{prepare, variables};
@@ -131,6 +131,7 @@ fn run(host: &mut dyn Connection, asked: &OpenShell) -> io::Result<()> {
         eprintln!("dsl-init: a shell's programs have no session: {why}");
     }
     command.envs(variables(Path::new("/"), &account.0));
+    command.envs(passed(&asked.variables, &mounts));
     // SAFETY: it makes system calls alone, and takes no memory.
     unsafe { command.pre_exec(move || ids.take()) };
     carry(host, command, terminal)?;
@@ -285,6 +286,26 @@ impl Account {
         command.current_dir(folder);
         command
     }
+}
+
+/// The variables that the host's user chose to pass, with the paths they name as this distribution has them. A folder
+/// that it does not have any more is left out.
+fn passed<'a>(
+    chosen: &'a [Variable],
+    mounts: &'a str,
+) -> impl Iterator<Item = (&'a str, String)> + 'a {
+    let is_name = |name: &str| !name.is_empty() && !name.contains(['=', '\0']);
+    let chosen = chosen.iter().filter(move |one| is_name(&one.name));
+    chosen.filter_map(|one| {
+        let paths = one.places.iter().map(|place| here(place, mounts));
+        let paths: Vec<String> = paths.filter(|path| path.starts_with('/')).collect();
+        let value = match (one.places.is_empty(), paths.is_empty()) {
+            (true, _) => one.value.clone(),
+            (false, true) => return None,
+            (false, false) => paths.join(":"),
+        };
+        (!value.contains('\0')).then_some((one.name.as_str(), value))
+    })
 }
 
 /// The distribution's own folders of programs first, and then `hosts`, those of the host's.
@@ -510,6 +531,30 @@ mod tests {
         assert_eq!(has(&bare), ("/".into(), "/bin/sh".into()));
         assert_eq!((bare.uid, bare.gid), (7, 7));
         assert_eq!(user::named(users, "nobody"), None);
+    }
+
+    #[test]
+    fn l_fr25_a_shell_has_the_variables_that_were_passed_with_its_own_paths() {
+        let mounts = "36 25 0:31 / /home/me/My\\040work rw - hosted share-1 rw\n";
+        let of = |name: &str, value: &str, places: &[&str]| Variable {
+            name: name.into(),
+            value: value.into(),
+            places: places.iter().map(|place| (*place).to_owned()).collect(),
+        };
+        let chosen = [
+            of("PLAIN", "x", &[]),
+            of("DIR", r"C:\x", &["/mnt/c/x"]),
+            of("LIST", "", &["share-1:a", "share-2:b", "/mnt/c/x"]),
+            of("GONE", "", &["share-2:b"]),
+            of("A=B", "x", &[]),
+        ];
+        let passed: Vec<_> = passed(&chosen, mounts).collect();
+        let is = [
+            ("PLAIN", "x"),
+            ("DIR", "/mnt/c/x"),
+            ("LIST", "/home/me/My work/a:/mnt/c/x"),
+        ];
+        assert_eq!(passed, is.map(|(name, value)| (name, value.to_owned())));
     }
 
     #[test]

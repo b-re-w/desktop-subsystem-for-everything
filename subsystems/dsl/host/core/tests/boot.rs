@@ -21,7 +21,10 @@ use std::time::{Duration, Instant};
 
 use dsl_host_core::{layout, starting};
 
+mod disks;
 mod docker;
+mod editors;
+mod links;
 mod name_times;
 mod pieces;
 mod shares;
@@ -494,6 +497,11 @@ fn l_fr6_a_shell_opens_in_the_distribution_and_starts_dsl_when_it_does_not_run()
         .map(|name| format!("/dev/{name} 600 root"))
         .collect();
     assert_eq!(devices.lines().collect::<Vec<_>>(), expected);
+    // The kernel hears from root alone which apps the user sees.
+    let ear = shell.must(&["stat", "--format=%a %U", "/dev/dsx-state"]);
+    assert_eq!(ear.trim(), "600 root");
+    let says = "echo away 1 > /dev/dsx-state && echo shown 1 > /dev/dsx-state";
+    shell.must_as_root(&["sh", "-c", says]);
 
     // The user unmounts a folder of the host as any other file system. What was written in another
     // one right before the distribution powers off is the host's.
@@ -1067,6 +1075,84 @@ pkill -f 'sleep 600'
     );
 }
 
+/// What systemd makes of an `/etc/rc.local`.
+const RC_LOCAL: &str = "/run/systemd/generator/multi-user.target.wants/rc-local.service";
+
+/// Checks that the devices are whose the distribution's own files say, and that systemd's program for it
+/// is in the state `state`.
+fn devices_are_theirs(shell: &Shell, state: &str) {
+    let ask = "stat --format='%n %a %U %G' /dev/net/tun /dev/fuse /dev/loop-control";
+    let said = shell.must(&["sh", "-c", ask]);
+    let theirs = [
+        "/dev/net/tun 666 root root",
+        "/dev/fuse 666 root root",
+        "/dev/loop-control 660 root disk",
+    ];
+    assert_eq!(said.lines().collect::<Vec<_>>(), theirs);
+    let unit = "systemd-tmpfiles-setup-dev.service";
+    assert_eq!(shell.states(&[unit]), [state]);
+}
+
+/// Checks what a start leaves out or does later, and writes files for which the next one does not.
+fn leaves_out_what_changes_nothing(shell: &Shell) {
+    devices_are_theirs(shell, "inactive");
+    // What the guest's first program did itself, or had nothing to do for.
+    let units = [
+        "systemd-remount-fs.service",
+        "systemd-journal-flush.service",
+    ];
+    assert_eq!(shell.states(&units), ["inactive"; 2]);
+    let mounted = [
+        "dev-mqueue.mount",
+        "sys-kernel-tracing.mount",
+        "sys-kernel-config.mount",
+        "sys-fs-fuse-connections.mount",
+        "proc-sys-fs-binfmt_misc.mount",
+    ];
+    assert_eq!(shell.states(&mounted), ["active"; 5]);
+    shell.must(&["sh", "-c", "ls /proc/sys/fs/binfmt_misc/python3*"]);
+    shell.wait_for_unit("systemd-user-sessions.service", "active");
+    shell.must(&["test", "!", "-e", "/run/nologin"]);
+    // The record of the start is there soon after, on a systemd that writes one.
+    let record = "systemd-update-utmp.service";
+    if shell.run(&["systemctl", "cat", record]).status.success() {
+        shell.wait_for_unit(record, "active");
+        assert!(shell.must(&["who", "-b"]).contains("system boot"));
+        assert!(shell.must(&["last", "reboot"]).starts_with("reboot"));
+    }
+    shell.script(&format!(
+        "test ! -e {RC_LOCAL}\n\
+         printf '#!/bin/sh\\n' > /etc/rc.local\n\
+         chmod +x /etc/rc.local\n\
+         systemctl daemon-reload\n\
+         test -L {RC_LOCAL}\n\
+         echo 'c /dev/mine 0600 root root - 10:200' > /etc/tmpfiles.d/mine.conf\n\
+         echo ':DSLTest:E::dsltest::/bin/cat:' > /etc/binfmt.d/mine.conf\n\
+         echo 'none /srv tmpfs size=1M 0 0' > /etc/fstab\n\
+         mkdir -p /etc/systemd/journald.conf.d\n\
+         printf '[Journal]\\nStorage=persistent\\n' > /etc/systemd/journald.conf.d/mine.conf"
+    ));
+}
+
+/// Checks that the start after that had what those files ask for.
+fn has_what_the_user_wrote(shell: &Shell) {
+    shell.must(&["test", "-L", RC_LOCAL]);
+    shell.must(&["test", "-c", "/dev/mine"]);
+    // A line that asks for more than an owner and a mode has systemd's program run as on any computer.
+    devices_are_theirs(shell, "active");
+    shell.must(&["test", "-e", "/proc/sys/fs/binfmt_misc/DSLTest"]);
+    let units = [
+        "systemd-remount-fs.service",
+        "systemd-journal-flush.service",
+        "srv.mount",
+    ];
+    assert_eq!(shell.states(&units), ["active"; 3]);
+    shell.script(
+        "rm /etc/rc.local /etc/tmpfiles.d/mine.conf /etc/binfmt.d/mine.conf /etc/fstab \
+         /etc/systemd/journald.conf.d/mine.conf",
+    );
+}
+
 /// Of what a distribution could run, only what its user turned on starts with it, and nobody waits
 /// for that.
 #[test]
@@ -1126,6 +1212,7 @@ fn l_fr3_only_the_services_the_user_turned_on_start_and_nothing_waits_for_them()
     assert!(!shell.run(&is_enabled).status.success());
     shell.power_off();
     let without = opens();
+    leaves_out_what_changes_nothing(&shell);
 
     let units = r#"
 set -e
@@ -1151,6 +1238,7 @@ systemctl enable mine fails hangs early online cron ssh systemd-resolved systemd
     shell.wait_for_unit("hangs.service", "activating");
     shell.wait_for_unit("early.service", "activating");
     shell.wait_for_unit("fails.service", "failed");
+    has_what_the_user_wrote(&shell);
     let own = ["mine.service", "needed.service", "online.service"];
     for unit in own.into_iter().chain(TURNED_ON) {
         shell.wait_for_unit(unit, "active");
@@ -1228,6 +1316,11 @@ fn lfr12_a_shell_opens_in_the_hosts_current_folder_or_the_one_named() {
     };
     assert_eq!(pwd("~"), format!("/home/{USER}"));
     assert_eq!(pwd("/usr/share"), "/usr/share");
+    if cfg!(windows) {
+        // Where programs of Windows see the distribution's own files.
+        let shown = format!(r"\\dsx\{}\usr\share", shell.id);
+        assert_eq!(pwd(&shown), "/usr/share");
+    }
     assert_eq!(
         pwd(folder.to_str().unwrap()),
         where_the_guest_has(&folder, &shared_at)
