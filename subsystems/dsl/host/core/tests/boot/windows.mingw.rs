@@ -418,6 +418,37 @@ fn l_fr4_an_x11_app_opens_in_a_distribution_without_an_x_server() {
     shell.opens_a_window(&home, &["xterm"]);
 }
 
+/// Brings the window `hwnd` before the others and not to the keyboard.
+fn raise(hwnd: isize) {
+    let stays = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+    // SAFETY: a window of the desktop, and no pointers.
+    unsafe { SetWindowPos(hwnd as _, HWND_TOPMOST, 0, 0, 0, 0, stays) };
+}
+
+/// Waits until the screen shows what the app of the window `hwnd` drew, which it does later than the
+/// window has it: until then there is what lies behind. A window that others cover is never shown, so
+/// it is raised first. Gives how long that took from when the window had it.
+fn on_screen(hwnd: isize) -> Duration {
+    let marks = MarksChanged::of(&WINDOW_NAMES).unwrap();
+    let end = Instant::now() + SHOWN;
+    raise(hwnd);
+    loop {
+        marks.arm();
+        let [had, shown] = [
+            WINDOW_NAMES.first_frame_property,
+            WINDOW_NAMES.first_shown_property,
+        ]
+        .map(|property| read_time(hwnd, property));
+        if let (Some(had), Some(shown)) = (had, shown) {
+            return shown.saturating_sub(had);
+        }
+        assert!(
+            marks.wait_until(end),
+            "the window has a frame ({had:?}) and the screen does not show it"
+        );
+    }
+}
+
 /// What the screen shows of a window's inside, a pixel after the other from the top left: blue,
 /// green, red and one byte of nothing.
 struct Picture {
@@ -433,8 +464,7 @@ impl Picture {
         // of below; the bits are read while their bitmap is there, and have the size asked for.
         unsafe {
             SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-            let stays = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
-            SetWindowPos(hwnd as _, HWND_TOPMOST, 0, 0, 0, 0, stays);
+            raise(hwnd);
             // The desktop is drawn with it there.
             DwmFlush();
             assert_ne!(GetClientRect(hwnd as _, &mut inside), 0);
@@ -607,17 +637,30 @@ fn l_fr4_x_fr8_a_vulkan_app_and_opengl_apps_each_open_one_window_with_their_pict
         let new = (windows.iter().copied())
             .find(|hwnd| !known.contains(hwnd))
             .unwrap();
-        let picture = Picture::of(new);
-        let corner = picture.at(24, 24);
-        println!("{name}: {:?}, {corner:?} at its corner", picture.size);
+        let took = on_screen(new);
+        println!("{name}: on the screen {took:.1?} after the window had its first frame");
+        let first = Picture::of(new);
+        println!(
+            "{name}: {:?}, {:?} at its corner",
+            first.size,
+            first.at(24, 24)
+        );
         // The app draws on, so a picture that comes only with a later frame shows as that.
         for _ in 0..60 {
             // SAFETY: takes no pointers.
             unsafe { DwmFlush() };
         }
-        let later = Picture::of(new).at(24, 24);
-        println!("{name}: {later:?} at its corner after 60 more of the desktop's frames");
-        assert_eq!(corner, later, "{name}'s first picture is not its later one");
+        let picture = Picture::of(new);
+        let corner = picture.at(24, 24);
+        println!("{name}: {corner:?} at its corner after 60 more of the desktop's frames");
+        // An app of X11 opens its window before it draws in it, and one of Wayland by drawing.
+        if !["dsl-test-vulkan-x11", "dsl-test-glx"].contains(name) {
+            assert_eq!(
+                first.at(24, 24),
+                corner,
+                "{name}'s first picture is another"
+            );
+        }
         if name.starts_with("dsl-test-vulkan") {
             // The cube is before a fifth of white.
             let is_it = corner.iter().all(|part| part.abs_diff(51) <= 3);
