@@ -17,6 +17,9 @@
  * are kept in that folder of the guest's own (records.c). A mode the guest gave a file is the
  * guest's alone then, and the host's own mark is only taken away, when the file is to be written.
  *
+ * A mode that WSL wrote beside a file counts where links are shown (below) and the guest said nothing of
+ * the file itself. A record is always the later word, also one of a file whose place another took.
+ *
  * With "links=<folder>" a link of the host's is a link here, and the guest makes links and gives a
  * file more names than one. The kernel follows them as those of any file system, so one leads to what
  * the guest has at its text, and to nothing of the host's that the guest is not shown. <folder> is
@@ -160,12 +163,10 @@ static int is_spelled(struct dentry *dentry)
 static umode_t mode_of(struct super_block *sb, const struct hosted_about *about)
 {
 	struct folder *folder = folder_of(sb);
-	umode_t mode = about->kind == HOSTED_FOLDER ? S_IFDIR | folder->folder_mode :
-						      S_IFREG | folder->file_mode;
 
 	if (about->kind == HOSTED_LINK)
 		return S_IFLNK | LINK_MODE;
-	return about->read_only ? mode & ~0222 : mode;
+	return about->kind == HOSTED_FOLDER ? S_IFDIR | folder->folder_mode : S_IFREG | folder->file_mode;
 }
 
 /* Whether what the host says is of the file that `inode` stands for. */
@@ -183,12 +184,18 @@ static void learn(struct inode *inode, const struct hosted_about *about)
 
 	spin_lock(&inode->i_lock);
 	known->read_only = about->read_only;
+	if (about->mode & HOSTED_MODE_GIVEN)
+		known->mode = about->mode & 0777;
+	else if (about->mode & HOSTED_MODE_LOOKED)
+		known->mode = mode_of(inode->i_sb, about) & 0777;
 	if (known->recorded && !S_ISLNK(inode->i_mode)) {
 		inode->i_mode = (inode->i_mode & S_IFMT) | known->record.mode;
 		if (about->read_only)
 			inode->i_mode &= ~0222;
 	} else {
-		inode->i_mode = mode_of(inode->i_sb, about);
+		inode->i_mode = (inode->i_mode & S_IFMT) | known->mode;
+		if (about->read_only && !S_ISLNK(inode->i_mode))
+			inode->i_mode &= ~0222;
 	}
 	i_size_write(inode, about->size);
 	inode->i_blocks = DIV_ROUND_UP_ULL(about->size, 512);
@@ -231,6 +238,7 @@ static int set_inode(struct inode *inode, void *data)
 	inode->i_ino = about->id;
 	inode->i_private = (void *)about->born;
 	inode->i_mode = mode_of(inode->i_sb, about);
+	folder_inode(inode)->mode = inode->i_mode & 0777;
 	return 0;
 }
 
@@ -239,7 +247,7 @@ static void take_record(struct inode *inode, const struct record *record)
 {
 	struct folder_inode *known = folder_inode(inode);
 	struct folder *folder = folder_of(inode->i_sb);
-	umode_t mode = S_ISDIR(inode->i_mode) ? folder->folder_mode : folder->file_mode;
+	umode_t mode = known->mode;
 
 	spin_lock(&inode->i_lock);
 	known->recorded = record;
@@ -780,7 +788,7 @@ static int folder_link(struct dentry *old, struct inode *dir, struct dentry *new
 		record.uid = inode->i_uid;
 		record.gid = inode->i_gid;
 		record.mode = folder_inode(inode)->recorded ? folder_inode(inode)->record.mode :
-			      S_ISLNK(inode->i_mode) ? LINK_MODE : folder->file_mode;
+							      folder_inode(inode)->mode;
 		spin_unlock(&inode->i_lock);
 		answer = records_link(folder->records, old, new, inode, &record);
 		if (answer) {
@@ -974,8 +982,7 @@ static int change_record(struct mnt_idmap *idmap, struct dentry *dentry, struct 
 	spin_lock(&inode->i_lock);
 	record.uid = inode->i_uid;
 	record.gid = inode->i_gid;
-	record.mode = known->recorded ? known->record.mode :
-		      directory ? folder->folder_mode : folder->file_mode;
+	record.mode = known->recorded ? known->record.mode : known->mode;
 	spin_unlock(&inode->i_lock);
 	if (change->ia_valid & ATTR_UID)
 		record.uid = from_vfsuid(idmap, i_user_ns(inode), change->ia_vfsuid);

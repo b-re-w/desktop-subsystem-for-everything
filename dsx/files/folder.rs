@@ -116,7 +116,16 @@ pub struct About {
     pub read_only: u32,
     /// 1 when the host finds a file by other spellings of its name too.
     pub folds: u32,
+    /// What a Linux of the host's user (WSL) wrote beside the file that its mode is: [`MODE_LOOKED`], and with
+    /// [`MODE_GIVEN`] the bits of the mode. 0 where nobody looked, which says nothing.
+    pub mode: u32,
+    /// Nothing. The structure has no gap that way.
+    pub rest: u32,
 }
+
+/// In [`About::mode`]: the bits below are the mode, and whether a mode was looked for.
+pub const MODE_GIVEN: u32 = 1 << 16;
+pub const MODE_LOOKED: u32 = 1 << 17;
 
 /// One name in a folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -447,6 +456,9 @@ impl Opener for Own {
                         return Err(errno::ENOENT);
                     }
                     about.size = self.text_of(&file, &below)?.len() as u64;
+                } else if self.links.get().is_some() && matches!(purpose, For::Looking) {
+                    let given = host::mode_of(&file).map_or(0, |mode| MODE_GIVEN | mode & 0o777);
+                    about.mode = MODE_LOOKED | given;
                 }
                 Ok(Opened {
                     file: Some(file),
@@ -606,6 +618,8 @@ const DRIVES: About = About {
     links: 1,
     read_only: 1,
     folds: host::FOLDS,
+    mode: 0,
+    rest: 0,
 };
 
 struct Open {

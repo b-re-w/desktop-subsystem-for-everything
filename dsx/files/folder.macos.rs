@@ -155,7 +155,13 @@ pub(super) fn about(file: &File) -> Result<About> {
         links: about.nlink() as u32,
         read_only: (about.mode() & 0o222 == 0).into(),
         folds: FOLDS,
+        ..About::default()
     })
+}
+
+/// No Linux writes the modes that it has of a file beside it here.
+pub(super) fn mode_of(_file: &File) -> Option<u32> {
+    None
 }
 
 /// The size of a sector, which a direct read or write begins and ends at a multiple of.

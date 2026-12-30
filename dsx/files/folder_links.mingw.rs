@@ -10,6 +10,10 @@
 //! What is read as a link is both of these, and a junction. The text of a link of Windows names places
 //! of Windows, and becomes that of the same place for the guest.
 //!
+//! With its option `metadata` WSL writes the mode of a file beside it, in extended attributes of NTFS, and a
+//! guest that has said nothing else of the file has that mode ([`mode_of`]). Whose the file is it writes
+//! there as well. That is not read: any program of the user's can write it.
+//!
 //! A letter that no name of Windows has is another one of a range that is for private use
 //! ([`name_for`]). Names that programs of Windows cannot open are made as they are.
 
@@ -22,20 +26,22 @@ use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 
 use windows_sys::Wdk::Storage::FileSystem::{
-    FileLinkInformation, FILE_CREATE, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN,
-    IO_REPARSE_TAG_LX_SYMLINK,
+    FileEaInformation, FileLinkInformation, FileStatLxInformation, NtQueryInformationFile,
+    FILE_CREATE, FILE_DIRECTORY_FILE, FILE_EA_INFORMATION, FILE_INFORMATION_CLASS,
+    FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_STAT_LX_INFORMATION, IO_REPARSE_TAG_LX_SYMLINK,
+    LX_FILE_METADATA_HAS_MODE,
 };
 use windows_sys::Win32::Foundation::{ERROR_NOT_A_REPARSE_POINT, ERROR_PRIVILEGE_NOT_HELD};
 use windows_sys::Win32::Storage::FileSystem::{
     FileAttributeTagInfo, GetFileInformationByHandleEx, DELETE, FILE_ATTRIBUTE_DIRECTORY,
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_READ_ATTRIBUTES, FILE_READ_DATA,
-    FILE_WRITE_ATTRIBUTES, MAXIMUM_REPARSE_DATA_BUFFER_SIZE,
+    FILE_READ_EA, FILE_WRITE_ATTRIBUTES, MAXIMUM_REPARSE_DATA_BUFFER_SIZE,
 };
 use windows_sys::Win32::System::Ioctl::{FSCTL_GET_REPARSE_POINT, FSCTL_SET_REPARSE_POINT};
 use windows_sys::Win32::System::SystemServices::{
     IO_REPARSE_TAG_MOUNT_POINT, IO_REPARSE_TAG_SYMLINK,
 };
-use windows_sys::Win32::System::IO::DeviceIoControl;
+use windows_sys::Win32::System::IO::{DeviceIoControl, IO_STATUS_BLOCK};
 
 use super::super::Place;
 use super::{named, not_known, opened, remove_open, tell, For};
@@ -128,6 +134,36 @@ fn attributes(file: &File) -> Result<(u32, Option<u32>)> {
     }
     let is_point = info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0;
     Ok((info.FileAttributes, is_point.then_some(info.ReparseTag)))
+}
+
+/// The mode that WSL wrote beside the open file, if it did.
+pub(in super::super) fn mode_of(file: &File) -> Option<u32> {
+    // Few files have any such attribute, and the host says that at once.
+    let mut any = FILE_EA_INFORMATION::default();
+    ask(file, FileEaInformation, &mut any).ok()?;
+    if any.EaSize == 0 {
+        return None;
+    }
+    // They are read by a right of their own. No name at all is the open file itself.
+    let file = opened(file, "", FILE_OPEN, 0, FILE_READ_ATTRIBUTES | FILE_READ_EA).ok()?;
+    let mut said = FILE_STAT_LX_INFORMATION::default();
+    ask(&file, FileStatLxInformation, &mut said).ok()?;
+    (said.LxFlags & LX_FILE_METADATA_HAS_MODE != 0).then_some(said.LxMode)
+}
+
+/// Has the host's native interface say `class` of an open file, which is a `T`.
+fn ask<T>(file: &File, class: FILE_INFORMATION_CLASS, into: &mut T) -> Result<()> {
+    let mut status = IO_STATUS_BLOCK::default();
+    // SAFETY: an open file, and a structure of the size given, which the call fills.
+    super::said(unsafe {
+        NtQueryInformationFile(
+            file.as_raw_handle(),
+            &mut status,
+            std::ptr::from_mut(into).cast(),
+            size_of::<T>() as u32,
+            class,
+        )
+    })
 }
 
 /// Whether the open file is what the guest is shown as a link.
@@ -488,6 +524,8 @@ pub(in super::super) fn link(old: &File, old_name: &str, new: &File, new_name: &
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows_sys::Wdk::Storage::FileSystem::NtSetEaFile;
+    use windows_sys::Win32::Storage::FileSystem::FILE_WRITE_EA;
 
     fn read(text: &str, relative: bool, path: &str, place: Option<&str>) -> String {
         let place = place.map(PathBuf::from);
@@ -569,6 +607,68 @@ mod tests {
         }
         // What stands for no such letter is a letter of its own.
         assert_eq!(name_of("\u{f061}".into()), "\u{f061}");
+    }
+
+    /// Writes beside `path` what WSL does with its option `metadata`.
+    fn as_wsl(path: &Path, mode: u32) {
+        let mut all: Vec<u8> = Vec::new();
+        let items = [("$LXUID", 0), ("$LXGID", 0), ("$LXMOD", mode)];
+        for (n, (name, value)) in items.into_iter().enumerate() {
+            // How far the next one is, no flags, the lengths of the name and the value, then both.
+            let size = 8 + name.len() + 1 + 4;
+            let next = if n + 1 == items.len() {
+                0
+            } else {
+                size.next_multiple_of(4) as u32
+            };
+            all.extend(next.to_le_bytes());
+            all.extend([0, name.len() as u8, 4, 0]);
+            all.extend(name.as_bytes());
+            all.push(0);
+            all.extend(u32::to_le_bytes(value));
+            all.resize(all.len().next_multiple_of(4), 0);
+        }
+        let mut words = vec![0u32; all.len() / 4];
+        for (word, bytes) in words.iter_mut().zip(all.chunks_exact(4)) {
+            *word = u32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+        }
+        let file = super::super::open_as_it_is(path, For::Looking).unwrap();
+        let file = opened(&file, "", FILE_OPEN, 0, FILE_WRITE_EA).unwrap();
+        let mut status = IO_STATUS_BLOCK::default();
+        // SAFETY: an open file, and as many bytes as are said, which begin at a multiple of 4.
+        super::super::said(unsafe {
+            NtSetEaFile(
+                file.as_raw_handle(),
+                &mut status,
+                words.as_ptr().cast(),
+                all.len() as u32,
+            )
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn x_fr21_a_mode_that_wsl_wrote_is_told_to_a_guest_of_linux_alone() {
+        use crate::folder::{Folders, FOLDER, MODE_GIVEN, MODE_LOOKED};
+        let own = std::env::temp_dir().join(format!("dsx-wsl-modes-{}", std::process::id()));
+        std::fs::create_dir_all(own.join("folder")).unwrap();
+        for name in ["plain", "with", "setuid"] {
+            std::fs::write(own.join(name), name).unwrap();
+        }
+        as_wsl(&own.join("with"), 0o100640);
+        as_wsl(&own.join("setuid"), 0o104755);
+        as_wsl(&own.join("folder"), 0o040700);
+        let folders = Folders::new(&[("docs".into(), own.clone())]).unwrap();
+        let mode = |path: &str| folders.look(0, path.as_bytes()).unwrap().mode;
+        assert_eq!(mode("/with"), 0);
+        folders.show_links(0, b"/mnt").unwrap();
+        let given = MODE_LOOKED | MODE_GIVEN;
+        assert_eq!(mode("/plain"), MODE_LOOKED);
+        assert_eq!(mode("/with"), given | 0o640);
+        assert_eq!(mode("/setuid"), given | 0o755);
+        assert_eq!(mode("/folder"), given | 0o700);
+        assert_eq!(folders.look(0, b"/folder").unwrap().kind, FOLDER);
+        std::fs::remove_dir_all(own).unwrap();
     }
 
     #[test]

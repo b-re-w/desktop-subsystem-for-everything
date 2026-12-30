@@ -137,7 +137,16 @@ struct hosted_about {
 	unsigned int read_only;
 	/* The host finds a file by other spellings of its name too. */
 	unsigned int folds;
+	/*
+	 * What a Linux of the host's user (WSL) wrote beside the file: HOSTED_MODE_GIVEN and the bits of its mode, or
+	 * HOSTED_MODE_LOOKED alone for nothing. 0 says nothing: nobody looked.
+	 */
+	unsigned int mode;
+	unsigned int rest;
 };
+
+#define HOSTED_MODE_GIVEN	(1U << 16)
+#define HOSTED_MODE_LOOKED	(1U << 17)
 
 #define HOSTED_FILE	1U
 #define HOSTED_FOLDER	2U

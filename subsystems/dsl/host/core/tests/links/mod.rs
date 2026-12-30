@@ -121,3 +121,72 @@ cd with-pnpm; echo '{{}}' > package.json; npx --yes pnpm@9.15.0 add semver@7.6.3
         }
     }
 }
+
+#[cfg(windows)]
+#[link(name = "ntdll")]
+extern "system" {
+    fn NtSetEaFile(
+        file: *mut std::ffi::c_void,
+        status: *mut [usize; 2],
+        attributes: *const u32,
+        length: u32,
+    ) -> i32;
+}
+
+/// Writes beside `path` that its mode is `mode`, as WSL does with its option `metadata`.
+#[cfg(windows)]
+fn as_wsl(path: &std::path::Path, mode: u32) {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    /// The right to write a file's extended attributes, and to wait for that.
+    const WRITE_EA: u32 = 0x10 | 0x10_0000;
+    let mut file = std::fs::OpenOptions::new();
+    let file = file.access_mode(WRITE_EA).open(path).unwrap();
+    // No other one follows, no flags, the lengths of the name and the value, then both.
+    let name = b"$LXMOD";
+    let mut bytes = vec![0, 0, 0, 0, 0, name.len() as u8, 4, 0];
+    bytes.extend(name);
+    bytes.push(0);
+    bytes.extend(mode.to_le_bytes());
+    let length = bytes.len() as u32;
+    bytes.resize(bytes.len().next_multiple_of(4), 0);
+    let words: Vec<u32> = (bytes.chunks_exact(4))
+        .map(|word| u32::from_ne_bytes(word.try_into().unwrap()))
+        .collect();
+    // SAFETY: an open file, and as many bytes as are said, which begin at a multiple of 4.
+    let done = unsafe { NtSetEaFile(file.as_raw_handle(), &mut [0; 2], words.as_ptr(), length) };
+    assert!(done >= 0, "{done:#x}");
+}
+
+/// A mode that WSL wrote is the file's until the distribution says another, which stays then.
+#[cfg(windows)]
+#[test]
+#[ignore = "needs DSL's kernel and a distribution's image"]
+fn x_fr21_a_mode_that_wsl_wrote_is_the_files_until_the_guest_says_another() {
+    let shell = shell("wsl-modes");
+    shell.has_a_user();
+    let (folder, place) = shell.share("from-wsl");
+    for name in ["plain", "secret", "changed", "owned"] {
+        std::fs::write(folder.join(name), name).unwrap();
+    }
+    for name in ["secret", "changed", "owned"] {
+        as_wsl(&folder.join(name), 0o100_600);
+    }
+    let said = |names: &str| {
+        let line = format!("cd '{place}' && stat --format='%a %U' {names}");
+        let done = shell.feed_as(&["-u", "root", "--cd", "~"], &["sh"], &line);
+        assert!(done.status.success(), "{names}");
+        String::from_utf8(done.stdout).unwrap()
+    };
+    assert_eq!(said("plain secret"), format!("755 {USER}\n600 {USER}\n"));
+    // To give it to somebody leaves the mode that it had.
+    shell.script_as_root(&format!(
+        "cd '{place}'; chmod 640 changed; chown daemon owned"
+    ));
+    assert_eq!(said("changed owned"), format!("640 {USER}\n600 daemon\n"));
+    // What WSL writes later is not heard for a file that the distribution has a record of.
+    for name in ["secret", "changed"] {
+        as_wsl(&folder.join(name), 0o100_444);
+    }
+    assert_eq!(said("secret changed"), format!("444 {USER}\n640 {USER}\n"));
+}

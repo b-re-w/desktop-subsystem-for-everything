@@ -52,7 +52,9 @@ pub(super) use holes::{
 
 #[path = "folder_links.mingw.rs"]
 mod links;
-pub(super) use links::{link, link_text, make_link, name_for, name_of, remove_link, LinkAt};
+pub(super) use links::{
+    link, link_text, make_link, mode_of, name_for, name_of, remove_link, LinkAt,
+};
 
 #[path = "folder_parts.mingw.rs"]
 mod parts;
@@ -192,6 +194,7 @@ pub(super) fn about(file: &File) -> Result<About> {
         // On a folder the attribute says something else: that the shell shows it its own way.
         read_only: (!link && !folder && is(FILE_ATTRIBUTE_READONLY)).into(),
         folds: FOLDS,
+        ..About::default()
     })
 }
 

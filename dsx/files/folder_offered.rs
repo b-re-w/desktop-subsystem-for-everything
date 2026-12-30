@@ -228,11 +228,14 @@ impl Rest<'_> {
     fn about(&mut self) -> Option<About> {
         let mut half = || self.take().map(u32::from_le_bytes);
         let [kind, links, read_only, folds] = [half()?, half()?, half()?, half()?];
+        let mode = half()?;
         Some(About {
             kind,
             links,
             read_only,
             folds,
+            mode,
+            rest: 0,
             id: self.number()?,
             born: self.number()? as i64,
             read: self.number()? as i64,
@@ -260,7 +263,13 @@ fn write_entry(entry: &Entry, into: &mut Vec<u8>) {
 }
 
 fn write_about(about: &About, into: &mut Vec<u8>) {
-    for half in [about.kind, about.links, about.read_only, about.folds] {
+    for half in [
+        about.kind,
+        about.links,
+        about.read_only,
+        about.folds,
+        about.mode,
+    ] {
         into.extend(half.to_le_bytes());
     }
     into.extend(about.id.to_le_bytes());
@@ -1026,6 +1035,8 @@ mod tests {
             links: 6,
             read_only: 1,
             folds: 0,
+            mode: 8,
+            rest: 0,
         };
         let mut bytes = Vec::new();
         write_about(&about, &mut bytes);

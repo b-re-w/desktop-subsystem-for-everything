@@ -95,7 +95,8 @@ With `links=<folder>` the links of the host are links in the guest too, and the 
 further names (`folder_symlink`, `folder_link`). The kernel follows them itself, by what the guest has at their text, so
 none leads to anything of the host's that the guest is not shown. `<folder>` is where the guest has the host's drives.
 On Windows links are read and written as WSL has them on the same volume (`dsx/files/folder_links.mingw.rs`), and so
-are names with letters that Windows refuses, such as `a:b`. Without the option, as for Android's shared storage, there
+are names with letters that Windows refuses, such as `a:b`. A mode that WSL wrote beside a file (its option `metadata`)
+is the file's as long as the guest has no record of it; whose the file is stays the mount's. Without the option, as for Android's shared storage, there
 are no links: a name is the file that the link leads to, when that is in the folder.
 
 On Windows its own rules hold too: a name is found by any spelling in large and small letters, a
