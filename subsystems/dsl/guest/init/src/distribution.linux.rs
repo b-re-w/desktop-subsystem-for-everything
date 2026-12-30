@@ -259,7 +259,7 @@ impl Distribution<'_> {
         let notify = UnixDatagram::bind(run.join("dsl/notify"))?;
         notify.set_nonblocking(true)?;
         let programs = (self.programs)
-            .map(|said| Programs::make(root, said, &settings))
+            .map(|said| Programs::make(root, self.id, said, &settings))
             .transpose()?;
         let group = Path::new(GROUPS).join(self.id);
         // Whatever the last end left would keep it from being divided again.
