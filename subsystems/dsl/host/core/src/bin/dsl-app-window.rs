@@ -11,7 +11,7 @@ use std::process::ExitCode;
 fn main() -> ExitCode {
     use dsl_host_core::windows::{app_window, program};
     program::run("dsl-app-window", false, |state, arguments| {
-        app_window::run(state, program::app(arguments)?)
+        app_window::run(state, program::app(arguments)?, arguments)
     })
 }
 

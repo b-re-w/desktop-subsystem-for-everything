@@ -226,10 +226,14 @@ impl LinkListener {
         self.stream(None).map(Passing::new)
     }
 
-    /// Waits for a program of the guest to connect that shares memory of its own
+    /// Waits for a program to connect, for as long as `timeout` says, and gives the connection as the
+    /// host has it: to another program ([`handed`]), or to one that shares memory of its own first
     /// ([`take_memory`]).
-    pub fn accept_sharing(&mut self) -> Result<UnixStream, TransportError> {
-        self.stream(None)
+    pub fn accept_stream(
+        &mut self,
+        timeout: Option<Duration>,
+    ) -> Result<UnixStream, TransportError> {
+        self.stream(timeout)
     }
 
     /// [`Self::accept_passing`], for a program that answers one process alone: a connection of any
@@ -250,10 +254,7 @@ impl LinkListener {
 impl Listener for LinkListener {
     fn accept(&mut self, timeout: Option<Duration>) -> Result<Box<dyn Connection>, TransportError> {
         let stream = self.stream(timeout)?;
-        Ok(match self.carries {
-            Carries::Frames => Box::new(FramedConnection::new(Socket(stream))),
-            Carries::Bytes => Box::new(RawStreamConnection::new(Socket(stream))),
-        })
+        Ok(handed(stream, self.carries))
     }
 
     fn closer(&self) -> Closer {
@@ -261,6 +262,14 @@ impl Listener for LinkListener {
         Closer::new(move || {
             let _ = (&*rings).write(&[1]);
         })
+    }
+}
+
+/// The connection of a stream that was accepted here or in another program.
+pub fn handed(stream: UnixStream, carries: Carries) -> Box<dyn Connection> {
+    match carries {
+        Carries::Frames => Box::new(FramedConnection::new(Socket(stream))),
+        Carries::Bytes => Box::new(RawStreamConnection::new(Socket(stream))),
     }
 }
 

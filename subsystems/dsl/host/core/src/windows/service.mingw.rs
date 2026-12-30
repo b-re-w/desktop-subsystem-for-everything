@@ -45,7 +45,7 @@ impl Drop for Shown {
 fn show(state: &Path, looking: &Arc<Looking>) -> Result<Shown, String> {
     let place = channels::link(state, WINDOWS_LINK);
     let mut guests = channels::bind(&place, Carries::Bytes, Caller::Guest)?;
-    let ways = Arc::new(Hands::new(state, looking)?);
+    let ways = Arc::new(Hands::new(state, looking));
     let through = Arc::clone(&ways);
     let hands = std::thread::Builder::new()
         .name("dsl-windows".into())

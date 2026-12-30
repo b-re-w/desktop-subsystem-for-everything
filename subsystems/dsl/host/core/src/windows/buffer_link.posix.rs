@@ -1,8 +1,8 @@
-//! The GPU buffers of the guests' windows. On a Linux host an app draws on the GPU itself, so
+//! The pictures of the guests' windows, on hosts whose programs pass files over sockets. On a Linux host an app draws on the GPU itself, so
 //! its buffers are the host's: the kernel hands each one's descriptor over with the message that
 //! describes it, and the desktop shows them as they are. Where no GPU draws, the compositor of the
 //! guest draws in memory it shares with the host, a connection for each picture, and the desktop shows
-//! that.
+//! that. On a Mac every picture comes this way, and is copied to the surface its window shows.
 
 use std::io::{self, Write};
 use std::os::fd::OwnedFd;
@@ -97,7 +97,8 @@ fn accept_shared(mut listener: LinkListener, over: &Stop, shows: Arc<dyn Shows>)
             eprintln!("dsl-hostd: a distribution's picture is not taken: {error}");
         }
     };
-    let (accept, name) = (LinkListener::accept_sharing, "dsl-picture-guest");
+    let accept = |listener: &mut LinkListener| listener.accept_stream(None);
+    let name = "dsl-picture-guest";
     if let Err(why) = serve_each(&mut listener, accept, over, name, failed, serve) {
         eprintln!("dsl-hostd: no more memory is taken from the distributions: {why}");
     }
@@ -105,7 +106,7 @@ fn accept_shared(mut listener: LinkListener, over: &Stop, shows: Arc<dyn Shows>)
 
 /// Takes the one picture of a connection, and answers once whoever shows it has it: its frames come
 /// another way.
-fn read_shared(mut link: UnixStream, shows: &dyn Shows) -> io::Result<()> {
+pub fn read_shared(mut link: UnixStream, shows: &dyn Shows) -> io::Result<()> {
     let memory = take_memory(&mut link)?;
     let mut said = Passing::new(link.try_clone()?);
     let mut next = || match said.receive()? {
@@ -138,7 +139,7 @@ fn accept(mut listener: LinkListener, over: &Stop, shows: Arc<dyn Shows>) {
     }
 }
 
-fn read(mut link: Passing, shows: &dyn Shows) -> io::Result<()> {
+pub fn read(mut link: Passing, shows: &dyn Shows) -> io::Result<()> {
     let mut greeted = false;
     while let Some((message, file)) = link.receive()? {
         if message.len() > LONGEST_BUFFER_MESSAGE {
@@ -170,7 +171,7 @@ fn read(mut link: Passing, shows: &dyn Shows) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use dsx_guest_windows::frame_buffer_message as framed;

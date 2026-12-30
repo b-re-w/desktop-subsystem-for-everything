@@ -10,10 +10,10 @@ use std::process::ExitCode;
 
 #[cfg(windows)]
 fn main() -> ExitCode {
-    use dsl_host_core::windows::{names, program, wm};
+    use dsl_host_core::windows::{desktop, names, program};
     program::run("dsl-wm", true, |state, arguments| {
         let from = program::value(arguments, names::FROM_ARGUMENT)?;
-        wm::run(state, &from)
+        desktop::run(state, &from, arguments)
     })
 }
 

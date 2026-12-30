@@ -12,18 +12,19 @@
 #[cfg(windows)]
 #[path = "windows/app_window.mingw.rs"]
 pub mod app_window;
-#[cfg(target_os = "linux")]
-#[path = "windows/buffer_link.linux.rs"]
+#[cfg(unix)]
+#[path = "windows/buffer_link.posix.rs"]
 pub mod buffer_link;
 pub mod clips;
+#[cfg(windows)]
+#[path = "windows/wm.mingw.rs"]
+pub mod desktop;
 #[cfg(any(windows, target_os = "linux"))]
 mod drag;
 #[cfg(windows)]
-#[path = "windows/drags.mingw.rs"]
 mod drags;
 pub mod guests;
 #[cfg(windows)]
-#[path = "windows/handed.mingw.rs"]
 mod handed;
 #[cfg(windows)]
 mod input_link;
@@ -33,7 +34,6 @@ mod loans;
 #[cfg(windows)]
 mod memory;
 #[cfg(windows)]
-#[path = "windows/names.mingw.rs"]
 pub mod names;
 #[cfg(windows)]
 #[path = "windows/of_program.mingw.rs"]
@@ -41,7 +41,6 @@ pub mod of_program;
 #[cfg(any(windows, target_os = "linux"))]
 mod paths;
 #[cfg(windows)]
-#[path = "windows/program.mingw.rs"]
 pub mod program;
 #[cfg(windows)]
 #[path = "windows/renderers.mingw.rs"]
@@ -51,12 +50,13 @@ mod renderers;
 mod service;
 #[cfg(any(windows, target_os = "linux"))]
 mod tasks;
+#[cfg(windows)]
+mod to_manager;
 #[cfg(target_os = "linux")]
 #[path = "windows/wayland.linux.rs"]
 mod wayland;
 #[cfg(windows)]
-#[path = "windows/wm.mingw.rs"]
-pub mod wm;
+mod wm;
 
 #[cfg(windows)]
 pub use service::Windows;

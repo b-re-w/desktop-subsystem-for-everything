@@ -31,6 +31,11 @@ impl Passing {
         Passing { stream }
     }
 
+    /// The same end once more, so that one thread may receive while another sends.
+    pub fn try_clone(&self) -> Result<Passing> {
+        self.stream.try_clone().map(Passing::new)
+    }
+
     /// What ends the connection from another thread, whatever waits on it.
     pub fn closer(&self) -> Result<Closer> {
         let stream = self.stream.try_clone()?;

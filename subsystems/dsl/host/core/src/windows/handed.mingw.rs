@@ -1,24 +1,16 @@
-//! How the service hands the distributions' connections to the window manager.
-//!
-//! The guest's kernel reaches the service's places alone, and the windows are another program's,
-//! so that a graphics driver that crashes takes no distribution with it. The service gives that
-//! program the connected pipe itself, and the kernel's process beside it, and is in the way of
-//! nothing said over it. What the distributions' apps draw with the GPU goes the same way: that
-//! program has the renderer that takes it. That program says whether a window is open, which keeps the guest from
-//! letting go of what nothing uses.
+//! The connections as Windows' programs hand them to each other: each handle is made in the program that
+//! gets it, with the kernel's process beside it. What the distributions' apps draw with the GPU goes the same
+//! way: that program has the renderer that takes it.
 
-use std::collections::BTreeMap;
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::path::Path;
+use std::sync::Arc;
 
 use dsl_base_protocol::{GRAPHICS_LINK, GRAPHICS_PROCESS_LINK, GRAPHICS_WINDOWS_LINK};
 use dsx_base::background_process::{spawn, Background, BackgroundChild};
 use dsx_hal::graphics_link::LINK_NAME;
 use dsx_process::link_listener::{accept_any, handed, Carries, LinkListener};
-use dsx_protocol::queue::Receiver;
 use dsx_renderer::GraphicsStreamKind;
 use dsx_transport::accept_wait::accept_each;
 use dsx_transport::{Closer, Connection, FrameSender, Listener, Stop, TransportError};
@@ -29,13 +21,9 @@ use windows_sys::Win32::System::Threading::{
     PROCESS_SYNCHRONIZE,
 };
 
-use super::names::{FROM_ARGUMENT, MANAGER, STATE_ARGUMENT};
-use crate::channels::{self, Caller};
+use super::{beside, followed, own_place, Shows, ENDS, STARTS};
 use crate::looking::Looking;
-
-/// How long the window manager may take to start, and to be gone once it said nothing more.
-const STARTS: Duration = Duration::from_secs(30);
-const ENDS: Duration = Duration::from_secs(10);
+use crate::windows::names::{FROM_ARGUMENT, MANAGER, STATE_ARGUMENT};
 
 /// The two handles in what is handed over, by their numbers in the program that gets them.
 const HANDLES: usize = 16;
@@ -109,37 +97,8 @@ fn give(handle: &OwnedHandle, to: RawHandle) -> io::Result<u64> {
     Ok(there as u64)
 }
 
-/// What the window manager says when the first window of a kernel's distributions opens, and when the
-/// last one is gone. The kernel's name follows.
-const OPEN: u8 = 1;
-const NONE_OPEN: u8 = 0;
-
-/// `is_open` of the distributions of `kernel`, as the window manager says it to the service.
-pub fn windows_open(kernel: &str, is_open: bool) -> Vec<u8> {
-    let first = if is_open { OPEN } else { NONE_OPEN };
-    [&[first], kernel.as_bytes()].concat()
-}
-
-/// Counts the windows of the window manager at `link` as one that looks at each kernel's distributions,
-/// while it has any of them. One that crashed has none.
-fn follow(mut link: Box<dyn Connection>, looking: &Arc<Looking>) {
-    let mut looks = BTreeMap::new();
-    while let Ok(frame) = link.recv(None) {
-        let Some((first, kernel)) = frame.split_first() else {
-            continue;
-        };
-        let kernel = String::from_utf8_lossy(kernel).into_owned();
-        if *first == OPEN {
-            let opened = |kernel: &String| looking.windows(kernel);
-            looks.entry(kernel).or_insert_with_key(opened);
-        } else {
-            looks.remove(&kernel);
-        }
-    }
-}
-
 /// The window manager that runs.
-struct Manager {
+pub struct Manager {
     program: BackgroundChild,
     link: Box<dyn FrameSender>,
     closer: Closer,
@@ -151,22 +110,15 @@ impl Drop for Manager {
     }
 }
 
-impl Manager {
-    fn start(
-        program: &Path,
-        state: &Path,
-        stop: &Stop,
-        looking: &Arc<Looking>,
-    ) -> Result<Manager, String> {
+impl Shows for Manager {
+    type What = Calls;
+    type Given = Given;
+
+    fn start(state: &Path, stop: &Stop, looking: &Arc<Looking>) -> Result<Manager, String> {
         let said = |what: &str, why: &dyn std::fmt::Display| format!("{what}: {why}");
-        // Of this start alone, so that no other program of the user's is taken for it.
-        let mut name = [0u8; 16];
-        getrandom::getrandom(&mut name).map_err(|why| said("no name for its place", &why))?;
-        let name = format!("window-manager.{:032x}", u128::from_ne_bytes(name));
-        let place = channels::place(state, &name);
-        let mut listener = channels::bind(&place, Carries::Frames, Caller::User)?;
+        let (place, mut listener) = own_place(state)?;
         let _stopping = stop.close_on_stop(listener.closer());
-        let mut start = Background::new(program);
+        let mut start = Background::new(&beside(MANAGER)?);
         start.args = vec![
             STATE_ARGUMENT.to_owned(),
             state.to_string_lossy().into_owned(),
@@ -176,7 +128,7 @@ impl Manager {
         let program = spawn(&start).map_err(|why| said("it does not start", &why))?;
         let linked = (listener.accept(Some(STARTS)))
             .map_err(|why| said("it does not answer", &why))
-            .and_then(|link| Self::followed(link, looking));
+            .and_then(|link| followed(link, looking));
         match linked {
             Ok((link, closer)) => Ok(Manager {
                 program,
@@ -190,27 +142,10 @@ impl Manager {
         }
     }
 
-    /// The way to say something at `link` and to close it, while what comes there is heard.
-    fn followed(
-        link: Box<dyn Connection>,
-        looking: &Arc<Looking>,
-    ) -> Result<(Box<dyn FrameSender>, Closer), String> {
-        let both = "its connection cannot be read and written at once";
-        let sender = link.try_clone_sender().ok_or(both)?;
-        let closer = link.closer().map_err(|why| why.to_string())?;
-        let looking = Arc::clone(looking);
-        std::thread::Builder::new()
-            .name("dsl-windows-open".into())
-            .spawn(move || follow(link, &looking))
-            .map_err(|why| why.to_string())?;
-        Ok((sender, closer))
-    }
-
     fn hand(
         &mut self,
         what: Calls,
-        pipe: &OwnedHandle,
-        kernel: &OwnedHandle,
+        Given { pipe, kernel }: &Given,
         name: &str,
     ) -> Result<(), String> {
         let to = self.program.raw_handle();
@@ -232,62 +167,39 @@ impl Manager {
     }
 }
 
+/// A connection for the window manager.
+pub struct Given {
+    pipe: OwnedHandle,
+    /// The kernel's process, which opened it.
+    kernel: OwnedHandle,
+}
+
+/// The way to the window manager.
+pub type Hands = super::HandsTo<Manager>;
+
+/// Hands `pipe` over, which the kernel's process `client` opened. `kernel` is that kernel's name
+/// where the place is its own.
+fn hand(
+    hands: &Hands,
+    what: Calls,
+    pipe: OwnedHandle,
+    client: u32,
+    kernel: &str,
+) -> Result<(), String> {
+    let process = connected(&pipe, client).map_err(|why| why.to_string())?;
+    let given = Given {
+        pipe,
+        kernel: process,
+    };
+    hands.hand(what, &given, kernel)
+}
+
 fn frame_of(what: Calls, handles: [u64; 2], kernel: &str) -> Vec<u8> {
     let number = Calls::ALL.iter().position(|one| *one == what);
     let mut frame = vec![number.expect("every one is in the list") as u8];
     frame.extend(handles.into_iter().flat_map(u64::to_le_bytes));
     frame.extend(kernel.as_bytes());
     frame
-}
-
-/// The way to the window manager, which is started when something comes for it and none runs.
-pub struct Hands {
-    program: PathBuf,
-    state: PathBuf,
-    stop: Stop,
-    looking: Arc<Looking>,
-    manager: Mutex<Option<Manager>>,
-}
-
-impl Hands {
-    pub fn new(state: &Path, looking: &Arc<Looking>) -> Result<Hands, String> {
-        Ok(Hands {
-            program: beside(MANAGER)?,
-            state: state.to_owned(),
-            stop: Stop::new(),
-            looking: Arc::clone(looking),
-            manager: Mutex::new(None),
-        })
-    }
-
-    /// Ends what is under way; nothing is handed over from here on.
-    pub fn stop(&self) {
-        self.stop.stop();
-    }
-
-    /// Hands `pipe` over, which the kernel's process `client` opened. `kernel` is that kernel's name
-    /// where the place is its own.
-    fn hand(
-        &self,
-        what: Calls,
-        pipe: OwnedHandle,
-        client: u32,
-        kernel: &str,
-    ) -> Result<(), String> {
-        let process = connected(&pipe, client).map_err(|why| why.to_string())?;
-        let mut manager = self.manager.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(mut runs) = manager.take() {
-            if runs.hand(what, &pipe, &process, kernel).is_ok() {
-                *manager = Some(runs);
-                return Ok(());
-            }
-            runs.ended();
-        }
-        let mut started = Manager::start(&self.program, &self.state, &self.stop, &self.looking)?;
-        started.hand(what, &pipe, &process, kernel)?;
-        *manager = Some(started);
-        Ok(())
-    }
 }
 
 /// Hands every compositor that connects to `guests` to the window manager, until [`Hands::stop`].
@@ -298,11 +210,11 @@ pub fn hand_windows(guests: &mut LinkListener, hands: &Hands) {
     let ended = accept_each(
         guests,
         |guests| guests.accept_pipe(),
-        &hands.stop,
+        hands.over(),
         |why| say(why),
         |(pipe, client), _| {
             // The guest's compositor sees its connection end, and calls again.
-            if let Err(why) = hands.hand(Calls::Windows, pipe, client, "") {
+            if let Err(why) = hand(hands, Calls::Windows, pipe, client, "") {
                 say(&why);
             }
         },
@@ -322,7 +234,7 @@ pub fn hand_graphics(places: &mut [LinkListener], hands: &Hands, kernel: &str) {
         match accept_any(places) {
             Ok((at, pipe, client)) => {
                 // The app's driver sees its connection end, and the app draws without the GPU.
-                if let Err(why) = hands.hand(Calls::Graphics(GRAPHICS[at].1), pipe, client, kernel)
+                if let Err(why) = hand(hands, Calls::Graphics(GRAPHICS[at].1), pipe, client, kernel)
                 {
                     say(&why);
                 }
@@ -331,12 +243,6 @@ pub fn hand_graphics(places: &mut [LinkListener], hands: &Hands, kernel: &str) {
             Err(why) => return say(&why),
         }
     }
-}
-
-/// DSL's file `name`, beside this program.
-pub fn beside(name: &str) -> Result<PathBuf, String> {
-    let own = std::env::current_exe().map_err(|why| why.to_string())?;
-    Ok(own.with_file_name(name))
 }
 
 /// What the service handed over.
@@ -374,41 +280,14 @@ pub unsafe fn taken(frame: &[u8]) -> Option<Taken> {
     })
 }
 
-/// The connections that were handed to this process, as a listener gives them.
-pub struct Handed {
-    pipes: Mutex<Receiver<OwnedHandle>>,
-}
-
-impl Handed {
-    pub fn new(pipes: Receiver<OwnedHandle>) -> Handed {
-        Handed {
-            pipes: Mutex::new(pipes),
-        }
-    }
-}
-
-impl Listener for Handed {
-    fn accept(&mut self, timeout: Option<Duration>) -> Result<Box<dyn Connection>, TransportError> {
-        let pipes = self.pipes.get_mut().unwrap_or_else(PoisonError::into_inner);
-        let pipe = match timeout {
-            None => pipes.recv().map_err(|_| TransportError::Closed)?,
-            Some(timeout) => pipes.recv_timeout(timeout).map_err(|why| match why {
-                std::sync::mpsc::RecvTimeoutError::Timeout => TransportError::Timeout,
-                std::sync::mpsc::RecvTimeoutError::Disconnected => TransportError::Closed,
-            })?,
-        };
-        Ok(handed(pipe, Carries::Frames)?)
-    }
-
-    fn closer(&self) -> Closer {
-        (self.pipes.lock())
-            .unwrap_or_else(PoisonError::into_inner)
-            .closer()
-    }
+/// The connection of a pipe that was handed to this process.
+pub fn connection(pipe: OwnedHandle) -> io::Result<Box<dyn Connection>> {
+    handed(pipe, Carries::Frames)
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::{follow, windows_open, Handed};
     use super::*;
     use crate::looking::tests::{counting, removed, up, updated, Shows};
     use crate::looking::Counted;
@@ -416,6 +295,8 @@ mod tests {
     use dsx_transport::Connector;
     use std::os::windows::io::AsHandle;
     use std::sync::atomic::Ordering;
+    use std::sync::Mutex;
+    use std::time::Duration;
 
     #[test]
     fn l_fr4_a_connection_goes_on_in_the_program_it_is_handed_to() {

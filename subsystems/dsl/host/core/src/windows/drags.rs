@@ -22,9 +22,8 @@ use dsx_guest_windows::{decode, encode, CLIP_PIECE};
 use dsx_hal::clipboard_formats::{HostFormat, MOST_BYTES};
 use dsx_process::link_listener::connect;
 use dsx_transport::{Connection, FrameSender};
-use dsx_window::app_window::drop_target::DragsOver;
 use dsx_window::compositor::window_tasks::WindowTasks;
-use dsx_window::drag::{DragOut, DraggedOut, DropAction};
+use dsx_window::drag::{DragOut, DraggedOut, DragsOver, DropAction};
 
 /// How long the thread of the windows waits for the window manager, and a program of the desktop
 /// for a piece of what an app holds. Both answer at once unless something hangs.
