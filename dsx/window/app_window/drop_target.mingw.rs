@@ -8,12 +8,12 @@
 //! pointer hears of it on the way, says whether it takes it, and reads what it wants of it.
 
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use dsx_hal::clipboard_formats::HostFormat;
 use dsx_hal::clipboard_window::{from_windows, numbers_of};
 
-use crate::drag::DropAction;
+use crate::drag::{drags_over, DragsOver, DropAction};
 
 use windows::core::{implement, Ref, Result as ComResult};
 use windows::Win32::Foundation::{HWND, POINT, POINTL};
@@ -30,31 +30,9 @@ use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
 /// What happens to the files dropped on the window of a task: `(task_id, paths)`.
 pub type DropHandler = Arc<dyn Fn(i32, Vec<PathBuf>) + Send + Sync>;
 
-/// Who hears of a drag over the windows of a guest whose apps are desktop apps. It is called on
-/// the windows' thread and waits for nobody.
-pub trait DragsOver: Send + Sync {
-    /// A drag came over the window of `task_id`, with these formats and files.
-    fn came(&self, task_id: i32, formats: Vec<HostFormat>, files: Vec<PathBuf>);
-    /// It is here in the window's client area. Gives what a drop would do, as the app said last.
-    fn over(&self, task_id: i32, at: (i32, i32)) -> DropAction;
-    /// It left the window, or was given up.
-    fn left(&self, task_id: i32);
-    /// It was let go where it was last. `content` is all of it but the files, in the guests' form:
-    /// the program it is from has it no longer than this call.
-    fn dropped(&self, task_id: i32, content: Vec<(HostFormat, Vec<u8>)>);
-}
-
-static DRAGS_OVER: OnceLock<Arc<dyn DragsOver>> = OnceLock::new();
-
-/// Has `hearer` hear of every drag over this program's windows. Said once, before the first opens.
-pub fn hear_drags(hearer: Arc<dyn DragsOver>) {
-    // A second one is not heard: the windows that are open have the first.
-    let _ = DRAGS_OVER.set(hearer);
-}
-
-/// Whether drags are heard of ([`hear_drags`]).
+/// Whether drags are heard of ([`crate::drag::hear_drags`]).
 pub fn are_drags_heard() -> bool {
-    DRAGS_OVER.get().is_some()
+    drags_over().is_some()
 }
 
 /// Makes this thread able to take drops. Called once on the window thread, before any
@@ -74,9 +52,9 @@ pub fn register(hwnd: isize, task_id: i32, handler: DropHandler) -> Result<(), S
         .map_err(|e| format!("task {task_id}'s window cannot take dropped files: {e}"))
 }
 
-/// Registers `hwnd`, the window of `task_id`, for whoever hears of drags ([`hear_drags`]).
+/// Registers `hwnd`, the window of `task_id`, for whoever hears of drags ([`crate::drag::hear_drags`]).
 pub fn register_heard(hwnd: isize, task_id: i32) -> Result<(), String> {
-    let Some(hearer) = DRAGS_OVER.get().cloned() else {
+    let Some(hearer) = drags_over() else {
         return Ok(());
     };
     let target: IDropTarget = HeardTarget {

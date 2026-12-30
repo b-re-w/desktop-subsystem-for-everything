@@ -14,6 +14,8 @@
 //! [`safe_name`] makes sure the name cannot reach outside the folder it is dropped in.
 
 use std::io::{self, Read};
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
 
 use dsx_hal::clipboard_formats::HostFormat;
 use dsx_protocol::control;
@@ -380,6 +382,33 @@ pub enum DropAction {
     Move,
     /// The app asks its user.
     Ask,
+}
+
+/// Who hears of a drag over the windows of a guest whose apps are desktop apps. It is called on
+/// the windows' thread and waits for nobody.
+pub trait DragsOver: Send + Sync {
+    /// A drag came over the window of `task_id`, with these formats and files.
+    fn came(&self, task_id: i32, formats: Vec<HostFormat>, files: Vec<PathBuf>);
+    /// It is here in the window's client area. Gives what a drop would do, as the app said last.
+    fn over(&self, task_id: i32, at: (i32, i32)) -> DropAction;
+    /// It left the window, or was given up.
+    fn left(&self, task_id: i32);
+    /// It was let go where it was last. `content` is all of it but the files, in the guests' form:
+    /// the program it is from has it no longer than this call.
+    fn dropped(&self, task_id: i32, content: Vec<(HostFormat, Vec<u8>)>);
+}
+
+static DRAGS_OVER: OnceLock<Arc<dyn DragsOver>> = OnceLock::new();
+
+/// Has `hearer` hear of every drag over this program's windows. Said once, before the first opens.
+pub fn hear_drags(hearer: Arc<dyn DragsOver>) {
+    // A second one is not heard: the windows that are open have the first.
+    let _ = DRAGS_OVER.set(hearer);
+}
+
+/// Who hears of them, if anybody does.
+pub fn drags_over() -> Option<Arc<dyn DragsOver>> {
+    DRAGS_OVER.get().cloned()
 }
 
 /// What an app of a guest whose apps are desktop apps drags, for the host's other programs. They
