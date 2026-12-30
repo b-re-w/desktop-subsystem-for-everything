@@ -59,6 +59,8 @@ const VARIABLES: &str = "/usr/lib/dsl-cuda/variables";
 const PROFILE: &str = "/usr/share/pam-configs/dsl-cuda";
 /// The sessions of `sudo`, which has no terminal's.
 const SESSIONS: &str = "etc/pam.d/common-session-noninteractive";
+/// Those by which a person starts programs, as their sessions are named.
+const STARTERS: &str = "sudo:sudo-i:su:su-l:sshd:login";
 const LOGIN_UNIT: &str = "dsl-cuda-sessions.service";
 /// What finds the services of the system that bring a runtime of their own (`services/`): systemd runs it
 /// with its other generators, and by this unit when one of them is heard of.
@@ -252,7 +254,10 @@ pub fn is_instead(path: &str) -> bool {
 }
 
 /// What a session gets for it. The value is this file's and never the user's, whose own the C library takes
-/// away before a program with more rights than theirs begins. A user's systemd has it already
+/// away before a program with more rights than theirs begins.
+///
+/// Only what a person starts with these gets it. The jobs of `cron` and others that have the same sessions
+/// do not: one that brings a runtime is heard of as a service is. A user's systemd has it already
 /// ([`ENVIRONMENT`]).
 fn profile() -> String {
     format!(
@@ -261,7 +266,7 @@ fn profile() -> String {
          Priority: 0\n\
          Session-Type: Additional\n\
          Session:\n\
-         \t[success=1 default=ignore]\tpam_succeed_if.so quiet service = systemd-user\n\
+         \t[success=ignore default=1]\tpam_succeed_if.so quiet service in {STARTERS}\n\
          \toptional\t\t\tpam_env.so readenv=1 envfile={VARIABLES}\n"
     )
 }
@@ -535,6 +540,10 @@ mod tests {
         let (profile, mode) = file(&additions, PROFILE).unwrap();
         assert!(profile.contains("Default: yes\n") && mode == 0o644);
         assert!(profile.ends_with("pam_env.so readenv=1 envfile=/usr/lib/dsl-cuda/variables\n"));
+        // Neither the jobs of the system nor the user's own systemd, which has it.
+        for not in ["cron", "systemd-user"] {
+            assert!(!profile.contains(not));
+        }
         // No variable of the user's is let through.
         assert!(!profile.contains("user_readenv") && !profile.contains("env_keep"));
 
