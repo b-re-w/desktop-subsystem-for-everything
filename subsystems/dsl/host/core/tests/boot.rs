@@ -1088,6 +1088,23 @@ fn devices_are_theirs(shell: &Shell, state: &str) {
 /// Checks what a start leaves out or does later, and writes files for which the next one does not.
 fn leaves_out_what_changes_nothing(shell: &Shell) {
     devices_are_theirs(shell, "inactive");
+    // What the guest's first program did itself, or had nothing to do for.
+    let units = [
+        "systemd-remount-fs.service",
+        "systemd-journal-flush.service",
+    ];
+    assert_eq!(shell.states(&units), ["inactive"; 2]);
+    let mounted = [
+        "dev-mqueue.mount",
+        "sys-kernel-tracing.mount",
+        "sys-kernel-config.mount",
+        "sys-fs-fuse-connections.mount",
+        "proc-sys-fs-binfmt_misc.mount",
+    ];
+    assert_eq!(shell.states(&mounted), ["active"; 5]);
+    shell.must(&["sh", "-c", "ls /proc/sys/fs/binfmt_misc/python3*"]);
+    shell.wait_for_unit("systemd-user-sessions.service", "active");
+    shell.must(&["test", "!", "-e", "/run/nologin"]);
     // The record of the start is there soon after, on a systemd that writes one.
     let record = "systemd-update-utmp.service";
     if shell.run(&["systemctl", "cat", record]).status.success() {
@@ -1101,7 +1118,11 @@ fn leaves_out_what_changes_nothing(shell: &Shell) {
          chmod +x /etc/rc.local\n\
          systemctl daemon-reload\n\
          test -L {RC_LOCAL}\n\
-         echo 'c /dev/mine 0600 root root - 10:200' > /etc/tmpfiles.d/mine.conf"
+         echo 'c /dev/mine 0600 root root - 10:200' > /etc/tmpfiles.d/mine.conf\n\
+         echo ':DSLTest:E::dsltest::/bin/cat:' > /etc/binfmt.d/mine.conf\n\
+         echo 'none /srv tmpfs size=1M 0 0' > /etc/fstab\n\
+         mkdir -p /etc/systemd/journald.conf.d\n\
+         printf '[Journal]\\nStorage=persistent\\n' > /etc/systemd/journald.conf.d/mine.conf"
     ));
 }
 
@@ -1111,7 +1132,17 @@ fn has_what_the_user_wrote(shell: &Shell) {
     shell.must(&["test", "-c", "/dev/mine"]);
     // A line that asks for more than an owner and a mode has systemd's program run as on any computer.
     devices_are_theirs(shell, "active");
-    shell.must(&["rm", "/etc/rc.local", "/etc/tmpfiles.d/mine.conf"]);
+    shell.must(&["test", "-e", "/proc/sys/fs/binfmt_misc/DSLTest"]);
+    let units = [
+        "systemd-remount-fs.service",
+        "systemd-journal-flush.service",
+        "srv.mount",
+    ];
+    assert_eq!(shell.states(&units), ["active"; 3]);
+    shell.script(
+        "rm /etc/rc.local /etc/tmpfiles.d/mine.conf /etc/binfmt.d/mine.conf /etc/fstab \
+         /etc/systemd/journald.conf.d/mine.conf",
+    );
 }
 
 /// Of what a distribution could run, only what its user turned on starts with it, and nobody waits
