@@ -563,6 +563,11 @@ impl MoveLoop {
         None
     }
 
+    /// Whether the user has hold of the window now.
+    pub fn is_moving(&self) -> bool {
+        self.inside
+    }
+
     /// The move loop ended. Returns `Some(false)` when a drag was reported for it.
     pub fn exited(&mut self) -> Option<bool> {
         let reported = self.inside && self.reported;

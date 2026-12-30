@@ -9,6 +9,7 @@ use crate::compositor::window_sizing::min_client_size;
 use crate::compositor::window_sizing::{
     size_is_held, uncovered_fill, FramePlacement, SizeProposal,
 };
+use crate::window_words::WindowEdges;
 
 /// The smallest a task window's content may be, in points, so its title bar buttons and a
 /// usable part of the app always fit.
@@ -89,6 +90,52 @@ pub fn dpi_of(scale: f64) -> u32 {
         1.0
     };
     (scale * 96.0).round() as u32
+}
+
+/// Where `point` of a screen is on the one desktop of pixels a guest that follows its windows is told
+/// of. AppKit lays the screens out in points, whose pixels differ in size from screen to screen: each
+/// screen's corner is where it is at the `largest` of their scales, so that no two overlap, and
+/// inside a screen a pixel is one of its own.
+pub fn desktop_pixel(
+    point: (f64, f64),
+    corner: (f64, f64),
+    scale: f64,
+    largest: f64,
+) -> (i32, i32) {
+    let along = |at: f64, corner: f64| (corner * largest + (at - corner) * scale).round() as i32;
+    (along(point.0, corner.0), along(point.1, corner.1))
+}
+
+/// The frame `start` of a window, in points from the bottom left, whose `edges` the pointer dragged `by`
+/// so far. The other edges stay where they are, and the window within `least` and `most`.
+pub fn dragged_edges(
+    start: Rect,
+    edges: WindowEdges,
+    by: (f64, f64),
+    least: (f64, f64),
+    most: (f64, f64),
+) -> Rect {
+    let side = |length: f64, grows: f64, least: f64, most: f64| {
+        (length + grows).min(most.max(least)).max(least)
+    };
+    let across = f64::from(i8::from(edges.right) - i8::from(edges.left)) * by.0;
+    let up = f64::from(i8::from(edges.top) - i8::from(edges.bottom)) * by.1;
+    let width = side(start.width, across, least.0, most.0);
+    let height = side(start.height, up, least.1, most.1);
+    Rect {
+        x: if edges.left {
+            start.x + start.width - width
+        } else {
+            start.x
+        },
+        y: if edges.bottom {
+            start.y + start.height - height
+        } else {
+            start.y
+        },
+        width,
+        height,
+    }
 }
 
 /// The smallest client area of the window in pixels on a display of backing scale `scale`,
@@ -232,6 +279,51 @@ pub fn fill_colour(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn l_fr4_an_edge_the_app_has_dragged_moves_alone() {
+        let start = Rect {
+            x: 100.0,
+            y: 100.0,
+            width: 400.0,
+            height: 300.0,
+        };
+        let drag = |edges, by| {
+            let to = dragged_edges(start, edges, by, (200.0, 200.0), (500.0, 5000.0));
+            (to.x, to.y, to.width, to.height)
+        };
+        let edges = |left, top, right, bottom| WindowEdges {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        let right = edges(false, false, true, false);
+        assert_eq!(drag(right, (30.0, 9.0)), (100.0, 100.0, 430.0, 300.0));
+        // The top left corner: the bottom right one stays.
+        let corner = edges(true, true, false, false);
+        assert_eq!(drag(corner, (-20.0, 50.0)), (80.0, 100.0, 420.0, 350.0));
+        // Never smaller or larger than the window may be, and the other edge stays then too.
+        let left = edges(true, false, false, false);
+        assert_eq!(drag(left, (900.0, 0.0)), (300.0, 100.0, 200.0, 300.0));
+        assert_eq!(drag(right, (900.0, 0.0)), (100.0, 100.0, 500.0, 300.0));
+        // AppKit counts from the bottom.
+        let bottom = edges(false, false, false, true);
+        assert_eq!(drag(bottom, (0.0, -40.0)), (100.0, 60.0, 400.0, 340.0));
+    }
+
+    #[test]
+    fn l_fr4_screens_of_other_scales_lie_beside_each_other_in_pixels() {
+        // A Retina screen of 1440 x 900 points, and one at 1x to the right of it.
+        let at = |point, corner, scale| desktop_pixel(point, corner, scale, 2.0);
+        assert_eq!(at((1440.0, 900.0), (0.0, 0.0), 2.0), (2880, 1800));
+        assert_eq!(at((1440.0, 0.0), (1440.0, 0.0), 1.0), (2880, 0));
+        // Inside a screen a step is one of its own pixels.
+        assert_eq!(at((1540.0, 10.0), (1440.0, 0.0), 1.0), (2980, 10));
+        // One to the left of the main screen ends before that begins.
+        assert_eq!(at((-1.0, 0.0), (-1920.0, 0.0), 1.0), (-1921, 0));
+    }
+
     use crate::compositor::window_sizing::vectors;
 
     const MODEL: &DisplayModel = &crate::compositor::display_model::TRACED;

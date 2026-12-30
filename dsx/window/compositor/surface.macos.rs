@@ -170,6 +170,45 @@ impl Surface {
         Ok(())
     }
 
+    /// Writes the `part` (left, top, right, bottom) of a picture into the same place of this one, from
+    /// its rows of `stride` bytes (BGRA). What lies outside of either is left out.
+    pub fn write_part(&self, part: [i32; 4], rows: &[u8], stride: usize) -> Result<(), String> {
+        let (width, height) = self.size();
+        let within = |at: i32, most: usize| usize::try_from(at).unwrap_or(0).min(most);
+        let (left, right) = (
+            within(part[0], width as usize),
+            within(part[2], (width as usize).min(stride / 4)),
+        );
+        let (top, bottom) = (
+            within(part[1], height as usize),
+            within(part[3], height as usize),
+        );
+        if left >= right || top >= bottom {
+            return Ok(());
+        }
+        if rows.len() < (bottom - 1) * stride + right * 4 {
+            return Err("the picture is shorter than its size".into());
+        }
+        // SAFETY: the surface is locked while it is written, and each row lies within it and within
+        // `rows`, as the lines above found.
+        unsafe {
+            if IOSurfaceLock(self.surface, 0, std::ptr::null_mut()) != 0 {
+                return Err("the frame surface could not be locked".into());
+            }
+            let base = IOSurfaceGetBaseAddress(self.surface) as *mut u8;
+            let own = IOSurfaceGetBytesPerRow(self.surface);
+            for y in top..bottom {
+                std::ptr::copy_nonoverlapping(
+                    rows.as_ptr().add(y * stride + left * 4),
+                    base.add(y * own + left * 4),
+                    (right - left) * 4,
+                );
+            }
+            IOSurfaceUnlock(self.surface, 0, std::ptr::null_mut());
+        }
+        Ok(())
+    }
+
     /// Writes `rgba` (RGBA, `width * 4` bytes a row, as the renderer reads frames back) into
     /// the top-left `width` by `height` region as BGRA, cut to the surface's size.
     pub fn write_rgba(&self, width: u32, height: u32, rgba: &[u8]) -> Result<(), String> {

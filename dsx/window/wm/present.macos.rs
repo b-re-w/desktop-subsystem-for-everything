@@ -95,6 +95,29 @@ struct Shown {
     surfaces: [Option<TaskSurface>; SLOTS],
     /// The slot the renderer copies into on the GPU now.
     copying: Option<usize>,
+    /// Where each slot lacks what the task's last frame has ([`Presenter::rows`]).
+    stale: [Stale; SLOTS],
+}
+
+/// A part of a frame (left, top, right, bottom), or (`None`) all of it.
+type Stale = Option<[i32; 4]>;
+
+/// Both parts together.
+fn joined(one: Stale, other: Stale) -> Stale {
+    let (one, other) = (one?, other?);
+    let is_empty = |part: [i32; 4]| part[0] >= part[2] || part[1] >= part[3];
+    Some(if is_empty(one) {
+        other
+    } else if is_empty(other) {
+        one
+    } else {
+        [
+            one[0].min(other[0]),
+            one[1].min(other[1]),
+            one[2].max(other[2]),
+            one[3].max(other[3]),
+        ]
+    })
 }
 
 impl Shown {
@@ -108,6 +131,7 @@ impl Shown {
             slots: FrameSlots::new(),
             surfaces: std::array::from_fn(|_| None),
             copying: None,
+            stale: [None; SLOTS],
         }
     }
 
@@ -282,6 +306,66 @@ impl Presenter {
                 none
             }
         }
+    }
+
+    /// Shows a frame of `size` pixels that a guest laid out with the processor, from its rows of `stride`
+    /// bytes, blue first and multiplied by the alpha. It differs from the display's last frame only at
+    /// `changed`, or anywhere (`None`). Only what a surface lacks is copied to it, once. The rows may be drawn in
+    /// again after this.
+    pub fn rows(
+        &self,
+        display_id: u32,
+        size: (u32, u32),
+        rows: &[u8],
+        stride: usize,
+        changed: Option<[i32; 4]>,
+    ) {
+        if !valid_size(size.0, size.1) {
+            return;
+        }
+        let due = {
+            let mut guard = self.lock();
+            let State {
+                windows,
+                displays,
+                next_texture,
+                due_told,
+            } = &mut *guard;
+            let Some(shown) = displays
+                .get(&display_id)
+                .and_then(|window| windows.get_mut(window))
+            else {
+                return;
+            };
+            // What was missed while the window had no frames is new in every surface.
+            for stale in &mut shown.stale {
+                *stale = joined(*stale, changed);
+            }
+            let slot = shown.slots.begin();
+            let before = shown.surfaces[slot].as_ref().map(|had| had.texture_id);
+            let after = self
+                .surface(next_texture, shown, slot, size, false, true)
+                .map(|now| now.texture_id);
+            if after != before {
+                shown.stale[slot] = None;
+            }
+            let part = shown.stale[slot].unwrap_or([0, 0, size.0 as i32, size.1 as i32]);
+            let written = match &shown.surfaces[slot] {
+                Some(target) => target.surface.write_part(part, rows, stride),
+                None => Err("it has no surface".to_owned()),
+            };
+            if let Err(why) = written {
+                shown.slots.abandon();
+                names().log(&format!(
+                    "a frame of window {} was dropped: {why}",
+                    shown.window
+                ));
+                return;
+            }
+            shown.stale[slot] = Some([0; 4]);
+            self.frame_in(shown, slot, size, due_told)
+        };
+        self.tell(due, None);
     }
 
     /// From now on each display's frames go to the window `routes` say. A window with a route
@@ -872,6 +956,40 @@ mod tests {
             }),
         );
         (presenter, woken)
+    }
+
+    #[test]
+    fn l_fr4_a_surface_is_given_only_what_it_lacks() {
+        let (presenter, _) = presenter();
+        presenter.set_routes(&[route(7, None)]);
+        let (link, _) = HostLink::recording(HOST, 1);
+        connect(&presenter, 7, link);
+        // Each picture is of one number, so what a surface has says which frame it is of.
+        let picture = |number: u8| vec![number; 4 * 4];
+        let has = |presenter: &Presenter| -> Vec<Option<Vec<u8>>> {
+            let state = presenter.lock();
+            (state.windows[&7].surfaces.iter())
+                .map(|surface| {
+                    let surface = &surface.as_ref()?.surface;
+                    surface
+                        .read(|bytes, _| bytes.chunks(4).take(4).map(|p| p[0]).collect())
+                        .ok()
+                })
+                .collect()
+        };
+        presenter.rows(1, (4, 1), &picture(1), 16, None);
+        assert_eq!(has(&presenter), [Some(vec![1; 4]), None, None]);
+        // The next goes to another surface, which has nothing yet.
+        presenter.rows(1, (4, 1), &picture(2), 16, Some([1, 0, 2, 1]));
+        assert_eq!(has(&presenter)[1], Some(vec![2; 4]));
+        // It waits still, so the third replaces it: that one lacks only what changed since.
+        presenter.rows(1, (4, 1), &picture(3), 16, Some([3, 0, 4, 1]));
+        assert_eq!(has(&presenter)[1], Some(vec![2, 2, 2, 3]));
+        // The first was shown and is behind by both changes, once the window has another.
+        presenter.presented(HOST, 7, 1, Instant::now());
+        presenter.presented(HOST, 7, 2, Instant::now());
+        presenter.rows(1, (4, 1), &picture(4), 16, Some([0, 0, 1, 1]));
+        assert_eq!(has(&presenter)[0], Some(vec![4; 4]));
     }
 
     /// One frame of `size` drawn on the GPU into display 1.
