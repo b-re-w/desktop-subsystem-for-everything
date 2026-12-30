@@ -373,6 +373,10 @@ impl Own {
         if self.links.get().is_none() {
             return check_name(&name).is_ok().then_some(name);
         }
+        // Windows lists the folder itself and the one above it with the names in it.
+        if name == "." || name == ".." {
+            return None;
+        }
         let name = host::name_of(name);
         (name.len() <= MAX_NAME).then_some(name)
     }

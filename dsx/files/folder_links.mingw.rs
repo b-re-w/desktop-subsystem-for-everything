@@ -399,6 +399,15 @@ fn make_point(parent: &File, name: &str, folder: bool, point: &[u8]) -> Result<F
     };
     let access = FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | DELETE;
     let file = opened(parent, name, FILE_CREATE, kind, access)?;
+    if let Err(why) = set_point(&file, point) {
+        remove_open(&file)?;
+        return Err(why);
+    }
+    Ok(file)
+}
+
+/// Makes the open file, which is empty or a folder with nothing in it, the reparse point `point`.
+fn set_point(file: &File, point: &[u8]) -> Result<()> {
     let mut told = 0;
     // SAFETY: an open file that waits for what it is asked, and bytes of the length given, which the
     // call only reads.
@@ -415,11 +424,9 @@ fn make_point(parent: &File, name: &str, folder: bool, point: &[u8]) -> Result<F
         )
     };
     if done == 0 {
-        let why = Error::last_os_error();
-        remove_open(&file)?;
-        return Err(why);
+        return Err(Error::last_os_error());
     }
-    Ok(file)
+    Ok(())
 }
 
 /// Makes a link to `text` at the one name `name` in the open folder `parent`, which is at `path` below
@@ -569,6 +576,76 @@ mod tests {
         }
         // What stands for no such letter is a letter of its own.
         assert_eq!(name_of("\u{f061}".into()), "\u{f061}");
+    }
+
+    /// Every form that a link has on a volume of Windows says how many bytes its text is.
+    #[test]
+    fn x_fr21_a_link_of_any_form_is_as_large_as_its_text() {
+        use crate::folder::{Folders, LINK, READ};
+        let own = std::env::temp_dir().join(format!("dsx-link-sizes-{}", std::process::id()));
+        std::fs::create_dir_all(own.join("폴더")).unwrap();
+        let folders = Folders::new(&[("docs".into(), own.clone())]).unwrap();
+        folders.show_links(0, b"/mnt").unwrap();
+        let parent = super::super::open(&own, For::Looking).unwrap();
+        let junction = |to: &str| {
+            let to: Vec<u8> = to.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            let length = to.len() as u16;
+            // The name that is followed, then one that is shown and is empty, each with two bytes of nothing.
+            let mut held = Vec::new();
+            for part in [0, length, length + 2, 0] {
+                held.extend(part.to_le_bytes());
+            }
+            held.extend(&to);
+            held.extend([0; 4]);
+            point(IO_REPARSE_TAG_MOUNT_POINT, &held).unwrap()
+        };
+        let place = own.to_str().unwrap();
+        make_point(&parent, "wsl", false, &linux_link("폴더/없음").unwrap()).unwrap();
+        make_point(
+            &parent,
+            "in",
+            true,
+            &junction(&format!(r"\??\{place}\폴더")),
+        )
+        .unwrap();
+        make_point(&parent, "out", true, &junction(r"\??\C:\Windows")).unwrap();
+        // The first form of WSL's has its text in the file.
+        std::fs::write(own.join("first"), "/v1/링크").unwrap();
+        let first = super::super::open_as_it_is(&own.join("first"), For::Looking).unwrap();
+        let first = opened(&first, "", FILE_OPEN, 0, FILE_WRITE_ATTRIBUTES).unwrap();
+        set_point(&first, &point(LX_SYMLINK, &1u32.to_le_bytes()).unwrap()).unwrap();
+        drop(first);
+        let mut wanted = vec![
+            ("wsl", "폴더/없음"),
+            ("in", "폴더"),
+            ("out", "/mnt/c/Windows"),
+            ("first", "/v1/링크"),
+        ];
+        // One of Windows, where a program may make it.
+        let link = windows_link("폴더").unwrap();
+        match make_point(&parent, "windows", true, &link) {
+            Ok(_) => wanted.push(("windows", "폴더")),
+            Err(why) => assert!(super::super::is(&why, ERROR_PRIVILEGE_NOT_HELD), "{why}"),
+        }
+        for (name, text) in &wanted {
+            let path = format!("/{name}");
+            let about = folders.look(0, path.as_bytes()).unwrap();
+            let read = folders.link_text(0, path.as_bytes()).unwrap();
+            assert_eq!((about.kind, &*read), (LINK, *text), "{name}");
+            assert_eq!(about.size, text.len() as u64, "{name}");
+        }
+        let (open, _) = folders.open(0, b"/", READ).unwrap();
+        let length = folders.list(open, 0, &mut [0; 4096]).unwrap();
+        assert!(length > 0);
+        folders.close(open);
+        for (name, _) in &wanted {
+            folders
+                .remove(0, format!("/{name}").as_bytes(), LINK)
+                .unwrap();
+        }
+        // The folder that two of them led to is all that is left.
+        assert_eq!(std::fs::read_dir(&own).unwrap().count(), 1);
+        std::fs::remove_dir_all(own).unwrap();
     }
 
     #[test]
