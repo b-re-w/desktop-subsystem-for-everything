@@ -638,6 +638,7 @@ dependencies = [
  "dsx-files",
  "dsx-guest-windows",
  "dsx-hal",
+ "dsx-kernel",
  "dsx-memory",
  "dsx-process",
  "dsx-protocol",
@@ -655,6 +656,8 @@ dependencies = [
  "ruzstd",
  "serde_json",
  "sha2 0.11.3",
+ "wayland-protocols",
+ "wayland-server",
  "windows-sys 0.61.2",
  "zbus",
 ]

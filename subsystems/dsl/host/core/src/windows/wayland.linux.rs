@@ -310,8 +310,8 @@ impl Screen {
         let (to_says, says) = channel();
         let bell = Arc::clone(&door.bell);
         let mut desktop = Desktop::connect(Events::new(to_says, bell.clone()), setup())?;
-        if !desktop.state.takes_gpu_frames() {
-            return Err("the Wayland desktop does not show what the GPU drew".to_owned());
+        if !desktop.state.takes_app_frames() {
+            return Err("the Wayland desktop does not crop what a window shows".to_owned());
         }
         let (to_offers, offers) = channel();
         desktop.state.hear_offers(to_offers);
@@ -493,6 +493,15 @@ impl Screen {
                 let taken = self.desktop().state.add_app_image(image, &others, memory);
                 if let Err(why) = taken {
                     eprintln!("dsl-hostd: a buffer of an app is not shown: {why}");
+                }
+            }
+            BufferEvent::Memory(about, memory) => {
+                let is_shown = self.tasks.whose(about.display_id).is_some();
+                let Some((image, _)) = image_of(&about).filter(|_| is_shown) else {
+                    return;
+                };
+                if let Err(why) = self.desktop().state.add_app_memory(image, memory) {
+                    eprintln!("dsl-hostd: a picture of an app is not shown: {why}");
                 }
             }
             BufferEvent::Gone { display, image } => {
