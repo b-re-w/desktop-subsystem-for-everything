@@ -519,6 +519,12 @@ jobs:
           name: dsl-first-files-arm64
           path: .scratch/guest
 
+      - name: Download the X server
+        uses: actions/download-artifact@v4
+        with:
+          name: dsl-x-server-arm64
+          path: .scratch/guest/x-server
+
       - name: Write the licences
         run: |
           python3 subsystems/dsl/host/packaging/licenses/notices.py .scratch/licenses --version "$VERSION" \
@@ -542,7 +548,8 @@ jobs:
             fi
             bash subsystems/dsl/host/packaging/macos/build-package.sh --version "$version" ${settings[@]+"${settings[@]}"} \
               --out ".scratch/packages-$version" --programs "$programs" --kernel .scratch/guest/kernel/vmlinux \
-              --first-files .scratch/guest/dsl-first-files.cpio --licenses .scratch/licenses
+              --first-files .scratch/guest/dsl-first-files.cpio --x-server .scratch/guest/x-server \
+              --licenses .scratch/licenses
           done
 
       - name: Write the list of the update's test

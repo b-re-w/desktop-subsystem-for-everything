@@ -26,6 +26,10 @@ case "$subsystem" in
         cargo build --release -p dsl-host-core --bins
         cargo build --release -p dsl-host-kernel --bin dsl-kernel
         cp target/release/{dsl,dsl-hostd,dsl-open,dsl-kernel} "$folder"
+        # The programs of the apps' windows; on Linux the service has them.
+        if [[ "$(uname)" = Darwin ]]; then
+            cp target/release/{dsl-wm,dsl-app-window} "$folder"
+        fi
         if [[ "$(uname)" = Linux ]]; then
             (cd "$root/dsx" && cargo build --release -p dsx-process --bin dsx-process-guard)
             cp "$root/dsx/target/release/dsx-process-guard" "$folder"

@@ -2,7 +2,8 @@
 # Makes DSL's installer package for a Mac with Apple silicon, from programs already built:
 #
 #   build-package.sh --version <x.y.z[-dev.n]> --out <folder> --programs <folder>
-#                    --kernel <vmlinux> --first-files <cpio> --licenses <folder of notices.py>
+#                    --kernel <vmlinux> --first-files <cpio>
+#                    --x-server <folder of guest/x11/server.sh> --licenses <folder of notices.py>
 #                    [--settings <DSX Settings.app>]
 #                    [--pieces <folder of the lists of system-pieces.sh>]
 #
@@ -23,7 +24,7 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
-version= out= programs= kernel= first_files= licenses= settings= pieces=
+version= out= programs= kernel= first_files= x_server= licenses= settings= pieces=
 
 die() { echo "build-package.sh: $*" >&2; exit 1; }
 
@@ -35,6 +36,7 @@ while [[ $# -gt 0 ]]; do
         --programs) programs="$2" ;;
         --kernel) kernel="$2" ;;
         --first-files) first_files="$2" ;;
+        --x-server) x_server="$2" ;;
         --licenses) licenses="$2" ;;
         --settings) settings="$2" ;;
         --pieces) pieces="$2" ;;
@@ -52,7 +54,7 @@ rm -rf "$work"
 mkdir -p "$stage/lib/dsl/bin" "$stage/lib/dsl/packaging" "$stage/bin" "$stage/share/doc/dsl" "$work/resources"
 
 # --- What an installed DSL opens, by the names it opens it with.
-for program in dsl dsl-hostd dsl-open dsl-kernel dsl-process; do
+for program in dsl dsl-hostd dsl-open dsl-wm dsl-app-window dsl-kernel dsl-process; do
     [[ -s "$programs/$program" ]] || die "the package would be without $program"
     install -m 0755 "$programs/$program" "$stage/lib/dsl/bin/"
 done
@@ -61,12 +63,19 @@ done
 [[ "$(od -An -tu2 -j18 -N2 "$kernel" | tr -d ' ')" = 183 ]] || die "$kernel is not a kernel for arm64"
 install -m 0644 "$kernel" "$stage/lib/dsl/bin/vmlinux"
 install -m 0644 "$first_files" "$stage/lib/dsl/bin/dsl-first-files.cpio"
+# The X server for the distributions without one of their own. Its programs are the distributions', and
+# no Mac's.
+for file in Xwayland xkbcomp xkb/rules/evdev dri/swrast_dri.so; do
+    [[ -s "$x_server/$file" ]] || die "the package would be without x-server/$file"
+done
+cp -r "$x_server" "$stage/lib/dsl/bin/x-server"
+chmod -R u=rwX,go=rX "$stage/lib/dsl/bin/x-server"
 # The lists of the distributions that come in pieces.
 [[ -z "$pieces" ]] || install -m 0644 "$pieces"/*.pieces "$stage/lib/dsl/bin/"
 install -m 0755 "$here/dsl" "$stage/bin/dsl"
 install -m 0755 "$here/../unix/every-user.sh" "$here/../unix/install-update.sh" \
     "$here/uninstall.sh" "$here/open-settings.sh" "$stage/lib/dsl/packaging/"
-for text in NOTICE.txt LICENSE.txt gpl-2.0.txt crates.txt rust-library.html guest-libraries.txt; do
+for text in NOTICE.txt LICENSE.txt gpl-2.0.txt crates.txt rust-library.html guest-libraries.txt x-server.txt; do
     [[ -s "$licenses/$text" ]] || die "the package would be without $text"
     install -m 0644 "$licenses/$text" "$stage/share/doc/dsl/"
 done
@@ -75,7 +84,7 @@ done
 identity="${DSL_SIGN_IDENTITY:--}"
 stamp=--timestamp
 [[ "$identity" != - ]] || stamp=--timestamp=none
-for program in dsl dsl-hostd dsl-open; do
+for program in dsl dsl-hostd dsl-open dsl-wm dsl-app-window; do
     codesign --force "$stamp" --options runtime --sign "$identity" "$stage/lib/dsl/bin/$program"
 done
 for program in dsl-kernel dsl-process; do
