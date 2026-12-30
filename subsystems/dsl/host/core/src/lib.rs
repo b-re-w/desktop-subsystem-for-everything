@@ -111,6 +111,7 @@ pub mod ports;
 pub mod power;
 pub mod processes;
 pub mod programs;
+pub mod publisher;
 pub mod running;
 pub mod service;
 pub mod session;

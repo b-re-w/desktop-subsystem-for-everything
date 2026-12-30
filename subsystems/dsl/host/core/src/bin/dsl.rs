@@ -6,8 +6,9 @@
 //! dsl install --json [<id>]
 //!                          says how much of the download has come as lines of JSON, and stops when
 //!                          its input ends. What has come is kept for the next try
-//! dsl install --from-file <file> [<id>]
-//!                          adds it from its publisher's image, which was downloaded already
+//! dsl install --from-file <file> [<id>|<name>]
+//!                          adds it from its publisher's image, which was downloaded already, or a
+//!                          distribution of a `.wsl` file, under that name or the one the file says
 //! dsl install --location <folder> [<id>]
 //!                          keeps it in that folder, a new or an empty one, on any drive
 //! dsl desktop <id>         the desktops that can be added to a distribution, and those it has. They share
@@ -40,6 +41,8 @@
 //! dsl set-default-user <id> <user>
 //!                          whose shells and apps open in that distribution
 //! dsl add-user <id> <user> makes a user in a distribution and asks for their password there
+//! dsl first-user <id>      runs what the distribution's publisher makes its first user with, as the first
+//!                          shell in it does by itself
 //! dsl set-up-user <id>     opens a terminal window that asks for the distribution's default user
 //! dsl set-up-user <id> <user>
 //!                          makes that user the first default one, with the password that is the first
@@ -177,6 +180,9 @@ fn main() -> ExitCode {
         (Some(state), ["add-user", id, user]) => {
             return ended(commands::add_user(&state, id, user));
         }
+        (Some(state), ["first-user", id]) => {
+            return ended(first_user::run_publishers(&state, id));
+        }
         (Some(state), ["set-up-user", id]) => commands::open_terminal(&state, id),
         (Some(state), ["set-up-user", id, user]) => set_up_user(&state, id, user),
         (Some(state), ["open-terminal", id]) => commands::open_terminal(&state, id),
@@ -228,7 +234,7 @@ fn main() -> ExitCode {
                 "usage: {} | dsl list | dsl remove <id> | \
              dsl start [<id>] | dsl stop [<id>|--all] [--force] | dsl status [<id>] [--json] | \
              dsl shell [-d <id>] [-u <user>] [--cd <folder>] [-- <command>] | \
-             dsl set-default <id> | dsl set-default-user <id> <user> | dsl add-user <id> <user> | \
+             dsl set-default <id> | dsl set-default-user <id> <user> | dsl add-user <id> <user> | dsl first-user <id> | \
              dsl set-up-user <id> [<user>] | dsl open-terminal <id> | \
              dsl option <id> [<name> [<value>|--reset]] | \
              dsl share <id> [<folder>|drives on|off] | dsl port <id> [<port>[/udp] on|off [<host port>]] | \

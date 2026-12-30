@@ -23,25 +23,42 @@ pub struct Offered {
     pub name: &'static str,
     /// Whether a new install has it.
     pub default: bool,
+    /// What it calls itself: the `ID` of its `os-release`.
+    pub release: &'static str,
 }
 
-/// What DSL offers, the default first. Ubuntu's LTS versions are those of
-/// `.github/scripts/readme/dsl-versions.toml`; the newest is the default.
+/// What DSL offers, the default first. All but Zorin OS are those of
+/// `.github/scripts/readme/dsl-versions.toml`; the newest Ubuntu is the default.
 pub const OFFERED: &[Offered] = &[
     Offered {
         id: "ubuntu-26.04",
         name: "Ubuntu 26.04 LTS",
         default: true,
+        release: "ubuntu",
     },
     Offered {
         id: "ubuntu-24.04",
         name: "Ubuntu 24.04 LTS",
         default: false,
+        release: "ubuntu",
+    },
+    Offered {
+        id: "debian-13",
+        name: "Debian 13",
+        default: false,
+        release: "debian",
+    },
+    Offered {
+        id: "fedora-45",
+        name: "Fedora Linux 45",
+        default: false,
+        release: "fedora",
     },
     Offered {
         id: "zorin-18-core",
         name: "Zorin OS 18 Core",
         default: false,
+        release: "zorin",
     },
 ];
 
@@ -75,7 +92,7 @@ impl Processor {
 pub struct Pin {
     pub id: String,
     pub processor: String,
-    /// `rootfs` or `iso`.
+    /// `rootfs`, `iso` or `wsl`.
     pub kind: String,
     pub sha256: String,
     pub url: String,
@@ -320,17 +337,24 @@ mod tests {
     }
 
     #[test]
-    fn l_fr9_every_listed_ubuntu_lts_has_an_image_for_both_processors() {
+    fn l_fr9_l_fr26_every_listed_distribution_has_an_image_for_both_processors() {
         let versions = include_str!("../../../../../.github/scripts/readme/dsl-versions.toml");
-        for label in versions
-            .lines()
-            .filter_map(|l| l.strip_prefix("label = \""))
-        {
-            let version = label.split_whitespace().next().unwrap();
-            let id = format!("ubuntu-{version}");
-            assert!(pin(&id, Processor::X86_64).is_some(), "{id} x86_64");
-            assert!(pin(&id, Processor::Arm64).is_some(), "{id} arm64");
-            assert!(OFFERED.iter().any(|o| o.id == id), "{id} offered");
+        let values = |key: &str| -> Vec<&str> {
+            let lines = versions.lines().filter_map(|line| line.strip_prefix(key));
+            lines
+                .filter_map(|line| line.strip_prefix(" = \"")?.strip_suffix('"'))
+                .collect()
+        };
+        let (ids, labels) = (values("id"), values("label"));
+        assert_eq!(ids.len(), labels.len());
+        for (id, label) in ids.iter().zip(labels) {
+            assert!(pin(id, Processor::X86_64).is_some(), "{id} x86_64");
+            assert!(pin(id, Processor::Arm64).is_some(), "{id} arm64");
+            let offered = OFFERED.iter().find(|one| one.id == *id);
+            assert_eq!(offered.map(|one| one.name), Some(label));
+        }
+        for family in ["ubuntu-", "debian-", "fedora-"] {
+            assert!(ids.iter().any(|id| id.starts_with(family)), "{family}");
         }
     }
 
