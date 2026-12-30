@@ -174,9 +174,20 @@ pub fn set_default_user(state: &Path, id: &str, user: &str) -> Result<(), String
 }
 
 fn is_up(state: &Path, id: &str) -> Result<bool, String> {
+    Ok(state_of(state, id)? == Some(DistributionState::Running))
+}
+
+/// Whether nothing of the distribution `id` runs, nor is about to.
+pub fn is_off(state: &Path, id: &str) -> Result<bool, String> {
+    let now = state_of(state, id)?;
+    Ok(now.is_none_or(|now| now == DistributionState::Stopped))
+}
+
+/// How the distribution `id` is; `None` when DSL does not run, or has nothing to say of it.
+fn state_of(state: &Path, id: &str) -> Result<Option<DistributionState>, String> {
     let now = opener::watch_distributions(state)?.and_then(|mut told| told.next());
     let mut now = now.into_iter().flatten();
-    Ok(now.any(|one| one.id == id && one.state() == DistributionState::Running))
+    Ok(now.find(|one| one.id == id).map(|one| one.state()))
 }
 
 /// An error when the distribution has no such user, or no shell opens for them.

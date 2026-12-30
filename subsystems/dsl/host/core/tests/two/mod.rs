@@ -541,7 +541,7 @@ fn l_fr14_l_fr15_one_is_copied_moved_and_removed_while_the_other_goes_on(
     let wanted = kept(second);
     let file = two.shell.state.join("second.tar");
     let file_text = file.to_str().unwrap();
-    two.must(&["export", second, file_text]);
+    two.must(&["export", second, file_text, "--stop"]);
     goes_on();
     // It ended for that, and starts again as before.
     assert_eq!(kept(second), wanted);

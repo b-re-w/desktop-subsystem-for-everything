@@ -308,7 +308,8 @@ impl Consent<'_> {
     }
 }
 
-fn ask(question: &str) -> Result<Option<bool>, String> {
+/// Asks the user in this terminal; `None` when nobody is there to answer.
+pub(crate) fn ask(question: &str) -> Result<Option<bool>, String> {
     let input = io::stdin();
     if !input.is_terminal() || !io::stderr().is_terminal() {
         return Ok(None);
