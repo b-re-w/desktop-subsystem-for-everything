@@ -129,6 +129,15 @@ fn l_fr16_partitions_of_a_disk_are_mounted_by_their_number() {
     File::create(&image).unwrap().set_len(700 << 20).unwrap();
     let path = image.to_str().unwrap();
     must(&shell, &["mount", path, "--bare"]);
+    // They are the kernel's, and nothing of them has begun before a disk needs it.
+    let known = shell.must_as_root(&["cat", "/proc/filesystems"]);
+    for kind in ["ext4", "xfs", "btrfs", "vfat"] {
+        let is_known = known.lines().filter(|line| line.trim() == kind).count();
+        assert_eq!(is_known, 1, "{kind} in {known}");
+    }
+    for kind in ["xfs", "btrfs"] {
+        assert!(!as_root(&shell, &["test", "-e", &format!("/sys/fs/{kind}")]));
+    }
     // The partitions come to the distribution's `/dev` as its own tool makes them.
     shell.script_as_root(
         "set -e; printf 'label: gpt\\n,40M\\n,320M\\n,\\n' | sfdisk -q /dev/sda\n\
@@ -152,6 +161,9 @@ fn l_fr16_partitions_of_a_disk_are_mounted_by_their_number() {
         let place = format!("/media/partsp{number}");
         let found = shell.must_as_root(&["stat", "-f", "-c", "%T", &place]);
         assert_eq!(found.trim(), kind);
+        let known = shell.must_as_root(&["cat", "/proc/filesystems"]);
+        let is_known = known.lines().filter(|line| line.trim() == kind).count();
+        assert_eq!(is_known, 1, "{kind} in {known}");
         shell.must_as_root(&["touch", &format!("{place}/there")]);
     }
     let none = dsl(&shell, &["mount", path, "--partition", "9"]);
