@@ -10,6 +10,7 @@ use std::path::Path;
 use dsx_process::terminal::{profile, TerminalProfile};
 
 use crate::distros::display_name;
+use crate::publisher;
 
 #[cfg_attr(windows, path = "terminal_profiles.mingw.rs")]
 #[cfg_attr(target_os = "linux", path = "terminal_profiles.linux.rs")]
@@ -30,7 +31,12 @@ pub fn follow(state: &Path, ids: &[String]) -> Result<(), String> {
     }
     let own = std::env::current_exe().map_err(|why| why.to_string())?;
     let dsl = own.with_file_name(format!("dsl{}", std::env::consts::EXE_SUFFIX));
-    host::follow(state, &dsl, ids).map_err(|why| format!("the terminal's profiles: {why}"))
+    // A publisher may want none.
+    let ids: Vec<String> = (ids.iter())
+        .filter(|id| publisher::read(state, id).in_terminal)
+        .cloned()
+        .collect();
+    host::follow(state, &dsl, &ids).map_err(|why| format!("the terminal's profiles: {why}"))
 }
 
 /// The profile of the distribution `id`. `state` is told only when it is not the user's own.

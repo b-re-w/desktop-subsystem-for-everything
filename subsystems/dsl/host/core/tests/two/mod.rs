@@ -715,3 +715,111 @@ fn x_fr39_a_desktop_of_packages_comes_and_goes_among_the_same_files() {
         two.guests() == 0
     });
 }
+
+/// `DSL_TEST_PUBLISHED` is the id of a distribution that DSL offers and whose publisher says how its first
+/// user is made. With `DSL_TEST_FILE`, a `.wsl` file, that is installed instead, under the name it says.
+#[test]
+#[ignore = "needs DSL's kernel, and downloads a distribution"]
+fn l_fr26_a_publishers_distribution_has_its_first_user_packages_and_services() {
+    let programs = given("DSL_TEST_PROGRAMS");
+    let id = std::env::var("DSL_TEST_PUBLISHED").expect("DSL_TEST_PUBLISHED is not set");
+    let state = given("DSL_TEST_STATE").join("published");
+    let _ = std::fs::remove_dir_all(&state);
+    let shell = Shell {
+        programs,
+        state,
+        id,
+    };
+    let others = guests(&shell, false);
+    let mut two = Two {
+        second: String::new(),
+        shell,
+        others,
+    };
+    match std::env::var("DSL_TEST_FILE")
+        .ok()
+        .filter(|file| !file.is_empty())
+    {
+        None => drop(two.must(&["install", &two.shell.id])),
+        Some(file) => {
+            two.must(&["install", "--from-file", &file]);
+            let installed = std::fs::read_to_string(layout::installed(&two.shell.state)).unwrap();
+            two.shell.id = installed.trim().to_owned();
+        }
+    }
+    let id = two.first();
+    two.must(&["start", id]);
+    let release = two.say(id, "cat /etc/os-release");
+    println!("{release}");
+    let is = |name: &str| (release.lines()).any(|line| line == format!("ID={name}"));
+    // Until somebody is asked, all of it is root's.
+    assert_eq!(two.say(id, "id -un"), "root");
+    assert_eq!(two.how(id)["default_user"], Value::Null);
+
+    // The publisher's own words ask, in the first terminal.
+    let mut first = two.window(&["shell", "-d", id, "--cd", "~"]);
+    first.until("account", LIMIT);
+    // Debian says it in a line of its own before it asks, and Fedora says a line and asks with the word.
+    first.until(
+        if is("fedora") {
+            "user account: "
+        } else {
+            "username: "
+        },
+        LIMIT,
+    );
+    first.type_in("ana\r");
+    if !is("fedora") {
+        for _ in 0..2 {
+            first.until("password:", LIMIT);
+            first.type_in(PASSWORD);
+        }
+    }
+    first.until("$ ", LIMIT);
+    first.type_in("echo i-am-$(id -un)-$((40 + 2)); exit\r");
+    first.until("i-am-ana-42", LIMIT);
+    assert_eq!(first.end(), 0, "the first shell");
+    // Every later one is that user's, without a question.
+    let mut later = two.window(&["shell", "-d", id, "--cd", "~"]);
+    later.type_in("echo it-is-$(id -u)-$((40 + 2)); exit\r");
+    let before = later.until("it-is-1000-42", LIMIT);
+    assert!(!before.contains("account"), "{before}");
+    later.end();
+    assert_eq!(two.say(id, "id -un"), "ana");
+    assert_eq!(two.how(id)["default_user"], "ana");
+    let groups = two.say(id, "id -Gn");
+    let leads = |group: &str| matches!(group, "sudo" | "wheel");
+    assert!(groups.split(' ').any(leads), "{groups}");
+
+    // Its own package manager reaches the network, and what it installs runs.
+    let root = |line: &str| two.must(&["shell", "-d", id, "-u", "root", "--", "sh", "-c", line]);
+    root(
+        "if command -v dnf; then dnf -y install hello; else \
+         apt-get update && DEBIAN_FRONTEND=noninteractive apt-get -y install hello; fi",
+    );
+    assert!(two.say(id, "hello").contains("Hello"));
+
+    // A service that is turned on runs, and starts again with the distribution.
+    let service =
+        "[Service]\nExecStart=/bin/sleep infinity\n[Install]\nWantedBy=multi-user.target\n";
+    two.write(id, "/etc/systemd/system/dsl-test.service", service);
+    root("systemctl daemon-reload && systemctl enable --now dsl-test.service");
+    assert_eq!(root("systemctl is-active dsl-test.service"), "active");
+    println!(
+        "{}",
+        root("systemctl --failed --no-legend; ps -eo pid,user,comm")
+    );
+    two.must(&["stop", id]);
+    two.until("the processes of one that is off go on", |two| {
+        two.guests() == 0
+    });
+    assert_eq!(two.say(id, "id -un"), "ana");
+    until("the service does not start again", || {
+        let words = ["shell", "-d", id, "-u", "root", "--"];
+        let asks = ["systemctl", "is-active", "--quiet", "dsl-test.service"];
+        two.dsl(&[&words[..], &asks].concat()).status.success()
+    });
+    assert!(two.say(id, "hello").contains("Hello"));
+    two.must(&["remove", id]);
+    assert!(!layout::own_place(&two.shell.state, id).exists());
+}

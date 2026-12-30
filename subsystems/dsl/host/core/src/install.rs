@@ -21,7 +21,9 @@ use crate::image::{erofs, iso, squashfs, tar};
 use crate::integration::{menu, opener};
 use crate::running::Running;
 use crate::system_pieces::Way;
-use crate::{data_files, fetch, layout, moving, place, system_pieces, terminal_profiles, wsl};
+use crate::{
+    data_files, fetch, import, layout, moving, place, system_pieces, terminal_profiles, wsl,
+};
 use dsx_files::lock::Lock;
 
 /// What an install asks of the host.
@@ -379,6 +381,9 @@ fn clear(folder: &Path) -> Result<(), String> {
 
 /// Fills a distribution's folder, as [`layout`] has it, at `new`, which is there and the user's alone.
 fn make(pin: &Pin, image: &Path, new: &Path) -> io::Result<()> {
+    if pin.kind == "wsl" {
+        return import::make_published(&mut File::open(image)?, new).map(drop);
+    }
     let system = new.join(layout::SYSTEM);
     std::fs::create_dir(&system)?;
     let disk = File::create_new(system.join(crate::kernel::SYSTEM_FILE))?;

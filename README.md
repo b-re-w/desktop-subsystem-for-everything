@@ -87,16 +87,17 @@ carry ` (Sandbox)` after their names.
 ### DSL
 
 DSL ships its own kernel and runs a distribution's user space on it. The default
-distribution, Ubuntu, is supported from 24.04 LTS on; an LTS leaves the list when
-Canonical ends its standard support.
+distribution, Ubuntu, is supported from 24.04 LTS on, and Debian and Fedora can be added. A
+version leaves the list when its publisher ends its standard support. A distribution that comes as
+a `.wsl` file is installed with `dsl install --from-file <file>`.
 
 Each installed distribution runs on a kernel process of its own. Desktops are added to a
 distribution and share its kernel: `dsl desktop <distribution>` lists them. GNOME and KDE
-Plasma are packages of Ubuntu, so your programs stay available. Zorin OS Core and Wild OS (a
+Plasma are packages of the distribution, so your programs stay available. Zorin OS Core and Wild OS (a
 beta) are for x86_64 and have a file system of their own, so programs are installed there again.
 
 <p align="center">
-  <img src=".github/assets/dsl-support.svg" alt="DSL supports Ubuntu 24.04 LTS and 26.04 LTS" width="860">
+  <img src=".github/assets/dsl-support.svg" alt="DSL supports Ubuntu 24.04 LTS and 26.04 LTS, Debian 13 and Fedora Linux 45" width="860">
 </p>
 
 ### DSW

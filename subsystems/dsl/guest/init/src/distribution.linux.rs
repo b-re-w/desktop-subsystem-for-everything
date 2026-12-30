@@ -177,7 +177,7 @@ pub fn mount_main(id: &str) -> ! {
 fn mount_disks(id: &str, place: &Path) -> io::Result<()> {
     let [_, _, data, system] = FILE_SYSTEMS.map(|name| place.join(name));
     mount_system(id, &system)?;
-    user_files::mount_at(&data, id, place, &system)?;
+    user_files::mount_at(&data, id, place)?;
     make_user_folder(id, place, &data, &system)?;
     fs::create_dir_all(data.join(WORK))
 }
@@ -387,6 +387,7 @@ impl Distribution<'_> {
         if is_desktop(self.id) {
             entries.extend(services::kernel_settings(&system));
         }
+        entries.extend(services::links_of_a_vm(&system));
         for entry in &entries {
             match entry {
                 Entry::Overlaid { path, text, mode } => add(&added, &system, path, text, *mode)?,

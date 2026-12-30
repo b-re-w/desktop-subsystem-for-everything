@@ -239,25 +239,18 @@ pub fn effective(chosen: &Settings, first: &Settings, sandbox: bool) -> Settings
 /// line for each setting that DSL does not have or whose value it cannot take.
 pub fn read(text: &str) -> (Settings, Vec<String>) {
     let (mut settings, mut wrong) = (Settings::default(), Vec::new());
-    let mut section = String::new();
-    for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with(['#', ';']) {
-            continue;
-        }
-        if let Some(name) = line.strip_prefix('[').and_then(|rest| rest.split_once(']')) {
-            section = name.0.trim().to_owned();
-            continue;
-        }
-        let Some((key, value)) = line.split_once('=') else {
-            wrong.push(format!("{} is no setting", shown(line)));
-            continue;
+    for line in lines(text) {
+        let (section, key, value) = match line {
+            Ok(line) => line,
+            Err(why) => {
+                wrong.push(why);
+                continue;
+            }
         };
-        let (key, value) = (key.trim(), plain(value));
         let name = shown(&format!("{section}.{key}"));
         let known = Setting::ALL.into_iter().find(|one| {
             let (of, called) = one.in_file();
-            of.eq_ignore_ascii_case(&section) && called.eq_ignore_ascii_case(key)
+            of.eq_ignore_ascii_case(&section) && called.eq_ignore_ascii_case(&key)
         });
         match known {
             None => wrong.push(format!("{name} is not a setting of DSL's")),
@@ -271,6 +264,27 @@ pub fn read(text: &str) -> (Settings, Vec<String>) {
         }
     }
     (settings, wrong)
+}
+
+/// The settings in a file such as `/etc/wsl.conf`: the section, the key and the value of each, or what is
+/// wrong with a line.
+pub fn lines(text: &str) -> Vec<Result<(String, String, String), String>> {
+    let (mut all, mut section) = (Vec::new(), String::new());
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with(['#', ';']) {
+            continue;
+        }
+        if let Some(name) = line.strip_prefix('[').and_then(|rest| rest.split_once(']')) {
+            section = name.0.trim().to_owned();
+            continue;
+        }
+        all.push(match line.split_once('=') {
+            Some((key, value)) => Ok((section.clone(), key.trim().to_owned(), plain(value))),
+            None => Err(format!("{} is no setting", shown(line))),
+        });
+    }
+    all
 }
 
 /// A name of the guest's as a line of the log may have it.
