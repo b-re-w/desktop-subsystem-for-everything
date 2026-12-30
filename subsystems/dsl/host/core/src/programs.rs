@@ -22,8 +22,7 @@ use dsl_base_protocol::types::WindowsPrograms;
 use dsl_run_protocol::types::RunProgram;
 use dsx_process::terminal::quote_argument;
 
-use crate::integration::shares::Chosen;
-use crate::integration::shell_folder::Places;
+use crate::integration::shell_folder::{shown_at, Places};
 use crate::own_settings;
 
 #[cfg(windows)]
@@ -78,7 +77,7 @@ impl Programs {
             String::new()
         } else {
             let hosts = std::env::var_os("PATH").unwrap_or_default();
-            path(&Places::of(&Chosen::read(&self.state, id)), &hosts)
+            path(&Places::of(&self.state, id), &hosts)
         };
         let key = self.new_key(id)?.to_vec();
         Ok(Some(WindowsPrograms { key, path }))
@@ -136,7 +135,7 @@ struct Line {
 /// Reads what the distribution `id` asks for. `places` is what it sees of the host.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn line(asked: &RunProgram, places: &Places, id: &str) -> Result<Line, String> {
-    let shown_at = format!(r"{SHOWN_AT}\{id}");
+    let shown_at = shown_at(id);
     let host = |place: &str| places.host(place, &shown_at);
     let mut line = quote_argument(&asked.name);
     for argument in &asked.arguments {

@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 
 use dsx_guest_windows::types::ClipFile;
 
-use crate::integration::shares::Chosen;
+#[cfg(windows)]
+use crate::integration::shell_folder::shown_at;
 use crate::integration::shell_folder::Places;
 
 /// Finds files by what each distribution sees of the host now.
@@ -22,7 +23,7 @@ impl Paths {
     }
 
     fn places(&self, distribution: &str) -> Places {
-        Places::of(&Chosen::read(&self.state, distribution))
+        Places::of(&self.state, distribution)
     }
 
     /// The path in `distribution` of each of the host's `files`, empty for one that it does not
@@ -34,7 +35,7 @@ impl Paths {
         let places = self.places(distribution);
         files
             .iter()
-            .map(|file| in_guest(&places, distribution, file).unwrap_or_default())
+            .map(|file| in_guest(&places, file).unwrap_or_default())
             .collect()
     }
 
@@ -52,28 +53,8 @@ impl Paths {
     }
 }
 
-/// Where Windows programs find the files of `distribution`.
-#[cfg(windows)]
-fn shown_at(distribution: &str) -> String {
-    format!(r"{}\{distribution}", crate::programs::SHOWN_AT)
-}
-
-fn in_guest(places: &Places, distribution: &str, file: &Path) -> Option<String> {
-    let file = file.to_str()?;
-    #[cfg(windows)]
-    {
-        // One of its own files, which a Windows program had open there.
-        let own = shown_at(distribution);
-        let below = (file.get(..own.len()))
-            .filter(|begins| begins.eq_ignore_ascii_case(&own))
-            .map(|_| file[own.len()..].replace('\\', "/"));
-        if let Some(below) = below.filter(|below| below.is_empty() || below.starts_with('/')) {
-            return Some(if below.is_empty() { "/".into() } else { below });
-        }
-    }
-    #[cfg(not(windows))]
-    let _ = distribution;
-    let path = places.guest(file).ok()?;
+fn in_guest(places: &Places, file: &Path) -> Option<String> {
+    let path = places.guest(file.to_str()?).ok()?;
     path.starts_with('/').then_some(path)
 }
 
@@ -118,13 +99,13 @@ mod tests {
             (r"D:\", "/mnt/d", "drives:d"),
             (r"\\dsx\ubuntu\home\me\x", "/home/me/x", ""),
         ] {
-            let there = in_guest(&places, "ubuntu", Path::new(host));
+            let there = in_guest(&places, Path::new(host));
             assert_eq!(there.as_deref(), Some(guest));
             let back = on_host(&places, "ubuntu", &file(guest, place));
             assert_eq!(back.as_deref(), Some(host), "{guest}");
         }
         let other = Path::new(r"\\dsx\ubuntu-two\home\me\x");
-        assert_eq!(in_guest(&places, "ubuntu", other), None);
+        assert_eq!(in_guest(&places, other), None);
         // A name that no file of Windows has, and places that the distribution does not see.
         for wrong in [
             file("/home/me/a:b", ""),
@@ -156,7 +137,7 @@ mod tests {
         assert_eq!(there.as_deref(), Some("/media/me/usb/a b"));
         assert_eq!(on_host("/home/me/x", ""), None);
         assert_eq!(on_host("/mnt/no/x", "drives:no/x"), None);
-        let seen = in_guest(&places, "ubuntu", Path::new("/media/me/usb/a b"));
+        let seen = in_guest(&places, Path::new("/media/me/usb/a b"));
         assert_eq!(seen.as_deref(), Some("/mnt/usb/a b"));
     }
 }
