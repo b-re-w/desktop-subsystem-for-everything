@@ -11,23 +11,36 @@
 //! is asked for (`dsl start`, a shell, an app) until it is stopped.
 
 use std::collections::BTreeSet;
+use std::fs::File;
 use std::io;
 use std::path::Path;
+use std::sync::Mutex;
 
 use dsl_integration_protocol::Distribution;
+use dsx_files::bytes::Bytes;
 use dsx_files::file_write::replace_on_disk;
 use serde_json::{json, Value};
 
 use crate::distros::{self, display_name, Processor, OFFERED};
+use crate::image::erofs;
 use crate::install::{self, Computer, Host, Source};
 use crate::systems::{kernel_of, system_of};
 use crate::{commands, layout, settings};
 
+/// What of a distribution's own packages brings a desktop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Brings {
+    /// A package of packages, by apt.
+    Apt(&'static str),
+    /// A group of packages, by dnf.
+    Dnf(&'static str),
+}
+
 /// How a desktop comes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Way {
-    /// This package of the distribution brings it.
-    Package(&'static str),
+    /// By packages of the distribution, for each that calls itself so in its `os-release`.
+    Packages(&'static [(&'static str, Brings)]),
     /// It has a file system of its own, made of the image with the desktop's id.
     OwnFiles,
 }
@@ -54,13 +67,21 @@ pub const DESKTOPS: &[Desktop] = &[
         id: "gnome",
         name: "GNOME",
         recommended: false,
-        way: Way::Package("ubuntu-desktop-minimal"),
+        way: Way::Packages(&[
+            ("ubuntu", Brings::Apt("ubuntu-desktop-minimal")),
+            ("debian", Brings::Apt("gnome-core")),
+            ("fedora", Brings::Dnf("gnome-desktop")),
+        ]),
     },
     Desktop {
         id: "kde",
         name: "KDE Plasma",
         recommended: false,
-        way: Way::Package("kde-plasma-desktop"),
+        way: Way::Packages(&[
+            ("ubuntu", Brings::Apt("kde-plasma-desktop")),
+            ("debian", Brings::Apt("kde-plasma-desktop")),
+            ("fedora", Brings::Dnf("kde-desktop")),
+        ]),
     },
     Desktop {
         id: "wildos-0.1",
@@ -76,7 +97,17 @@ const NOTICES: &str = include_str!("../../../distros/desktop-notices.json");
 impl Desktop {
     /// Whether the programs that are installed in the distribution can be used in it.
     pub fn keeps_programs(&self) -> bool {
-        matches!(self.way, Way::Package(_))
+        matches!(self.way, Way::Packages(_))
+    }
+
+    /// What brings it to a distribution that calls itself `release`, when its packages do.
+    fn brought_to(&self, release: Option<&str>) -> Option<Brings> {
+        match self.way {
+            Way::Packages(all) => (all.iter())
+                .find(|(own, _)| Some(*own) == release)
+                .map(|(_, brings)| *brings),
+            Way::OwnFiles => None,
+        }
     }
 
     /// What is known of this desktop alone, in the language of each key; null for one with nothing to say.
@@ -114,18 +145,38 @@ pub fn is_desktop(id: &str) -> bool {
     (DESKTOPS.iter()).any(|one| one.way == Way::OwnFiles && one.id == id)
 }
 
-/// The desktops that the distribution `id` can have on a processor. One that is a desktop itself has none.
-pub fn offered_for(id: &str, processor: Processor) -> Vec<Desktop> {
+/// What the distribution `id` calls itself: the `ID` of its `os-release`, which is known of one that DSL offers
+/// and is on the disk of any other.
+fn release_of(state: &Path, id: &str) -> Option<String> {
+    const FILE: &[u8] = b"/usr/lib/os-release";
+    if let Some(offered) = OFFERED.iter().find(|one| one.id == id) {
+        return Some(offered.release.to_owned());
+    }
+    let disk = Mutex::new(File::open(layout::system_disk(state, id)).ok()?);
+    let place = erofs::data_of(&disk, FILE).ok()??;
+    let length = usize::try_from(place.end - place.start).ok();
+    let text = disk.take(place.start, length.filter(|length| *length <= 64 << 10)?);
+    let text = String::from_utf8_lossy(&text.ok()?).into_owned();
+    let own = text.lines().find_map(|line| line.strip_prefix("ID="))?;
+    Some(own.trim().trim_matches(['"', '\'']).to_owned())
+}
+
+/// The desktops that the distribution `id`, which calls itself `release`, can have on a processor. One that is
+/// a desktop itself has none.
+pub fn offered_for(id: &str, release: Option<&str>, processor: Processor) -> Vec<Desktop> {
     if is_desktop(id) {
         return Vec::new();
     }
-    // The packages are Ubuntu's. Of a distribution of the user's own nobody knows whether it has them.
-    let is_ubuntu = id.starts_with("ubuntu-") && OFFERED.iter().any(|one| one.id == id);
     let fits = |one: &Desktop| match one.way {
-        Way::Package(_) => is_ubuntu,
+        Way::Packages(_) => one.brought_to(release).is_some(),
         Way::OwnFiles => distros::pin(one.id, processor).is_some(),
     };
     DESKTOPS.iter().copied().filter(fits).collect()
+}
+
+/// [`offered_for`] a distribution of `state` on this computer.
+fn offered_here(state: &Path, id: &str) -> Vec<Desktop> {
+    offered_for(id, release_of(state, id).as_deref(), Processor::host())
 }
 
 /// The desktops of the distribution `id` that are packages of it.
@@ -148,7 +199,7 @@ fn at(path: &Path) -> impl Fn(io::Error) -> String + '_ {
 pub fn added(state: &Path, id: &str) -> Vec<Desktop> {
     let (installed, packaged) = (install::read_installed(state), packaged(state, id));
     let is_added = |one: &Desktop| match one.way {
-        Way::Package(_) => packaged.contains(one.id),
+        Way::Packages(_) => packaged.contains(one.id),
         Way::OwnFiles => installed.contains(&system_of(id, one.id)),
     };
     DESKTOPS.iter().copied().filter(is_added).collect()
@@ -157,7 +208,7 @@ pub fn added(state: &Path, id: &str) -> Vec<Desktop> {
 /// The desktop `name` for the distribution `id`, which is installed.
 fn find(state: &Path, id: &str, name: &str) -> Result<Desktop, String> {
     check(state, id)?;
-    let offered = offered_for(id, Processor::host());
+    let offered = offered_here(state, id);
     let known = offered.iter().find(|one| one.id == name).copied();
     known.ok_or_else(|| {
         let names: Vec<_> = offered.iter().map(|one| one.id).collect();
@@ -206,13 +257,14 @@ pub fn add(state: &Path, id: &str, name: &str, location: Option<&Path>) -> Resul
             };
             install::install(state, &pin, source, &mut host)
         }
-        Way::Package(_) if location.is_some() => Err(format!(
+        Way::Packages(_) if location.is_some() => Err(format!(
             "{} is among the files of {id}, and has no folder of its own",
             desktop.name
         )),
-        Way::Package(package) => {
+        Way::Packages(_) => {
+            let brings = brings(state, id, &desktop)?;
             let _change = install::change(state)?;
-            done(commands::run_as_root(state, id, add_line(package))?, || {
+            done(commands::run_as_root(state, id, add_line(brings))?, || {
                 format!("{} was not installed", desktop.name)
             })?;
             let mut all = packaged(state, id);
@@ -236,10 +288,11 @@ pub fn remove(state: &Path, id: &str, name: &str) -> Result<(), String> {
     let desktop = known.ok_or_else(|| format!("{id} has no desktop called {name}"))?;
     match desktop.way {
         Way::OwnFiles => install::remove(state, &system_of(id, desktop.id)),
-        Way::Package(package) => {
+        Way::Packages(_) => {
+            let brings = brings(state, id, &desktop)?;
             let _change = install::change(state)?;
             done(
-                commands::run_as_root(state, id, remove_line(package))?,
+                commands::run_as_root(state, id, remove_line(brings))?,
                 || format!("{} was not removed", desktop.name),
             )?;
             let mut all = packaged(state, id);
@@ -249,33 +302,51 @@ pub fn remove(state: &Path, id: &str, name: &str) -> Result<(), String> {
     }
 }
 
+fn brings(state: &Path, id: &str, desktop: &Desktop) -> Result<Brings, String> {
+    let brings = desktop.brought_to(release_of(state, id).as_deref());
+    brings.ok_or_else(|| format!("{id} has no packages of {}", desktop.name))
+}
+
 fn done(code: i32, what: impl FnOnce() -> String) -> Result<(), String> {
     match code {
         0 => Ok(()),
         code => Err(format!(
-            "{} (the distribution's apt ended with {code})",
+            "{} (the distribution's own package manager ended with {code})",
             what()
         )),
     }
 }
 
-/// Has the shell of root install `package` and what it needs, and nothing of it run.
+/// Has the shell of root install what `brings` a desktop, with what that needs, and nothing of it run.
 ///
-/// Only `package` counts as one that the user chose, so that all it brought goes with it: Ubuntu counts
-/// what a package of packages brings as chosen too. What starts by itself since then is turned off, except
-/// sockets, for which nothing runs until something connects.
-fn add_line(package: &str) -> String {
+/// Only what is named counts as chosen by the user, so that all it brought goes with it: Ubuntu counts what a
+/// package of packages brings as chosen too, and dnf knows what came by a group. What starts by itself since
+/// then is turned off, except sockets, for which nothing runs until something connects.
+fn add_line(brings: Brings) -> String {
+    let (before, install) = match brings {
+        Brings::Apt(package) => (
+            "packages() { dpkg-query -W -f '${db:Status-Status} ${binary:Package}\\n' | \
+             sed -n 's/^installed //p' | sort; }; \
+             packages > \"$w/had\"; "
+                .to_owned(),
+            format!(
+                "apt-get update && apt-get -y -o DPkg::Lock::Timeout=600 install {package}; code=$?; \
+                 packages | comm -13 \"$w/had\" - | grep -vx {package} | \
+                 xargs -r apt-mark auto > /dev/null; "
+            ),
+        ),
+        Brings::Dnf(group) => (
+            String::new(),
+            format!("dnf -y group install {group}; code=$?; "),
+        ),
+    };
     format!(
         "export DEBIAN_FRONTEND=noninteractive LC_ALL=C; \
          w=$(mktemp -d) || exit 1; trap 'rm -rf \"$w\"' EXIT; \
-         packages() {{ dpkg-query -W -f '${{db:Status-Status}} ${{binary:Package}}\\n' | \
-         sed -n 's/^installed //p' | sort; }}; \
          started() {{ find /etc/systemd/system /etc/systemd/user -type l \
          '(' -path '*.wants/*' -o -path '*.requires/*' -o -name display-manager.service ')' \
          ! -path '*/sockets.target.wants/*' | sort; }}; \
-         packages > \"$w/had\"; started > \"$w/on\"; \
-         apt-get update && apt-get -y -o DPkg::Lock::Timeout=600 install {package}; code=$?; \
-         packages | comm -13 \"$w/had\" - | grep -vx {package} | xargs -r apt-mark auto > /dev/null; \
+         {before}started > \"$w/on\"; {install}\
          started | comm -13 \"$w/on\" - > \"$w/new\"; \
          while read -r link; do unit=$(basename \"$(readlink \"$link\")\"); rm -f \"$link\"; \
          systemctl stop \"$unit\" 2> /dev/null; done < \"$w/new\"; \
@@ -283,23 +354,27 @@ fn add_line(package: &str) -> String {
     )
 }
 
-/// Has the shell of root remove `package` and what nothing else needs of what it brought. What nothing
-/// needed before is not the desktop's, and stays.
-fn remove_line(package: &str) -> String {
-    format!(
-        "export DEBIAN_FRONTEND=noninteractive LC_ALL=C; \
-         keep=$(apt-get -s autoremove | sed -n 's/^Remv \\([^ ]*\\).*/\\1/p'); \
-         [ -z \"$keep\" ] || apt-mark manual $keep > /dev/null; \
-         apt-get -y -o DPkg::Lock::Timeout=600 purge --autoremove {package}; code=$?; \
-         [ -z \"$keep\" ] || apt-mark auto $keep > /dev/null; exit $code"
-    )
+/// Has the shell of root remove what `brings` a desktop, and what nothing else needs of what it brought. What
+/// nothing needed before is not the desktop's, and stays.
+fn remove_line(brings: Brings) -> String {
+    match brings {
+        Brings::Apt(package) => format!(
+            "export DEBIAN_FRONTEND=noninteractive LC_ALL=C; \
+             keep=$(apt-get -s autoremove | sed -n 's/^Remv \\([^ ]*\\).*/\\1/p'); \
+             [ -z \"$keep\" ] || apt-mark manual $keep > /dev/null; \
+             apt-get -y -o DPkg::Lock::Timeout=600 purge --autoremove {package}; code=$?; \
+             [ -z \"$keep\" ] || apt-mark auto $keep > /dev/null; exit $code"
+        ),
+        // It takes the packages that came by the group alone, with what only they need.
+        Brings::Dnf(group) => format!("export LC_ALL=C; dnf -y group remove {group}"),
+    }
 }
 
 /// Every desktop of the distribution `id` and those it can have, for the settings app. `known` is how each
 /// system is, as far as DSL runs.
 pub fn shown(state: &Path, id: &str, known: Option<&[Distribution]>) -> Vec<Value> {
     let added = added(state, id);
-    let mut all = offered_for(id, Processor::host());
+    let mut all = offered_here(state, id);
     // One that a later DSL does not offer any more can still be removed.
     all.extend(
         added
@@ -311,7 +386,7 @@ pub fn shown(state: &Path, id: &str, known: Option<&[Distribution]>) -> Vec<Valu
     let one = |desktop: &Desktop| {
         let system = match desktop.way {
             Way::OwnFiles => Some(system_of(id, desktop.id)),
-            Way::Package(_) => None,
+            Way::Packages(_) => None,
         };
         let is_added = added.contains(desktop);
         let now = (known.into_iter().flatten()).find(|one| Some(&one.id) == system.as_ref());
@@ -355,7 +430,7 @@ pub fn run(state: &Path, words: &[&str]) -> Option<Result<(), String>> {
 fn list(state: &Path, id: &str) -> Result<(), String> {
     check(state, id)?;
     let added = added(state, id);
-    for desktop in offered_for(id, Processor::host()) {
+    for desktop in offered_here(state, id) {
         let mark = if added.contains(&desktop) { "*" } else { " " };
         let note = if desktop.recommended {
             " (recommended)"
@@ -401,7 +476,7 @@ mod tests {
 
     #[test]
     fn l_fr2_zorin_os_core_is_recommended_among_the_desktops_and_pro_is_not_offered() {
-        let zorin = offered_for(UBUNTU, Processor::X86_64)[0];
+        let zorin = offered_for(UBUNTU, Some("ubuntu"), Processor::X86_64)[0];
         assert!(zorin.id.starts_with("zorin") && zorin.recommended);
         assert_eq!(zorin.way, Way::OwnFiles);
         assert_eq!(DESKTOPS.iter().filter(|one| one.recommended).count(), 1);
@@ -412,7 +487,7 @@ mod tests {
 
     #[test]
     fn x_fr39_both_ways_are_in_one_list_that_says_whose_programs_are_there() {
-        let offered = offered_for(UBUNTU, Processor::X86_64);
+        let offered = offered_for(UBUNTU, Some("ubuntu"), Processor::X86_64);
         let of = |id: &str| *offered.iter().find(|one| one.id == id).unwrap();
         assert!(of("gnome").keeps_programs() && of("kde").keeps_programs());
         assert!(!of("zorin-18-core").keeps_programs());
@@ -427,14 +502,44 @@ mod tests {
         assert!(known["ko"].as_str().unwrap().starts_with("베타"));
         assert!(of("zorin-18-core").known().is_null());
         // Zorin OS and Wild OS have no arm64 image.
-        let arm = offered_for(UBUNTU, Processor::Arm64);
+        let arm = offered_for(UBUNTU, Some("ubuntu"), Processor::Arm64);
         assert!(!arm.is_empty() && arm.iter().all(Desktop::keeps_programs));
-        // Nobody knows the packages of a distribution that was imported, and none is its own desktop.
-        for id in ["mine", "ubuntu-mine", "zorin-18-core"] {
-            let offered = offered_for(id, Processor::X86_64);
-            assert!(!offered.iter().any(|one| one.keeps_programs()), "{id}");
+        // Its name says nothing of its packages, and none is its own desktop.
+        for release in [None, Some("arch")] {
+            let offered = offered_for("ubuntu-mine", release, Processor::X86_64);
+            assert!(!offered.iter().any(|one| one.keeps_programs()));
         }
-        assert!(offered_for("zorin-18-core", Processor::X86_64).is_empty());
+        assert!(offered_for("zorin-18-core", Some("zorin"), Processor::X86_64).is_empty());
+    }
+
+    #[test]
+    fn l_fr26_the_packages_of_a_desktop_are_those_of_what_a_distribution_calls_itself() {
+        use crate::image::erofs::{About, Kind, Writer};
+
+        let state = state("release", &["mine", "fedora-45", "odd"]);
+        let folder = layout::system(&state, "mine");
+        std::fs::create_dir_all(&folder).unwrap();
+        let out = File::create(layout::system_disk(&state, "mine")).unwrap();
+        let mut disk = Writer::new(out).unwrap();
+        let text = b"NAME=\"Debian GNU/Linux\"\nID=debian\nID_LIKE=x\n";
+        let kind = Kind::File {
+            size: text.len() as u64,
+            data: &mut &text[..],
+        };
+        disk.add(b"usr/lib/os-release", About::default(), kind)
+            .unwrap();
+        disk.finish().unwrap();
+        assert_eq!(release_of(&state, "mine").as_deref(), Some("debian"));
+        assert_eq!(release_of(&state, "fedora-45").as_deref(), Some("fedora"));
+        assert_eq!(release_of(&state, "odd"), None);
+        let gnome = |id: &str| {
+            let desktop = find(&state, id, "gnome")?;
+            brings(&state, id, &desktop)
+        };
+        assert_eq!(gnome("mine"), Ok(Brings::Apt("gnome-core")));
+        assert_eq!(gnome("fedora-45"), Ok(Brings::Dnf("gnome-desktop")));
+        assert!(gnome("odd").is_err());
+        std::fs::remove_dir_all(state).unwrap();
     }
 
     #[test]
@@ -524,6 +629,7 @@ mod tests {
              *install*) printf 'desk\\npanel\\n' >> packages;; esac; echo \"$*\" >> told",
         );
         write("apt-mark", "echo \"mark $*\" >> told");
+        write("dnf", "echo \"dnf $*\" >> told");
         write("systemctl", "echo \"systemctl $*\" >> told");
         write("find", "true");
         std::fs::write(state.join("packages"), "mine\nold\n").unwrap();
@@ -537,9 +643,9 @@ mod tests {
             assert!(ran.unwrap().success());
             std::fs::read_to_string(state.join("told")).unwrap()
         };
-        let told = run(add_line("desk"));
+        let told = run(add_line(Brings::Apt("desk")));
         assert!(told.contains("mark auto panel\n"), "{told}");
-        let told = run(remove_line("desk"));
+        let told = run(remove_line(Brings::Apt("desk")));
         let order = [
             "mark manual old",
             "purge --autoremove desk",
@@ -547,6 +653,11 @@ mod tests {
         ];
         let places = order.map(|one| told.find(one).unwrap());
         assert!(places.is_sorted(), "{told}");
+        let told = run(add_line(Brings::Dnf("desk")));
+        assert!(told.starts_with("dnf -y group install desk\n"), "{told}");
+        assert!(told.ends_with("systemctl daemon-reload\n"), "{told}");
+        let told = run(remove_line(Brings::Dnf("desk")));
+        assert_eq!(told, "dnf -y group remove desk\n");
         std::fs::remove_dir_all(state).unwrap();
     }
 }
