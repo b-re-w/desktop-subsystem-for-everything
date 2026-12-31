@@ -113,6 +113,7 @@ impl AppPrograms {
             folder: folder.to_owned(),
             user,
             state: state.to_owned(),
+            systems: Systems::of(state, crate::places::state().as_deref()),
         };
         let groups = Groups::new(Box::new(|| Container::open(&crate::container::name()?)));
         Ok(Self::with(Box::new(files), groups, WAIT, told))
@@ -407,16 +408,51 @@ pub struct OwnWindow {
     _opening: Opening,
 }
 
+/// What the small service knows the distributions of one state by. All of a user's programs are in one folder,
+/// and a state that is not the user's own (`dsl --state`) may have a distribution of the same name: neither
+/// touches the other's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Systems(Option<String>);
+
+impl Systems {
+    const OTHER: &'static str = "state-";
+
+    fn of(state: &Path, own: Option<&Path>) -> Systems {
+        let number = || dsx_base::number::number(state.to_string_lossy().to_lowercase().as_bytes());
+        Systems((own != Some(state)).then(|| format!("{}{:016x}.", Self::OTHER, number())))
+    }
+
+    fn name(&self, distribution: &str) -> String {
+        format!("{}{distribution}", self.0.as_deref().unwrap_or_default())
+    }
+
+    /// The distribution of this state that the service calls `system`.
+    fn distribution(&self, system: &str) -> Option<String> {
+        let own = match &self.0 {
+            Some(state) => system.strip_prefix(state.as_str()),
+            None => Some(system).filter(|it| !it.starts_with(Self::OTHER)),
+        };
+        own.map(str::to_owned)
+    }
+}
+
 /// The programs beside this one.
 struct Installed {
     folder: PathBuf,
     user: String,
     state: PathBuf,
+    systems: Systems,
+}
+
+/// The small service, for the distributions of one state.
+struct Connected {
+    asks: Asks,
+    systems: Systems,
 }
 
 impl Files for Installed {
     fn made(&self, app: &Key, shows: &Shows) -> Option<Programs> {
-        let key = app_key(&app.0, &app.1);
+        let key = app_key(&self.systems.name(&app.0), &app.1);
         made(
             &DSL,
             &self.folder,
@@ -430,8 +466,8 @@ impl Files for Installed {
     fn all(&self) -> BTreeSet<Key> {
         let all = apps_with_programs(&DSL, &self.folder, &self.user);
         let parts = |key: String| {
-            let (distribution, app) = key.split_once('/')?;
-            Some((distribution.to_owned(), app.to_owned()))
+            let (system, app) = key.split_once('/')?;
+            Some((self.systems.distribution(system)?, app.to_owned()))
         };
         all.into_iter().filter_map(parts).collect()
     }
@@ -441,28 +477,31 @@ impl Files for Installed {
     }
 
     fn service(&self) -> Result<Box<dyn Service>, String> {
-        Ok(Box::new(ask(&PLACE, BUILD, PATIENT)?))
+        Ok(Box::new(Connected {
+            asks: ask(&PLACE, BUILD, PATIENT)?,
+            systems: self.systems.clone(),
+        }))
     }
 }
 
-impl Service for Asks {
+impl Service for Connected {
     fn show(&mut self, app: &Key, shows: Shows) -> Result<Vec<String>, String> {
         let asked = ShowApp {
-            system: app.0.clone(),
+            system: self.systems.name(&app.0),
             app: app.1.clone(),
             label: shows.label,
             icon_png: shows.icon_png,
             small_icon_png: shows.small_icon_png,
         };
-        Asks::show(self, asked, PATIENT)
+        self.asks.show(asked, PATIENT)
     }
 
     fn keep(&mut self, distribution: &str, apps: Vec<String>) -> Result<Vec<String>, String> {
         let asked = KeepApps {
-            system: distribution.to_owned(),
+            system: self.systems.name(distribution),
             apps,
         };
-        Asks::keep(self, asked, PATIENT)
+        self.asks.keep(asked, PATIENT)
     }
 }
 

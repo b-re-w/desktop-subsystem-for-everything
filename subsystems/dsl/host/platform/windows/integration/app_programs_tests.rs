@@ -235,3 +235,22 @@ fn l_fr28_a_window_runs_from_the_program_of_its_app_once_that_is_there() {
     assert_eq!(window.name, "ubuntu/org.x.Calc.desktop");
     assert!(programs.window_opens("dsl.ubuntu.other").is_err());
 }
+
+/// The user's own state and one for a test may both have an `ubuntu-26.04`.
+#[test]
+fn l_fr28_two_states_of_a_user_leave_each_others_programs_alone() {
+    let (own, test) = (Path::new(r"C:\own"), Path::new(r"D:\test"));
+    let mine = Systems::of(own, Some(own));
+    let others = Systems::of(test, Some(own));
+    let id = "ubuntu-26.04";
+    assert_eq!(mine.name(id), id);
+    assert_ne!(others.name(id), id);
+    assert!(dsx_apps::admin::is_app_key(&app_key(&others.name(id), "x")));
+    for systems in [&mine, &others] {
+        assert_eq!(systems.distribution(&systems.name(id)).as_deref(), Some(id));
+    }
+    assert_eq!(mine.distribution(&others.name(id)), None);
+    assert_eq!(others.distribution(&mine.name(id)), None);
+    let third = Systems::of(Path::new(r"D:\third"), Some(own));
+    assert_eq!(third.distribution(&others.name(id)), None);
+}
