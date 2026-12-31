@@ -798,9 +798,9 @@ mod tests {
         };
         assert_eq!(open.files, ["https://example.org/a b"]);
         assert_eq!(open.user, "root");
-        // The kernel heard of it before the guest did.
+        // The kernel heard which app it is before the guest did.
         let said = String::from_utf8(orders.0.lock().unwrap().clone()).unwrap();
-        assert_eq!(said, "opens\n");
+        assert_eq!(said, "opens ubuntu/org.x.desktop\n");
         let opened = Opened {
             request: open.request,
             error: "no".into(),
