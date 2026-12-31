@@ -1185,6 +1185,11 @@ fn l_fr3_only_the_services_the_user_turned_on_start_and_nothing_waits_for_them()
         took
     };
     opens();
+    // Nothing of what the image came with fails here.
+    let state = shell.run(&["systemctl", "is-system-running", "--wait"]);
+    let state = String::from_utf8_lossy(&state.stdout).into_owned();
+    let failed = shell.must(&["systemctl", "--failed", "--no-legend", "--no-pager"]);
+    assert_eq!(state.trim(), "running", "{failed}");
     assert_eq!(shell.states(&IMAGES), ["inactive"; 5]);
     assert_eq!(shell.states(&TURNED_ON), ["inactive"; 5]);
     // The image has them on, and they are off in DSL, which the distribution says too.
@@ -1227,6 +1232,9 @@ unit hangs "[Service]\nType=oneshot\nExecStart=/bin/sleep infinity\n$on\n"
 unit early "[Unit]\nDefaultDependencies=no\nBefore=sysinit.target\n[Service]\nType=oneshot\nExecStart=/bin/sleep infinity\n[Install]\nWantedBy=sysinit.target\n"
 # The runner may have a server of its own at the usual port, which is the host's here too.
 echo 'Port 22022' > /etc/ssh/sshd_config.d/test.conf
+# A card that never comes, for which netplan writes a file all the same.
+echo '{network: {version: 2, renderer: networkd, ethernets: {dsltest0: {dhcp4: true, optional: true}}}}' > /etc/netplan/test.yaml
+chmod 600 /etc/netplan/test.yaml
 # It waits for a network that no card of the guest's brings.
 unit online "[Unit]\nWants=network-online.target\nAfter=network-online.target\n[Service]\nExecStart=/bin/sleep infinity\n$on\n"
 systemctl enable mine fails hangs early online cron ssh systemd-resolved systemd-networkd udisks2
@@ -1239,6 +1247,17 @@ systemctl enable mine fails hangs early online cron ssh systemd-resolved systemd
     shell.wait_for_unit("early.service", "activating");
     shell.wait_for_unit("fails.service", "failed");
     has_what_the_user_wrote(&shell);
+    // netplan did its work for the user's file, by its unit or, before 26.04, as systemd started.
+    shell.must(&[
+        "test",
+        "-s",
+        "/run/systemd/network/10-netplan-dsltest0.network",
+    ]);
+    let netplan = shell.states(&["netplan-configure.service"]);
+    assert!(
+        netplan != ["failed"] && netplan != ["activating"],
+        "{netplan:?}"
+    );
     let own = ["mine.service", "needed.service", "online.service"];
     for unit in own.into_iter().chain(TURNED_ON) {
         shell.wait_for_unit(unit, "active");
