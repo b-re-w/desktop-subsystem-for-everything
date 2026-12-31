@@ -173,9 +173,22 @@ const FSTAB: &str = "\
 /// The kernel has this file when it can load modules.
 const HAS_MODULES: &str = "[Unit]\nConditionPathExists=/proc/modules\n";
 
+/// netplan writes what the user has in its files for systemd-networkd and NetworkManager. Without a
+/// file it has nothing to write, and does not start. After it, its publisher has udev give the
+/// cards their names, and the unit fails where udev does not run, as here: the devices are the
+/// host's.
+const NETPLAN: &str = "\
+[Unit]
+ConditionPathExistsGlob=|/etc/netplan/*.yaml
+ConditionPathExistsGlob=|/run/netplan/*.yaml
+ConditionPathExistsGlob=|/usr/lib/netplan/*.yaml
+[Service]
+ExecStartPost=
+";
+
 /// What units have to know of DSL to run in it, once the user turns them on. The network is the
 /// host's: it is there from the start, with no card that a program of the guest could set up.
-const HERE: [(&str, &str); 5] = [
+const HERE: [(&str, &str); 6] = [
     // They would wait two minutes for a card, and hold up whatever comes after the network.
     (
         "systemd/system/systemd-networkd-wait-online.service.d/dsl.conf",
@@ -187,6 +200,10 @@ const HERE: [(&str, &str); 5] = [
     ),
     // It would take the servers' names out of `/etc/resolv.conf`, having found none itself.
     ("NetworkManager/conf.d/dsl.conf", "[main]\ndns=none\n"),
+    (
+        "systemd/system/netplan-configure.service.d/dsl.conf",
+        NETPLAN,
+    ),
     // The kernel has all of its parts from the start, and none is loaded into it. systemd sees that by
     // itself, and starts no program that would find it out.
     ("systemd/system/modprobe@.service.d/dsl.conf", HAS_MODULES),
@@ -528,6 +545,20 @@ mod tests {
             let unit = format!("/run/systemd/system/{name}-wait-online.service.d/dsl.conf");
             assert!(text(&entries, &unit).ends_with("ExecStart=\nExecStart=/bin/true\n"));
         }
+    }
+
+    #[test]
+    fn l_fr3_netplan_starts_for_a_file_of_the_users_and_asks_nothing_of_udev() {
+        let entries = entries(&[], &[]);
+        let unit = "/run/systemd/system/netplan-configure.service.d/dsl.conf";
+        let (when, what) = text(&entries, unit).split_once("[Service]\n").unwrap();
+        // One of the folders is enough.
+        for folder in ["/etc", "/run", "/usr/lib"] {
+            let has = format!("\nConditionPathExistsGlob=|{folder}/netplan/*.yaml\n");
+            assert!(when.contains(&has), "{folder}: {when}");
+        }
+        // What the publisher runs to write the files stays.
+        assert_eq!(what, "ExecStartPost=\n");
     }
 
     #[test]
