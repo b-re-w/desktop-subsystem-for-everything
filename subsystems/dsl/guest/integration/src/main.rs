@@ -1,5 +1,5 @@
 //! What a distribution's units run: `dsl-integration open`, `start <program> [<argument>]...`,
-//! `sound`, `session`, `folder <user> [anew]`, `installed` and `starts`. By the names of
+//! `sound`, `agent`, `approve`, `session`, `folder <user> [anew]`, `installed` and `starts`. By the names of
 //! `dsl_integration::browser` it opens a link for a program of the distribution, and as `dsl-path` it converts a path.
 
 use std::process::ExitCode;
@@ -24,6 +24,8 @@ fn main() -> ExitCode {
         Some((Some("open"), [])) => dsl_integration::open::main(),
         Some((Some("start"), line)) => dsl_integration::open::session(line),
         Some((Some("sound"), [])) => sound(),
+        Some((Some("agent"), [])) => dsl_integration::agent::main(),
+        Some((Some("approve"), [])) => dsl_integration::approve::main(),
         Some((Some("session"), [])) => dsl_integration::session::relay::main(),
         Some((Some("folder"), [user, anew @ ..])) => {
             dsl_integration::session::prepare::lay_out_for(
@@ -37,7 +39,8 @@ fn main() -> ExitCode {
         }
         Some((Some("starts"), not_these)) => dsl_integration::starts::main(not_these),
         _ => Err(
-            "usage: dsl-integration open | start <program> [<argument>]... | sound | session | \
+            "usage: dsl-integration open | start <program> [<argument>]... | sound | agent | \
+             approve | session | \
              folder <user> [anew] | installed | starts [<unit>]..."
                 .into(),
         ),

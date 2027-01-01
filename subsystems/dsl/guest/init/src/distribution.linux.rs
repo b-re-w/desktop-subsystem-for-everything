@@ -410,6 +410,11 @@ impl Distribution<'_> {
                 .any(|files| files.join("etc/sudoers.d").is_dir());
             additions.extend(crate::proxy::additions(self.has_proxy, has_sudo));
         }
+        let consents = [settings.root_with_hello, settings.root_with_uac];
+        additions.extend(crate::approval::additions(
+            consents.contains(&Some(true)),
+            [&user, &system],
+        ));
         let users = users_of(layers, &settings);
         for (user, is_main) in &users {
             additions.extend(crate::parts::of_user(user.uid, *is_main));

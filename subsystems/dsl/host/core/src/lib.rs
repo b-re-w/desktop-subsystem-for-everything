@@ -61,6 +61,7 @@
 //! - [`wsl`]: DSL beside WSL, which it never touches.
 
 pub mod absent;
+pub mod approval;
 pub mod blank_disk;
 pub mod channels;
 pub mod choosing;

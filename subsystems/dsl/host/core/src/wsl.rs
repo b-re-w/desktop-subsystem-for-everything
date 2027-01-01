@@ -46,6 +46,8 @@ pub const DSL_NAMES: &[&str] = &[
     "dsl-wm",
     "dsl-app-window.exe",
     "dsl-app-window",
+    "dsl-approve.exe",
+    "dsl-approve",
     crate::kernel::GUEST_NAME,
 ];
 

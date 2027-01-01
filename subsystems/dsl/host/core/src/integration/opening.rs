@@ -12,10 +12,11 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Instant;
 
 use dsl_base_protocol::types::Variable;
+use dsl_integration_protocol::root::Answer;
 use dsl_integration_protocol::{
-    answer, decode, encode, send, AskPath, Body, BringDisk, ChangeShares, DiskMounted,
+    answer, decode, encode, send, AskPath, AskRoot, Body, BringDisk, ChangeShares, DiskMounted,
     DistributionMemory, MemoryUse, MountDisk, OpenApp, OpenLink, OpenShell, Opened, PathTold,
-    ServeFiles, ShareFolder, TellApps, UseDefaultUser,
+    RootTold, ServeFiles, ShareFolder, TellApps, UseDefaultUser,
 };
 use dsx_api::answers::{Answers, Owed};
 use dsx_transport::{Connection, FrameSender};
@@ -143,6 +144,7 @@ impl Opening {
                 }
                 Ok(Some(Body::OpenLink(asked))) => self.open_link(kernel, asked),
                 Ok(Some(Body::AskPath(asked))) => self.tell_path(kernel, asked),
+                Ok(Some(Body::AskRoot(asked))) => self.ask_root(kernel, asked),
                 Ok(_) => {}
                 Err(why) => {
                     say(&format!("the guest is not understood: {why}"));
@@ -189,6 +191,35 @@ impl Opening {
             error,
         };
         self.tell_guest(kernel, Body::PathTold(told));
+    }
+
+    /// Asks the user for root's rights for a program of the guest's. They take their time, so that is on a thread
+    /// which ends with it.
+    fn ask_root(self: &Arc<Self>, kernel: &str, asked: AskRoot) {
+        let request = asked.request;
+        let told = move |how: Result<Answer, String>| {
+            let (answer, error) = match how {
+                Ok(answer) => (answer.text(), String::new()),
+                Err(why) => (String::new(), why),
+            };
+            Body::RootTold(RootTold {
+                request,
+                answer,
+                error,
+            })
+        };
+        let (own, of) = (Arc::clone(self), kernel.to_owned());
+        let run = move || {
+            let id = &asked.distribution;
+            let how = crate::approval::answer(own.shares.state(), id, &asked.asked);
+            if let Err(why) = &how {
+                say(&format!("nobody is asked for root's rights in {id}: {why}"));
+            }
+            own.tell_guest(&of, told(how));
+        };
+        if let Err(why) = std::thread::Builder::new().name("root".into()).spawn(run) {
+            self.tell_guest(kernel, told(Err(why.to_string())));
+        }
     }
 
     /// Opens a link for a program of the guest's and says how it went. The host's shell may take a while, so that is on

@@ -657,7 +657,9 @@ dependencies = [
  "dsl-integration-protocol",
  "dsl-run-protocol",
  "dsx-api",
+ "dsx-apps",
  "dsx-base",
+ "dsx-exe-resources",
  "dsx-files",
  "dsx-guest-windows",
  "dsx-hal",
@@ -740,6 +742,7 @@ dependencies = [
 name = "dsl-integration"
 version = "0.1.0"
 dependencies = [
+ "blocking",
  "dsl-integration-protocol",
  "dsl-run",
  "dsx-base",
@@ -750,6 +753,7 @@ dependencies = [
  "prost",
  "pulseaudio",
  "serde_json",
+ "zbus",
 ]
 
 [[package]]
@@ -815,6 +819,24 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.3",
+]
+
+[[package]]
+name = "dsx-apps"
+version = "0.1.0"
+dependencies = [
+ "dsx-base",
+ "dsx-exe-resources",
+ "dsx-files",
+ "dsx-process",
+ "dsx-setup",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "windows",
+ "windows-core",
+ "windows-future",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -31,6 +31,9 @@ mod parts;
 mod shown;
 
 #[cfg(target_os = "linux")]
+#[path = "approval.linux.rs"]
+mod approval;
+#[cfg(target_os = "linux")]
 #[path = "attached.linux.rs"]
 mod attached;
 #[cfg(target_os = "linux")]

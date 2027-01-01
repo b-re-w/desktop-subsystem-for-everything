@@ -9,4 +9,5 @@ fn main() {
     embed("dsl-open", &names::OPENER);
     embed("dsl-wm", &names::WINDOW_MANAGER);
     embed("dsl-app-window", &names::APP_WINDOW);
+    embed("dsl-approve", &names::APPROVAL);
 }

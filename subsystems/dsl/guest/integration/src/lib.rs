@@ -15,9 +15,17 @@
 //! - `starts`: tells the host which files a start may run.
 //! - `shares`: the host's folders and drives in a distribution.
 //! - [`proxy`]: what tells a distribution's programs of the host's proxy.
+//! - [`approval`], `agent`, `approve`, `polkit_use`: who asks the user when a program wants root's rights.
 //! - [`session`]: what the programs of a shell find of a desktop, with nothing of it running before.
 //! - [`units`]: how a distribution's systemd starts these when they are asked for.
 
+#[cfg(target_os = "linux")]
+#[path = "agent.linux.rs"]
+pub mod agent;
+pub mod approval;
+#[cfg(target_os = "linux")]
+#[path = "approve.linux.rs"]
+pub mod approve;
 pub mod apps;
 pub mod browser;
 #[cfg(target_os = "linux")]
@@ -38,6 +46,9 @@ pub mod open;
 #[cfg(target_os = "linux")]
 #[path = "path.linux.rs"]
 pub mod path;
+#[cfg(target_os = "linux")]
+#[path = "polkit_use.linux.rs"]
+pub mod polkit_use;
 pub mod proxy;
 #[cfg(target_os = "linux")]
 #[path = "root.linux.rs"]

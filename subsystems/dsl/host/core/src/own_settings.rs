@@ -36,6 +36,7 @@ pub fn shown() -> impl Iterator<Item = Setting> {
         Setting::WindowsPrograms | Setting::WindowsPath => cfg!(windows) && !is_sandbox(),
         // Elsewhere a program's own is NVIDIA's, on NVIDIA's driver.
         Setting::CudaRuntime => cfg!(windows),
+        Setting::RootWithHello | Setting::RootWithUac => cfg!(windows),
         _ => true,
     })
 }
@@ -239,6 +240,14 @@ mod tests {
         // Nothing else goes with it.
         let others = |cuda| in_app_with(cuda).filter(|one| *one != Setting::CudaRuntime);
         assert!(others(false).eq(others(true)));
+    }
+
+    #[test]
+    fn l_fr29_a_consent_can_be_chosen_where_the_host_can_ask_for_it_and_is_off_at_first() {
+        for setting in [Setting::RootWithHello, Setting::RootWithUac] {
+            assert_eq!(shown().any(|one| one == setting), cfg!(windows));
+            assert_eq!(now(&state("consent"), "a").get(setting), Some("off"));
+        }
     }
 
     #[test]

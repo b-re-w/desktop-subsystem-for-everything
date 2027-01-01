@@ -9,7 +9,7 @@ pub const PATH_PROGRAM: &str = "/usr/bin/dsl-path";
 
 /// The system's units: the name, the text, and whether it starts with the distribution.
 pub fn system() -> Vec<(&'static str, String, bool)> {
-    vec![
+    let mut all = vec![
         (
             "dsl-open.socket",
             format!(
@@ -75,7 +75,9 @@ ProtectHome=yes
             ),
             false,
         ),
-    ]
+    ];
+    all.extend(crate::approval::units());
+    all
 }
 
 /// Files under `/run`, by path. An empty unit there stands for none: the sound servers that a

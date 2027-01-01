@@ -30,12 +30,14 @@ pub enum Setting {
     WindowsPath,
     CudaRuntime,
     Proxy,
+    RootWithHello,
+    RootWithUac,
 }
 
 use Setting::*;
 
 impl Setting {
-    pub const ALL: [Setting; 11] = [
+    pub const ALL: [Setting; 13] = [
         DefaultUser,
         BootCommand,
         HostName,
@@ -47,6 +49,8 @@ impl Setting {
         WindowsPath,
         CudaRuntime,
         Proxy,
+        RootWithHello,
+        RootWithUac,
     ];
 
     /// What the `dsl` command, the settings app and the file on the host call it.
@@ -63,6 +67,8 @@ impl Setting {
             WindowsPath => "windows-path",
             CudaRuntime => "cuda-runtime",
             Proxy => "proxy",
+            RootWithHello => "root-with-hello",
+            RootWithUac => "root-with-uac",
         }
     }
 
@@ -86,6 +92,9 @@ impl Setting {
             CudaRuntime => ("gpu", "cudaRuntime"),
             // WSL has it in the file of the host's, for all of its distributions.
             Proxy => ("network", "autoProxy"),
+            // WSL has nothing like them. The file of a distribution cannot turn them on.
+            RootWithHello => ("user", "rootWithHello"),
+            RootWithUac => ("user", "rootWithUac"),
         }
     }
 
@@ -149,6 +158,8 @@ impl Settings {
             WindowsPath => self.windows_path = Some(switch(value)?),
             CudaRuntime => self.cuda_runtime = Some(switch(value)?),
             Proxy => self.proxy = Some(switch(value)?),
+            RootWithHello => self.root_with_hello = Some(switch(value)?),
+            RootWithUac => self.root_with_uac = Some(switch(value)?),
         }
         Ok(())
     }
@@ -168,6 +179,8 @@ impl Settings {
             WindowsPath => word(self.windows_path),
             CudaRuntime => word(self.cuda_runtime),
             Proxy => word(self.proxy),
+            RootWithHello => word(self.root_with_hello),
+            RootWithUac => word(self.root_with_uac),
         }
     }
 
@@ -246,6 +259,9 @@ pub fn effective(chosen: &Settings, first: &Settings, sandbox: bool) -> Settings
         windows_path: Some(programs && opens(chosen.windows_path, first.windows_path)),
         cuda_runtime: own(chosen.cuda_runtime, first.cuda_runtime),
         proxy: own(chosen.proxy, first.proxy),
+        // In place of its password only as its user chose it on the host.
+        root_with_hello: Some(chosen.root_with_hello == Some(true)),
+        root_with_uac: Some(chosen.root_with_uac == Some(true)),
     }
 }
 
@@ -376,6 +392,21 @@ mod tests {
         let runs = effective(&chosen, &first, false);
         assert_eq!(runs.default_user.as_deref(), Some("root"));
         assert_eq!((runs.drives, runs.hosts_file), (Some(true), Some(true)));
+    }
+
+    #[test]
+    fn l_fr29_no_file_of_a_distribution_has_a_consent_count_for_its_password() {
+        let file = of(&[(RootWithHello, "on"), (RootWithUac, "on")]);
+        let runs = effective(&Settings::default(), &file, false);
+        assert_eq!(
+            (runs.root_with_hello, runs.root_with_uac),
+            (Some(false), Some(false))
+        );
+        let runs = effective(&of(&[(RootWithUac, "on")]), &file, false);
+        assert_eq!(
+            (runs.root_with_hello, runs.root_with_uac),
+            (Some(false), Some(true))
+        );
     }
 
     #[test]

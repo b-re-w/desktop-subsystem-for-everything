@@ -22,13 +22,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use dsl_integration_protocol::{
-    decode, encode, greet, App, Apps, AskPath, Body, OpenLink, Opened, FILES_LINK, LINK,
+    decode, encode, greet, App, Apps, AskPath, AskRoot, Body, OpenLink, Opened, FILES_LINK, LINK,
 };
 use dsx_files::folder::Passing;
 use dsx_transport::{host_link, FrameSender};
 use prost::Message;
 
 use crate::door::{Asked, Asking, Door, AT_ONCE};
+use crate::polkit_use::Uses;
 use crate::root::{path_of, Root};
 use crate::shares::Shares;
 use crate::tree::{Kind, Tree};
@@ -113,6 +114,11 @@ fn ask_host(
             request,
             distribution,
             url,
+        }),
+        Asked::Root(asked) => Body::AskRoot(AskRoot {
+            request,
+            distribution,
+            asked: asked.text(),
         }),
     };
     send(sender, body)
@@ -340,6 +346,9 @@ fn connected(distributions: &Arc<List>) -> Option<String> {
                         Ok(Some(Body::PathTold(told))) => {
                             answer(&waiting, told.request, &told.path, &told.error);
                         }
+                        Ok(Some(Body::RootTold(told))) => {
+                            answer(&waiting, told.request, &told.answer, &told.error);
+                        }
                         Ok(Some(body)) => pass_on(&distributions, body, &sender),
                         Ok(None) => {}
                         Err(why) => eprintln!("dsl-init: {why}"),
@@ -375,6 +384,8 @@ struct Told {
     files: Watched,
     known: BTreeMap<String, u64>,
     asks: Option<Arc<Door>>,
+    /// Who is about to use polkit.
+    polkit: Option<Uses>,
     /// Let go of after the files.
     _holds: Arc<Holds>,
 }
@@ -418,8 +429,15 @@ fn tell(
                         return Ok(());
                     }
                 }
+                let polkit = Uses::of(&files.root).inspect_err(|why| {
+                    eprintln!(
+                        "dsl-init: nobody asks for root's rights in {} in a window: {why}",
+                        one.id
+                    );
+                });
                 told.push(Told {
                     id: one.id.clone(),
+                    polkit: polkit.ok(),
                     systemd: one.systemd,
                     told_again: one.told_again,
                     files,
@@ -437,11 +455,13 @@ fn tell(
                 .filter(|_| has_room)
                 .map_or(-1, |door| door.fd())
         };
+        let uses = |one: &Told| -> Vec<RawFd> { one.polkit.iter().flat_map(Uses::fds).collect() };
         let mut waits: Vec<libc::pollfd> = [(socket, libc::POLLRDHUP), changed]
             .into_iter()
             .chain((told.iter()).map(|one| (one.files.events.as_raw_fd(), libc::POLLIN)))
             .chain((told.iter()).map(|one| (door(one), libc::POLLIN)))
             .chain((asking.iter()).map(|(_, one)| (one.fd(), libc::POLLIN)))
+            .chain((told.iter()).flat_map(uses).map(|fd| (fd, libc::POLLIN)))
             .map(|(fd, events)| libc::pollfd {
                 fd,
                 events,
@@ -462,6 +482,17 @@ fn tell(
         }
         is_another = waits[1].revents != 0;
         let (doors, programs) = waits[2 + told.len()..].split_at(told.len());
+        let (programs, mut polkit) = programs.split_at(asking.len());
+        // First of all: a program stands still until then.
+        for one in &mut told {
+            let own;
+            (own, polkit) = polkit.split_at(one.polkit.iter().flat_map(Uses::fds).count());
+            if let Some(uses) = one.polkit.as_mut() {
+                if own.iter().any(|wait| wait.revents != 0) {
+                    uses.go_on(&one.files.root, one.systemd);
+                }
+            }
+        }
         let before = std::mem::take(&mut asking);
         for ((id, one), wait) in before.into_iter().zip(programs) {
             if wait.revents == 0 {

@@ -154,6 +154,23 @@ pub mod names {
         "Host proses untuk Linux",
         "İşlem ana bilgisayarı (Linux için)",
     ]);
+    /// `dsl-approve.exe`: asks the user when a program of a distribution wants root's rights.
+    pub const APPROVAL: Name = Name::In(&[
+        "Root permission for Linux",
+        "Linux용 루트 권한 승인",
+        "root 権限の承認 (Linux 用)",
+        "适用于 Linux 的 root 权限批准",
+        "適用於 Linux 的 root 權限核准",
+        "Permiso de root para Linux",
+        "Autorisation root pour Linux",
+        "Root-Berechtigung für Linux",
+        "Permissão de root para Linux",
+        "Разрешение root для Linux",
+        "Autorizzazione root per Linux",
+        "Cấp quyền root cho Linux",
+        "Izin root untuk Linux",
+        "Root izni (Linux için)",
+    ]);
     /// `dsl-notice.exe`: which tells a process of a distribution that it is about to be ended.
     pub const NOTICE: Name = Name::In(&[
         "App closing notice for Linux",
@@ -253,6 +270,7 @@ mod tests {
             names::KERNEL,
             names::PROCESS,
             names::NOTICE,
+            names::APPROVAL,
         ];
         for name in every {
             let texts = match name {

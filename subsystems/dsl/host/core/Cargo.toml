@@ -29,6 +29,11 @@ path = "src/bin/dsl-wm.rs"
 name = "dsl-app-window"
 path = "src/bin/dsl-app-window.rs"
 
+# Asks the user when a program of a distribution wants root's rights.
+[[bin]]
+name = "dsl-approve"
+path = "src/bin/dsl-approve.rs"
+
 [build-dependencies]
 dsl-exe-resources = { path = "../packaging/windows/resources" }
 
@@ -91,6 +96,9 @@ objc2 = "0.6"
 dsl-host-cuda = { path = "../cuda" }
 
 [target.'cfg(windows)'.dependencies]
+# Windows Hello, the credential prompt and User Account Control.
+dsx-apps = { path = "../../../../dsx/process/apps", default-features = false, features = ["consent"] }
+dsx-exe-resources = { path = "../../../../dsx/base/exe-resources" }
 # The renderer of what the apps draw with the GPU, which the window manager starts.
 dsx-renderer = { path = "../../../../dsx/hal/graphics/program" }
 # The places only one program is told of: the window manager's, and that of the apps' pages.

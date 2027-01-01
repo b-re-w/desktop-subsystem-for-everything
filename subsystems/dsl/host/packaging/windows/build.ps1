@@ -66,7 +66,7 @@ try {
     Remove-Item Env:DSX_GFX_BACKEND_DIR -ErrorAction SilentlyContinue
 }
 $own = "$dsl\target\$target\release"
-Copy-Item "$own\dsl.exe", "$own\dsl-hostd.exe", "$own\dsl-open.exe", "$own\dsl-wm.exe", "$own\dsl-app-window.exe", "$own\dsl-cuda.exe", "$own\dsl-gfx.exe", "$own\dsl-kernel.exe", "$own\dsl-process.exe", "$own\dsl-notice.exe" $stage
+Copy-Item "$own\dsl.exe", "$own\dsl-hostd.exe", "$own\dsl-open.exe", "$own\dsl-wm.exe", "$own\dsl-app-window.exe", "$own\dsl-approve.exe", "$own\dsl-cuda.exe", "$own\dsl-gfx.exe", "$own\dsl-kernel.exe", "$own\dsl-process.exe", "$own\dsl-notice.exe" $stage
 $actions = Join-Path $out "dsl_setup_actions.dll"
 Copy-Item "$own\dsl_setup_actions.dll" $actions
 
@@ -95,6 +95,7 @@ $parts = @(
     "dsl-open.exe"                  # opens a file of the host in a distribution's app
     "dsl-wm.exe"                    # places the windows of the distributions' apps
     "dsl-app-window.exe"            # has the windows of one app
+    "dsl-approve.exe"               # asks when a program wants root's rights
     "dsl-cuda.exe"                  # calls the NVIDIA driver for the distributions
     "dsl-gfx.exe"                   # draws for the apps that use the GPU
     "dsl-kernel.exe"                # runs the guest's kernel

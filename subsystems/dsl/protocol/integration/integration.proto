@@ -78,6 +78,10 @@ message Envelope {
     AskPath ask_path = 51;
     // Host to guest.
     PathTold path_told = 52;
+    // Guest to host.
+    AskRoot ask_root = 60;
+    // Host to guest.
+    RootTold root_told = 61;
   }
 }
 
@@ -246,6 +250,23 @@ message PathTold {
   // The host's path, or the place. A path of the host's that is not whole has its separators changed alone.
   string path = 2;
   // Why there is none; empty when there is.
+  string error = 3;
+}
+
+// A program of a distribution wants root's rights. RootTold is the answer.
+message AskRoot {
+  // Chosen by the guest; RootTold has it again.
+  uint64 request = 1;
+  string distribution = 2;
+  // Who asks for what, as approval.rs of the integration writes it.
+  string asked = 3;
+}
+
+message RootTold {
+  uint64 request = 1;
+  // What the host's user said, as approval.rs reads it. It may hold a password.
+  string answer = 2;
+  // Why nobody could be asked; empty when somebody was.
   string error = 3;
 }
 

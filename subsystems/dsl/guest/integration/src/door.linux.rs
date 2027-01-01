@@ -13,6 +13,8 @@ use std::path::Path;
 
 use dsx_base::web_link;
 
+use crate::approval::Request;
+
 /// The place, in every distribution.
 pub const DOOR: &str = "/run/dsl/asks";
 
@@ -35,14 +37,21 @@ pub enum Asked {
     ToHost(String),
     /// The place of a path of the host's.
     ToGuest(String),
+    /// Root's rights for a program. Only root asks for them: whoever gives them runs as root.
+    Root(Request),
 }
 
 impl Asked {
     fn bytes(&self) -> Vec<u8> {
+        let text;
         let (kind, text) = match self {
             Asked::Open(link) => (b'o', link),
             Asked::ToHost(place) => (b'h', place),
             Asked::ToGuest(path) => (b'g', path),
+            Asked::Root(request) => {
+                text = request.text();
+                (b'r', &text)
+            }
         };
         [&[kind], text.as_bytes()].concat()
     }
@@ -54,6 +63,7 @@ impl Asked {
             b'o' => Ok(Asked::Open(web_link::checked(text)?.to_owned())),
             b'h' => Ok(Asked::ToHost(text.to_owned())),
             b'g' => Ok(Asked::ToGuest(text.to_owned())),
+            b'r' => (Request::read(text).map(Asked::Root)).ok_or_else(|| "it is no request".into()),
             _ => Err("something else is asked".into()),
         }
     }
@@ -142,7 +152,29 @@ impl Asking {
         if length > MOST {
             return Some(Err("what is asked is too long".into()));
         }
-        Some(Asked::read(&bytes[..length]))
+        let asked = Asked::read(&bytes[..length]);
+        if matches!(asked, Ok(Asked::Root(_))) && self.user() != Some(0) {
+            return Some(Err("only root asks for this".into()));
+        }
+        Some(asked)
+    }
+
+    /// The user that the program runs as, as the kernel says.
+    fn user(&self) -> Option<u32> {
+        // SAFETY: zeroes are numbers.
+        let mut who: libc::ucred = unsafe { std::mem::zeroed() };
+        let mut size = size_of::<libc::ucred>() as libc::socklen_t;
+        // SAFETY: room for the structure, and its size.
+        let known = unsafe {
+            libc::getsockopt(
+                self.fd(),
+                libc::SOL_SOCKET,
+                libc::SO_PEERCRED,
+                (&raw mut who).cast(),
+                &mut size,
+            )
+        };
+        (known == 0).then_some(who.uid)
     }
 
     /// Answers with what was asked for, or why it cannot be. One that left hears nothing.

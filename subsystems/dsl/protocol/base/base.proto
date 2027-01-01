@@ -146,6 +146,10 @@ message Settings {
   optional bool cuda_runtime = 10;
   // Whether the distribution's programs go by the host's proxy.
   optional bool proxy = 11;
+  // Whether the consent of the host's user counts in place of their password where a program wants root's rights:
+  // by Windows Hello, and by User Account Control.
+  optional bool root_with_hello = 12;
+  optional bool root_with_uac = 13;
 }
 
 // The guest is to start a distribution that does not run. It answers with SettingsRead, and then
