@@ -163,7 +163,7 @@ hosted_main(const struct hosted_host *table)
 	strlcpy(hosted_boot_args.CommandLine, table->command_line,
 	    sizeof(hosted_boot_args.CommandLine));
 	if (table->first_files_size != 0) {
-		/* The first files are the root. */
+		/* The first files are the root. Without any the command line says which disk is. */
 		strlcat(hosted_boot_args.CommandLine, " rd=md0", sizeof(hosted_boot_args.CommandLine));
 	}
 

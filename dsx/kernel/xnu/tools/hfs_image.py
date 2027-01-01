@@ -2,10 +2,12 @@
 """Writes a folder as an HFS Plus volume, which XNU mounts as its root.
 
     hfs_image.py <folder> <image> [--size <MiB>] [--name <name>] [--date <seconds since 1970>]
+                 [--read-only]
 
 Everything belongs to root, with the modes that the files have here. The volume has a journal, which
 the kernel writes the first time that it mounts it, and the image has holes where nothing is. Without
---size it is a quarter larger than what is in it, with 32 MiB to spare.
+--size it is a quarter larger than what is in it, with 32 MiB to spare. One that is only ever read
+(--read-only) has neither a journal nor anything to spare.
 
 The format is that of Apple's Technical Note TN1150 and of hfs_format.h in Apple's published hfs.
 Names are of ASCII alone: those of others would have to be taken apart as Unicode's tables of 1998 do.
@@ -27,8 +29,8 @@ ROOT_PARENT, ROOT, EXTENTS, CATALOG, ALLOCATION, ATTRIBUTES, FIRST_USER = 1, 2, 
 FOLDER, FILE, FOLDER_THREAD, FILE_THREAD = 1, 2, 3, 4
 LEAF, INDEX, HEADER = -1, 0, 1
 BIG_KEYS, VARIABLE_INDEX_KEYS = 2, 4
-# Cleanly unmounted, with a journal, and with zeros in the nodes that are not used.
-VOLUME = 0x100 | 0x2000 | 0x80000000
+# Cleanly unmounted, and with zeros in the nodes that are not used.
+VOLUME, JOURNALED = 0x100 | 0x80000000, 0x2000
 THREAD_EXISTS = 2
 JOURNAL_INSIDE, JOURNAL_TO_BE_MADE = 1, 4
 
@@ -181,7 +183,7 @@ class Volume:
         root = name is None
         own = self.folder(parent, self.name if root else name, path.stat().st_mode, number)
         items = 0
-        if root:
+        if root and self.journal:
             # The journal, and the block that says where it is, are files that nobody is shown.
             hidden = struct.pack(">IIH", 0, 0, 0x5000)
             self.info = self.file(ROOT, ".journal_info_block", stat.S_IFREG, BLOCK, None, hidden)
@@ -223,7 +225,7 @@ class Volume:
                  Tree([], NODE, 266, BIG_KEYS | VARIABLE_INDEX_KEYS, MIB)]
         needed = sum(tree.size for tree in trees) + self.data * BLOCK
         if size is None:
-            size = needed * 5 // 4 + 32 * MIB
+            size = needed * 5 // 4 + 32 * MIB if self.journal else needed + needed // 16384 + 64 * BLOCK
         total = size // BLOCK
         bitmap = blocks_of(-(-total // 8)) * BLOCK
         starts = []
@@ -239,7 +241,8 @@ class Volume:
         trees[1] = catalog(first)
 
         header = struct.pack(
-            ">HHI4sI4I2I3I4IIQ32x", 0x482B, 4, VOLUME, b"HFSJ", first + self.info,
+            ">HHI4sI4I2I3I4IIQ32x", 0x482B, 4, VOLUME | (JOURNALED if self.journal else 0),
+            b"HFSJ" if self.journal else b"10.0", first + self.info if self.journal else 0,
             self.date, self.date, 0, self.date, self.files, self.folders,
             BLOCK, total, total - used - 1, used, 65536, 65536, self.next, 1, 1)
         header += fork(bitmap, starts[0], bitmap)
@@ -273,9 +276,10 @@ class Volume:
                     out.seek(at * BLOCK)
                     out.write(data)
                 at += blocks_of(length)
-            out.seek((first + self.info) * BLOCK)
-            out.write(struct.pack(">I32xQQ", JOURNAL_INSIDE | JOURNAL_TO_BE_MADE,
-                                  (first + self.log) * BLOCK, self.journal))
+            if self.journal:
+                out.seek((first + self.info) * BLOCK)
+                out.write(struct.pack(">I32xQQ", JOURNAL_INSIDE | JOURNAL_TO_BE_MADE,
+                                      (first + self.log) * BLOCK, self.journal))
         return total * BLOCK, used * BLOCK
 
 
@@ -285,9 +289,10 @@ def main():
     words.add_argument("image", type=pathlib.Path)
     words.add_argument("--size", type=int, help="of the volume, in MiB")
     words.add_argument("--name", default="DSG")
+    words.add_argument("--read-only", action="store_true")
     words.add_argument("--date", type=int, default=int(os.environ.get("SOURCE_DATE_EPOCH", 1767225600)))
     words = words.parse_args()
-    volume = Volume(words.name, words.date)
+    volume = Volume(words.name, words.date, 0 if words.read_only else 8 * MIB)
     volume.take(words.folder)
     size, used = volume.write(words.image, words.size and words.size * MIB)
     print(f"{words.image}: {size // MIB} MiB, {used // MIB} MiB of them used, "

@@ -1,0 +1,81 @@
+Take a file of the host as a disk
+The disks that the command line names are made before the root is looked for, and
+one of them may be the root. IOKit knows none of them: there is no bus that they
+are on.
+
+diff --git a/bsd/conf/files.x86_64 b/bsd/conf/files.x86_64
+index 73fb2fb..42cd273 100644
+--- a/bsd/conf/files.x86_64
++++ b/bsd/conf/files.x86_64
+@@ -27,3 +27,4 @@ bsd/kern/bsd_stubs.c		standard
+ # What the kernel asks the extensions that know about signatures
+ osfmk/hosted/hosted_signatures.c	optional config_hosted
+ osfmk/hosted/hosted_link.c	optional config_hosted
++osfmk/hosted/hosted_disk.c	optional config_hosted
+diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
+index 34ffeae..424c371 100644
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -342,6 +342,7 @@ bool bsd_rooted_ramdisk(void);
+ #if CONFIG_HOSTED
+ extern void dsx_filesystems_register(void);
+ extern void hosted_links_start(void);
++extern void hosted_disks_start(void);
+ #endif
+ 
+ #if SYSV_SHM
+@@ -889,6 +890,7 @@ bsd_init(void)
+ 
+ #if CONFIG_HOSTED
+ 	hosted_links_start();
++	hosted_disks_start();
+ 	/* On a Mac the file system of the root is an extension that the boot loader brings. */
+ 	dsx_filesystems_register();
+ #endif
+diff --git a/iokit/bsddev/IOKitBSDInit.cpp b/iokit/bsddev/IOKitBSDInit.cpp
+index 2bbd161..f167440 100644
+--- a/iokit/bsddev/IOKitBSDInit.cpp
++++ b/iokit/bsddev/IOKitBSDInit.cpp
+@@ -65,6 +65,9 @@ extern "C" {
+ 
+ extern dev_t mdevadd(int devid, uint64_t base, unsigned int size, int phys);
+ extern dev_t mdevlookup(int devid);
++#if CONFIG_HOSTED
++extern dev_t hosted_disk_called(const char *name);
++#endif
+ extern void mdevremoveall(void);
+ extern int mdevgetrange(int devid, uint64_t *base, uint64_t *size);
+ extern void di_root_ramfile(IORegistryEntry * entry);
+@@ -795,6 +798,17 @@ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
+ 		}
+ 	}
+ 
++#if CONFIG_HOSTED
++	/* A disk that is a file of the host is not one that IOKit knows. */
++	*root = hosted_disk_called(rdBootVar);
++	if (*root != NODEV) {
++		strlcpy(rootName, rdBootVar, rootNameSize);
++		IOLog("BSD root: %s, major %d, minor %d\n", rootName, major(*root), minor(*root));
++		*oflags = 0;
++		goto iofrootx;
++	}
++#endif
++
+ //
+ //	Now check if we are trying to root on a memory device
+ //
+diff --git a/osfmk/kern/startup.c b/osfmk/kern/startup.c
+index 4db8542..7b755e3 100644
+--- a/osfmk/kern/startup.c
++++ b/osfmk/kern/startup.c
+@@ -931,8 +931,8 @@ kernel_bootstrap_thread(void)
+ 	 */
+ #if CONFIG_HOSTED
+ 	hosted_report();
+-	if (hosted_table->first_files_size == 0) {
+-		panic("there is no root: the kernel was started without a first program");
++	if (hosted_table->first_files_size == 0 && !PE_parse_boot_argn("rd", NULL, 0)) {
++		panic("there is no root: the kernel was started without first files or a disk");
+ 	}
+ #endif
+ #ifdef  MACH_BSD

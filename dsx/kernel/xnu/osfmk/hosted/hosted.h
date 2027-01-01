@@ -98,6 +98,9 @@ extern void hosted_time_changed(void);
 /* Something was typed for the console, or the console was opened. Also in an interrupt. */
 extern void hosted_input_came(void);
 
+/* Makes the disks that the command line names. */
+extern void hosted_disks_start(void);
+
 /* Makes the device that leads to the host's programs, and looks at its connections after an interrupt. */
 extern void hosted_links_start(void);
 extern void hosted_links_came(void);

@@ -431,8 +431,10 @@ for file in "${threads[@]}"; do
 done
 
 # HFS Plus, compiled as the extension that it is on a Mac and linked in.
-mkdir -p "$obj/hfs"
-includes=(-I "$here/filesystems/include" -I "$work/hfs/core")
+# The kernel installs <crypto/...> for extensions, and not for the other parts of its own build.
+mkdir -p "$obj/hfs/include/crypto"
+cp "$src"/bsd/crypto/*.h "$obj/hfs/include/crypto/"
+includes=(-I "$here/filesystems/include" -I "$work/hfs/core" -I "$obj/hfs/include")
 for folder in "$obj"/EXPORT_HDRS/{osfmk,bsd,libkern,pexpert,iokit,security} "$src/EXTERNAL_HEADERS" \
     "$sdk/usr/local/include/kernel"; do
     includes+=(-I "$folder")

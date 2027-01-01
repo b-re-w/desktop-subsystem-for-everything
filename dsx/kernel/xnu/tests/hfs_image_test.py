@@ -77,8 +77,8 @@ class Image(unittest.TestCase):
         self.root = self.folder / "root"
         self.root.mkdir(mode=0o755)
 
-    def read(self, **how):
-        volume = hfs_image.Volume("DSG", 1767225600)
+    def read(self, journal=8 << 20, **how):
+        volume = hfs_image.Volume("DSG", 1767225600, journal)
         volume.take(self.root)
         size, used = volume.write(self.folder / "image", **how)
         data = (self.folder / "image").read_bytes()
@@ -124,6 +124,14 @@ class Image(unittest.TestCase):
         flags, offset, size = struct.unpack_from(">I32xQQ", reader.data, block)
         self.assertEqual((flags, size), (5, 8 << 20))
         self.assertEqual(offset // 4096, struct.unpack_from(">I", reader.path(".journal"), 88 + 16)[0])
+
+    def test_one_to_be_read_has_no_journal_and_little_to_spare(self):
+        (self.root / "a").write_bytes(b"a" * (1 << 20))
+        reader = self.read(journal=0)
+        self.assertEqual(struct.unpack_from(">I", reader.header, 12)[0], 0)
+        self.assertFalse(struct.unpack_from(">I", reader.header, 4)[0] & 0x2000)
+        self.assertIsNone(reader.find(2, ".journal"))
+        self.assertLess(reader.free, 100)
 
     def test_what_it_cannot_write_is_refused(self):
         with self.assertRaises(ValueError):
