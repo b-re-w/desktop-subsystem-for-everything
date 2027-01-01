@@ -34,6 +34,7 @@
 
 pub mod bytes;
 pub mod disk_image;
+pub mod disk_table;
 pub mod errno;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod feature_book;

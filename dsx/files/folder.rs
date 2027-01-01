@@ -33,7 +33,6 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 
 use dsx_base::number::number;
 
-use crate::disk_image::DiskImage;
 use crate::errno;
 
 #[cfg(windows)]
@@ -58,7 +57,8 @@ mod offered;
 pub use crate::passing::Passing;
 pub use coming::{Bringing, PieceNews, Reconnects, Waiter, Waits, Went};
 pub use held::held;
-pub use lent_disk::LentDisk;
+use lent_disk::Disk;
+pub use lent_disk::{LentDisk, SeenDisk};
 pub use offered::{Connect, Offered};
 
 /// What [`Folders::clear`] returns, for who asks before anything is cleared.
@@ -198,6 +198,9 @@ struct Opened {
     about: About,
     /// The sectors of a device that is a disk. 0 for everything else.
     sector: u64,
+    /// The table of a disk of which nothing else is known yet ([`LentDisk`] comes once it is asked for). There is no
+    /// file then.
+    seen: Option<Vec<u8>>,
 }
 
 fn about(file: &File, drive: u64) -> io::Result<About> {
@@ -246,6 +249,8 @@ enum Root {
     Drives,
     /// One disk that is open already, at `/disk`, and nothing else.
     Disk(LentDisk),
+    /// The same of a disk that is opened once what it holds is asked for.
+    Seen(SeenDisk),
 }
 
 /// A folder of the host that paths begin at and never leave.
@@ -345,9 +350,9 @@ impl Own {
     }
 
     /// One disk and nothing else.
-    fn of_disk(disk: LentDisk) -> Own {
+    fn of_disk(root: Root) -> Own {
         Own {
-            root: Root::Disk(disk),
+            root,
             links: OnceLock::new(),
         }
     }
@@ -372,7 +377,7 @@ impl Own {
                 Place::new(path, number(drive.as_bytes())).map_err(|_| errno::ENOENT)?
             }
             // It has no path here, by which anything of it could be looked at or changed.
-            Root::Disk(_) => return Err(errno::EACCES),
+            Root::Disk(_) | Root::Seen(_) => return Err(errno::EACCES),
         };
         let mut whole = place.path.clone();
         for name in names {
@@ -467,8 +472,10 @@ impl Own {
 impl Opener for Own {
     fn open(&self, path: &str, purpose: host::For) -> Result<Opened, Errno> {
         use host::For;
-        if let Root::Disk(disk) = &self.root {
-            return disk.open(path);
+        match &self.root {
+            Root::Disk(disk) => return disk.open(path),
+            Root::Seen(disk) => return disk.open(path),
+            _ => {}
         }
         match self.below(path)? {
             Some(below) => {
@@ -494,6 +501,7 @@ impl Opener for Own {
                     drive,
                     about,
                     sector: 0,
+                    seen: None,
                 })
             }
             None if matches!(purpose, For::Looking | For::Reading) => Ok(Opened {
@@ -501,6 +509,7 @@ impl Opener for Own {
                 drive: 0,
                 about: DRIVES,
                 sector: 0,
+                seen: None,
             }),
             None if matches!(purpose, For::Changing) => Err(errno::EACCES),
             None => Err(errno::EISDIR),
@@ -680,7 +689,7 @@ struct Open {
     /// A folder's names as they were when the reading of them began.
     entries: Mutex<Vec<Entry>>,
     /// The disk in it, when it was opened as one ([`DISK`]).
-    disk: Option<DiskImage>,
+    disk: Option<Disk>,
 }
 
 /// The folders one kernel has, and the files it has open in them.
@@ -883,7 +892,10 @@ impl Folders {
         let mut opened = opener.open(path, purpose)?;
         let mut about = opened.about;
         let disk = match as_disk {
-            true => Some(lent_disk::disk(&mut opened, how & WRITE != 0)?),
+            true => {
+                let (opener, news) = (Arc::clone(&opener), Arc::clone(&self.shelf.news));
+                Some(Disk::of(&mut opened, how & WRITE != 0, opener, news)?)
+            }
             false => None,
         };
         if let Some(disk) = &disk {
@@ -1043,6 +1055,9 @@ impl Folders {
     /// was opened to be read.
     pub fn comes(&self, open: u64) -> Result<bool, Errno> {
         let open = self.known(open)?;
+        if let Some(disk) = &open.disk {
+            return Ok(matches!(disk, Disk::Seen(_)));
+        }
         let length = open.file()?.metadata().map_err(number_of)?.len();
         let folder = {
             let all = self.shelf.shared.read();
@@ -1065,7 +1080,8 @@ impl Folders {
     /// Whether the `length` bytes from `at` of a file whose content comes are there: `Some` with how many
     /// pieces were compared with their list for it, which is done once for each, or `None` when some are
     /// asked for now, and [`Folders::on_pieces`] is told when it is worth to ask again. `asked` is 0 the
-    /// first time, and is given back as it was left. What did not come since then is an error.
+    /// first time, and is given back as it was left. What did not come since then is an error. With
+    /// [`Folders::LOOKS`] nothing is asked for.
     pub fn ready(
         &self,
         open: u64,
@@ -1074,9 +1090,16 @@ impl Folders {
         asked: &mut u64,
     ) -> Result<Option<u64>, Errno> {
         let open = self.known(open)?;
+        if let Some(Disk::Seen(disk)) = &open.disk {
+            return disk.ready(at, length, *asked == Self::LOOKS);
+        }
         let coming = open.coming.get().ok_or(errno::EINVAL)?;
         coming.ready(open.file()?, at, length, asked)
     }
+
+    /// What [`Folders::ready`] is given of a disk that is only seen ([`Offered::see_disk`]) by who does not want
+    /// its user to be asked.
+    pub const LOOKS: u64 = u64::MAX;
 
     /// Has `tell` called whenever a piece came that was asked for, or did not come, and when some are to
     /// go. Said once.
@@ -1188,10 +1211,7 @@ impl Folders {
     /// The smallest piece that an open [`DISK`] is read and written in.
     pub fn sector(&self, open: u64) -> Result<u64, Errno> {
         let open = self.known(open)?;
-        open.disk
-            .as_ref()
-            .map(DiskImage::sector)
-            .ok_or(errno::EINVAL)
+        open.disk.as_ref().map(Disk::sector).ok_or(errno::EINVAL)
     }
 
     /// Makes an empty file or a folder (`kind`) at `path`, where nothing may be yet.

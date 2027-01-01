@@ -8,11 +8,17 @@
 //! consent prompt on Windows, polkit on Linux and the administrator's password on macOS. Whoever has them
 //! opens the device ([`open_device`]) and gives the open one on ([`Held::give`]). No program with those
 //! rights is left then.
+//!
+//! A guest may also see every disk that there is ([`all`]), the host's own among them, since the host tells
+//! its users what disks it has and how each is divided. What is on one is read by a guest only after an
+//! administrator allowed it, and through an open device that cannot be written by whoever has it
+//! ([`open_to_read`]). The host goes on using the disk then.
 
 use std::fs::File;
 use std::io::{self, Error, ErrorKind};
 use std::path::{Path, PathBuf};
 
+use crate::disk_table::About;
 use crate::folder::LentDisk;
 use crate::passing::Passing;
 
@@ -26,7 +32,17 @@ mod host;
 #[path = "host_disk.macos.rs"]
 mod host;
 
-pub use host::{check, open_device};
+pub use host::{all, check, open_device, open_to_read, sees_disks, watch, Watch};
+
+/// A disk of the host, as it tells every program of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OfHost {
+    /// The name that [`open_to_read`] takes, and [`Named::text`] of the same disk.
+    pub name: String,
+    /// Which device it is. Another disk that is there later under the same name has another.
+    pub place: String,
+    pub about: About,
+}
 
 /// A disk as a user names it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,6 +123,8 @@ pub struct Held {
     size: u64,
     sector: u64,
     written: bool,
+    /// The host uses it as before: it was opened to be read alone.
+    shared: bool,
     /// Its volumes, each locked for as long as it is open (Windows). A host that knows of an open device by
     /// itself has none here.
     kept: Vec<File>,
@@ -131,7 +149,8 @@ impl Held {
         for volume in &self.kept {
             to.send(&[VOLUME], Some(volume))?;
         }
-        let mut about = vec![DISK, self.written.into()];
+        let how = u8::from(self.written) | u8::from(self.shared) << 1;
+        let mut about = vec![DISK, how];
         about.extend(self.size.to_le_bytes());
         about.extend(self.sector.to_le_bytes());
         to.send(&about, Some(&self.disk))?;
@@ -154,7 +173,7 @@ impl Held {
             let file = file.ok_or(ErrorKind::InvalidData)?;
             match about.as_slice() {
                 [VOLUME] => kept.push(file),
-                [DISK, written, numbers @ ..] => {
+                [DISK, how, numbers @ ..] => {
                     let (size, sector) = (numbers.split_first_chunk())
                         .and_then(|(size, sector)| Some((*size, sector.try_into().ok()?)))
                         .ok_or(ErrorKind::InvalidData)?;
@@ -162,7 +181,8 @@ impl Held {
                         disk: file,
                         size: u64::from_le_bytes(size),
                         sector: u64::from_le_bytes(sector),
-                        written: *written != 0,
+                        written: how & 1 != 0,
+                        shared: how & 2 != 0,
                         kept,
                     };
                     from.send(b"taken", None)?;
@@ -184,7 +204,9 @@ impl Held {
 impl Drop for Held {
     fn drop(&mut self) {
         self.kept.clear();
-        host::let_go(&self.disk);
+        if !self.shared {
+            host::let_go(&self.disk);
+        }
     }
 }
 
@@ -214,6 +236,29 @@ mod tests {
         std::fs::remove_dir_all(folder).unwrap();
     }
 
+    /// Every host tells which disks it has without any rights, and a table can be written of each.
+    #[test]
+    fn l_fr16_the_disks_of_the_host_are_told_without_rights() {
+        if !sees_disks() {
+            assert!(all().is_err());
+            return;
+        }
+        let disks = all().unwrap();
+        let mut names: Vec<_> = disks.iter().map(|disk| &disk.name).collect();
+        for disk in &disks {
+            assert_eq!(
+                Named::parse(&disk.name).unwrap(),
+                Named::Device(disk.name.clone())
+            );
+            let table = crate::disk_table::Table::of(&disk.about);
+            assert!(table.is_ok(), "{disk:?}: {table:?}");
+        }
+        names.dedup();
+        assert_eq!(names.len(), disks.len());
+        // It ends without waiting for a disk to come.
+        let _watch = watch(|| {}).unwrap();
+    }
+
     /// Asked without the rights to open it, so that nothing happens to the disk should this ever fail.
     #[test]
     fn l_fr16_the_disk_of_the_host_itself_is_never_taken() {
@@ -235,6 +280,7 @@ mod tests {
             size: 8192,
             sector: 4096,
             written: false,
+            shared: true,
             kept: vec![open(), open()],
         };
         let (one, other) = std::os::unix::net::UnixStream::pair().unwrap();
@@ -246,7 +292,7 @@ mod tests {
             (taken.size, taken.sector, taken.kept.len()),
             (8192, 4096, 2)
         );
-        assert!(!taken.lent(false).unwrap().is_written());
+        assert!(taken.shared && !taken.lent(false).unwrap().is_written());
         let (one, other) = std::os::unix::net::UnixStream::pair().unwrap();
         refuse(&mut Passing::new(one), b"key", "it is in use").unwrap();
         let why = Held::take(&mut Passing::new(other)).unwrap_err();

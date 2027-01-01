@@ -12,7 +12,7 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use super::Held;
+use super::{Held, OfHost};
 use crate::passing::file_from;
 
 /// `/dev/disk<number>`, or the same device without the host's cache (`/dev/rdisk<number>`).
@@ -167,8 +167,34 @@ pub fn open_device(name: &str) -> std::result::Result<Held, String> {
         size: count * u64::from(sector),
         sector: sector.into(),
         written: written != 0,
+        shared: false,
         kept: Vec::new(),
     })
+}
+
+/// Whether this computer shows a guest all of its disks. macOS lets no program read the disk that it runs from,
+/// an administrator's neither, and asks for the password once for each of the others.
+pub fn sees_disks() -> bool {
+    false
+}
+
+fn unseen() -> String {
+    "macOS lets no program read all of its disks".to_owned()
+}
+
+pub fn all() -> Result<Vec<OfHost>> {
+    Err(Error::new(ErrorKind::Unsupported, unseen()))
+}
+
+pub fn open_to_read(_name: &str) -> std::result::Result<Held, String> {
+    Err(unseen())
+}
+
+/// Nobody is told of disks that no guest sees.
+pub struct Watch;
+
+pub fn watch(_tell: impl Fn() + Send + Sync + 'static) -> Result<Watch> {
+    Err(Error::new(ErrorKind::Unsupported, unseen()))
 }
 
 /// `sys/disk.h`: the size of a device's blocks, how many it has, and whether it takes writes.

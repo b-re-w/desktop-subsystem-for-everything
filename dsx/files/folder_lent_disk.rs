@@ -3,16 +3,25 @@
 //!
 //! Only the open file goes to that process. It can open neither the file nor the device, and has no other
 //! right to it than to read, and to write when the disk is to be written.
+//!
+//! A disk that is only seen ([`SeenDisk`]) is open nowhere yet. The kernel's process has its table, which needs no
+//! right, and asks for the rest as soon as the guest reads any of it. Who shows the disk asks its user then,
+//! who may take their time, and the guest's program waits for the answer.
 
 use std::fs::File;
 use std::io::{self, ErrorKind};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
+use super::coming::{News, PieceNews};
 use super::host::{self, Holes};
-use super::{errno, number_of, About, Errno, Opened, FILE};
+use super::{errno, number_of, About, Errno, Opened, Opener, FILE};
 use crate::disk_image::{DiskImage, Place, SECTOR};
+use crate::disk_table::{self, Table};
 
 /// Where it is in the folder that it is lent by.
 const PATH: &str = "/disk";
+/// Where the whole of one is that is only seen. Who opens it waits for its user.
+pub(super) const CONTENT: &str = "/content";
 
 /// A disk that this program has open.
 #[derive(Debug)]
@@ -81,17 +90,229 @@ impl LentDisk {
         if path != PATH {
             return Err(errno::ENOENT);
         }
+        self.opened()
+    }
+
+    pub(super) fn opened(&self) -> Result<Opened, Errno> {
         Ok(Opened {
             file: Some(self.file.try_clone().map_err(number_of)?),
             drive: 0,
             about: self.about,
             sector: self.sector,
+            seen: None,
         })
     }
 }
 
+/// Opens a disk that is only seen, and returns once its user answered.
+type Content = Arc<dyn Fn() -> io::Result<LentDisk> + Send + Sync>;
+
+/// A disk that the guest sees with its partitions, and that nobody opened yet. It is only read.
+pub struct SeenDisk {
+    about: About,
+    sector: u64,
+    table: Vec<u8>,
+    content: Content,
+}
+
+impl SeenDisk {
+    /// The disk that the host tells `about`. `content` opens it, each time that a guest's kernel asks for what
+    /// is on it. It is called on a thread that nothing else waits for.
+    pub fn of(
+        about: &disk_table::About,
+        content: impl Fn() -> io::Result<LentDisk> + Send + Sync + 'static,
+    ) -> io::Result<SeenDisk> {
+        let table = Table::of(about);
+        let table = table.map_err(|why| io::Error::new(ErrorKind::InvalidData, why))?;
+        Ok(SeenDisk {
+            about: About {
+                size: about.size,
+                kind: FILE,
+                links: 1,
+                read_only: 1,
+                ..About::default()
+            },
+            sector: about.sector,
+            table: table.bytes(),
+            content: Arc::new(content),
+        })
+    }
+
+    pub(super) fn open(&self, path: &str) -> Result<Opened, Errno> {
+        if path != PATH {
+            return Err(errno::ENOENT);
+        }
+        Ok(Opened {
+            file: None,
+            drive: 0,
+            about: self.about,
+            sector: self.sector,
+            seen: Some(self.table.clone()),
+        })
+    }
+
+    pub(super) fn content(&self) -> Content {
+        Arc::clone(&self.content)
+    }
+}
+
+/// A disk as the kernel's process has it.
+pub(super) enum Disk {
+    Image(DiskImage),
+    Seen(Arc<Seen>),
+}
+
+impl Disk {
+    /// The disk in what was opened, which is the disk's alone from here on. Of one that is only seen `opener` gives
+    /// the rest later, and `news` is told when it did.
+    pub(super) fn of(
+        opened: &mut Opened,
+        writable: bool,
+        opener: Arc<dyn Opener>,
+        news: News,
+    ) -> Result<Disk, Errno> {
+        let Some(table) = opened.seen.take() else {
+            return Ok(Disk::Image(image(opened, writable)?));
+        };
+        if writable {
+            return Err(errno::EROFS);
+        }
+        let (size, sector) = (opened.about.size, opened.sector);
+        if !(SECTOR..=disk_table::PAGE).contains(&sector) || !sector.is_power_of_two() {
+            return Err(errno::EINVAL);
+        }
+        Ok(Disk::Seen(Arc::new(Seen {
+            table: Table::parse(&table).ok_or(errno::EIO)?,
+            size: size - size % sector,
+            sector,
+            opener,
+            news,
+            answer: Mutex::new(Answer::NotAsked),
+            content: OnceLock::new(),
+        })))
+    }
+
+    pub(super) fn size(&self) -> u64 {
+        match self {
+            Disk::Image(disk) => disk.size(),
+            Disk::Seen(disk) => disk.size,
+        }
+    }
+
+    pub(super) fn sector(&self) -> u64 {
+        match self {
+            Disk::Image(disk) => disk.sector(),
+            Disk::Seen(disk) => disk.sector,
+        }
+    }
+
+    pub(super) fn read(&self, at: u64, into: &mut [u8]) -> io::Result<()> {
+        match self {
+            Disk::Image(disk) => disk.read(at, into),
+            Disk::Seen(disk) => disk.read(at, into),
+        }
+    }
+
+    pub(super) fn write(&self, at: u64, bytes: &[u8]) -> io::Result<()> {
+        match self {
+            Disk::Image(disk) => disk.write(at, bytes),
+            Disk::Seen(_) => Err(ErrorKind::ReadOnlyFilesystem.into()),
+        }
+    }
+
+    pub(super) fn sync(&self) -> io::Result<()> {
+        match self {
+            Disk::Image(disk) => disk.sync(),
+            // Nothing is written to it.
+            Disk::Seen(_) => Ok(()),
+        }
+    }
+}
+
+/// What became of the question for what a disk holds.
+enum Answer {
+    NotAsked,
+    Waits,
+    /// Nobody is asked again as long as the disk is there.
+    Refused(Errno),
+}
+
+/// A disk that is only seen, in the kernel's process.
+pub(super) struct Seen {
+    table: Table,
+    size: u64,
+    sector: u64,
+    opener: Arc<dyn Opener>,
+    news: News,
+    answer: Mutex<Answer>,
+    /// The disk itself, once its user let the guest read it.
+    content: OnceLock<DiskImage>,
+}
+
+impl Seen {
+    fn answer(&self) -> MutexGuard<'_, Answer> {
+        self.answer.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether these bytes can be read now: `Some`, or `None` when the disk is asked for. With `looks` it is not
+    /// asked for. An error when it was not given.
+    pub(super) fn ready(
+        self: &Arc<Self>,
+        at: u64,
+        length: u64,
+        looks: bool,
+    ) -> Result<Option<u64>, Errno> {
+        if self.content.get().is_some() || self.table.has(at, length) {
+            return Ok(Some(0));
+        }
+        let mut answer = self.answer();
+        match *answer {
+            // It came just now.
+            _ if self.content.get().is_some() => return Ok(Some(0)),
+            Answer::Refused(why) => return Err(why),
+            Answer::NotAsked if !looks => {}
+            Answer::NotAsked | Answer::Waits => return Ok(None),
+        }
+        let asks = Arc::clone(self);
+        let asking = std::thread::Builder::new().name("a seen disk".into());
+        asking.spawn(move || asks.ask()).map_err(number_of)?;
+        *answer = Answer::Waits;
+        Ok(None)
+    }
+
+    /// Asks for the disk, and tells the kernel once there is an answer.
+    fn ask(&self) {
+        let opened = self.opener.open(CONTENT, host::For::Reading);
+        let came = opened.and_then(|mut opened| {
+            // Another disk may have taken its place since.
+            if opened.about.size / self.sector != self.size / self.sector {
+                return Err(errno::EIO);
+            }
+            image(&mut opened, false)
+        });
+        {
+            let mut answer = self.answer();
+            match came {
+                Ok(disk) => drop(self.content.set(disk)),
+                Err(why) => *answer = Answer::Refused(why),
+            }
+        }
+        if let Some(tell) = self.news.get() {
+            tell(PieceNews::Came);
+        }
+    }
+
+    fn read(&self, at: u64, into: &mut [u8]) -> io::Result<()> {
+        match self.content.get() {
+            Some(disk) => disk.read(at, into),
+            None if self.table.read(at, into) => Ok(()),
+            None => Err(ErrorKind::PermissionDenied.into()),
+        }
+    }
+}
+
 /// The disk in what was opened, which is the disk's alone from here on.
-pub(super) fn disk(opened: &mut Opened, writable: bool) -> Result<DiskImage, Errno> {
+fn image(opened: &mut Opened, writable: bool) -> Result<DiskImage, Errno> {
     let file = opened.file.take().ok_or(errno::EINVAL)?;
     let sector = opened.sector;
     let place = Box::new(HostPlace::new(file, sector, opened.about.size));

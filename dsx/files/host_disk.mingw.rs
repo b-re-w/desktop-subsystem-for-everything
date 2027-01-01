@@ -11,6 +11,12 @@ use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 
 use windows_sys::core::GUID;
+use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
+    CM_Get_Device_Interface_ListW, CM_Get_Device_Interface_List_SizeW, CM_Register_Notification,
+    CM_Unregister_Notification, CM_GET_DEVICE_INTERFACE_LIST_PRESENT, CM_NOTIFY_ACTION,
+    CM_NOTIFY_EVENT_DATA, CM_NOTIFY_FILTER, CM_NOTIFY_FILTER_TYPE_DEVICEINTERFACE, CR_BUFFER_SMALL,
+    CR_SUCCESS, HCMNOTIFICATION,
+};
 use windows_sys::Win32::Foundation::{
     ERROR_INVALID_FUNCTION, ERROR_NOT_READY, ERROR_NOT_SUPPORTED, ERROR_NO_MORE_FILES,
     GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE, MAX_PATH,
@@ -22,16 +28,18 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::Ioctl::{
     DISK_EXTENT, DISK_GEOMETRY_EX, DRIVE_LAYOUT_INFORMATION_EX, FSCTL_DISMOUNT_VOLUME,
-    FSCTL_LOCK_VOLUME, GET_LENGTH_INFORMATION, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX,
-    IOCTL_DISK_GET_DRIVE_LAYOUT_EX, IOCTL_DISK_GET_LENGTH_INFO, IOCTL_DISK_IS_WRITABLE,
-    IOCTL_DISK_UPDATE_PROPERTIES, PARTITION_INFORMATION_EX, PARTITION_STYLE_GPT,
-    PARTITION_STYLE_MBR, VOLUME_DISK_EXTENTS,
+    FSCTL_LOCK_VOLUME, GET_LENGTH_INFORMATION, GUID_DEVINTERFACE_DISK, GUID_DEVINTERFACE_PARTITION,
+    IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, IOCTL_DISK_GET_DRIVE_LAYOUT_EX, IOCTL_DISK_GET_LENGTH_INFO,
+    IOCTL_DISK_IS_WRITABLE, IOCTL_DISK_UPDATE_PROPERTIES, IOCTL_STORAGE_GET_DEVICE_NUMBER,
+    PARTITION_INFORMATION_EX, PARTITION_STYLE_GPT, PARTITION_STYLE_MBR, STORAGE_DEVICE_NUMBER,
+    VOLUME_DISK_EXTENTS,
 };
 use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
 use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
 use windows_sys::Win32::System::IO::DeviceIoControl;
 
-use super::Held;
+use super::{Held, OfHost};
+use crate::disk_table::{About, GptPart, Layout, MbrPart};
 
 const SHARED: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE;
 
@@ -258,9 +266,11 @@ fn is_same(one: &GUID, other: &GUID) -> bool {
         == (other.data1, other.data2, other.data3, other.data4)
 }
 
-/// Whether the disk is one of several that Windows has as one. It has no volume of its own then, by which it
-/// would be seen to be in use.
-fn is_joined(disk: &File) -> Result<bool> {
+/// How a disk is divided, and what `of` makes of that and of its partitions.
+fn partitions<T>(
+    disk: &File,
+    of: impl FnOnce(&DRIVE_LAYOUT_INFORMATION_EX, &[PARTITION_INFORMATION_EX]) -> T,
+) -> Result<T> {
     const MOST: usize = 256;
     let first = std::mem::offset_of!(DRIVE_LAYOUT_INFORMATION_EX, PartitionEntry);
     let room = first + MOST * size_of::<PARTITION_INFORMATION_EX>();
@@ -268,8 +278,15 @@ fn is_joined(disk: &File) -> Result<bool> {
     // SAFETY: what this question is answered with.
     let told: &DRIVE_LAYOUT_INFORMATION_EX = unsafe { as_told(&answer) };
     let count = (told.PartitionCount as usize).min(MOST);
+    let all = answer.as_ptr().cast::<u8>().wrapping_add(first).cast();
     // SAFETY: the host wrote so many of them there, and there is room for more.
-    let all = unsafe { std::slice::from_raw_parts(told.PartitionEntry.as_ptr(), count) };
+    let all = unsafe { std::slice::from_raw_parts(all, count) };
+    Ok(of(told, all))
+}
+
+/// Whether the disk is one of several that Windows has as one. It has no volume of its own then, by which it
+/// would be seen to be in use.
+fn is_joined(disk: &File) -> Result<bool> {
     // SAFETY: which of the two a partition has is what its style says.
     let joined = |one: &PARTITION_INFORMATION_EX| unsafe {
         match one.PartitionStyle {
@@ -281,7 +298,251 @@ fn is_joined(disk: &File) -> Result<bool> {
             _ => false,
         }
     };
-    Ok(all.iter().any(joined))
+    partitions(disk, |_, all| all.iter().any(joined))
+}
+
+/// A GUID as a disk has it.
+fn bytes_of(guid: &GUID) -> [u8; 16] {
+    let mut bytes = [0; 16];
+    bytes[..4].copy_from_slice(&guid.data1.to_le_bytes());
+    bytes[4..6].copy_from_slice(&guid.data2.to_le_bytes());
+    bytes[6..8].copy_from_slice(&guid.data3.to_le_bytes());
+    bytes[8..].copy_from_slice(&guid.data4);
+    bytes
+}
+
+/// What Windows says of how the disk is divided.
+fn layout(told: &DRIVE_LAYOUT_INFORMATION_EX, all: &[PARTITION_INFORMATION_EX]) -> Layout {
+    let (start, length) = (
+        |one: &PARTITION_INFORMATION_EX| one.StartingOffset as u64,
+        |one: &PARTITION_INFORMATION_EX| one.PartitionLength as u64,
+    );
+    let is_there = |one: &&PARTITION_INFORMATION_EX| one.PartitionLength > 0;
+    if told.PartitionStyle == PARTITION_STYLE_GPT as u32 {
+        // SAFETY: which of the two it has is what its style says.
+        let disk = unsafe { told.Anonymous.Gpt };
+        let from = disk.StartingUsableOffset as u64;
+        let part = |one: &PARTITION_INFORMATION_EX| {
+            // SAFETY: the same.
+            let gpt = unsafe { one.Anonymous.Gpt };
+            GptPart {
+                number: one.PartitionNumber,
+                start: start(one),
+                length: length(one),
+                kind: bytes_of(&gpt.PartitionType),
+                id: bytes_of(&gpt.PartitionId),
+                attributes: gpt.Attributes,
+                name: gpt.Name,
+            }
+        };
+        return Layout::Gpt {
+            id: bytes_of(&disk.DiskId),
+            usable: from..from.saturating_add(disk.UsableLength as u64),
+            most: disk.MaxPartitionCount,
+            parts: all.iter().filter(is_there).map(part).collect(),
+        };
+    }
+    // A disk that is one file system from its first byte on is told as one partition that begins there.
+    let is_whole = all.iter().filter(is_there).any(|one| start(one) == 0);
+    if told.PartitionStyle != PARTITION_STYLE_MBR as u32 || is_whole || all.is_empty() {
+        return Layout::None;
+    }
+    // Four places for each table that there is, in the order of the tables.
+    let slot = |one: &PARTITION_INFORMATION_EX| {
+        // SAFETY: the same.
+        let mbr = unsafe { one.Anonymous.Mbr };
+        let is_one = mbr.PartitionType != 0 && one.PartitionLength > 0;
+        is_one.then(|| MbrPart {
+            start: start(one),
+            length: length(one),
+            kind: mbr.PartitionType,
+            is_active: mbr.BootIndicator,
+        })
+    };
+    let table =
+        |four: &[PARTITION_INFORMATION_EX]| std::array::from_fn(|at| four.get(at).and_then(slot));
+    Layout::Mbr {
+        // SAFETY: the same.
+        signature: unsafe { told.Anonymous.Mbr }.Signature,
+        tables: all.chunks(4).map(table).collect(),
+    }
+}
+
+/// What Windows calls every disk there is now, by which each can be opened.
+fn places() -> Result<Vec<String>> {
+    let there = CM_GET_DEVICE_INTERFACE_LIST_PRESENT;
+    let failed = |code| Error::other(format!("Windows does not say which disks it has: {code}"));
+    loop {
+        let mut length = 0;
+        // SAFETY: a number that the call writes.
+        let asked = unsafe {
+            CM_Get_Device_Interface_List_SizeW(
+                &mut length,
+                &GUID_DEVINTERFACE_DISK,
+                std::ptr::null(),
+                there,
+            )
+        };
+        if asked != CR_SUCCESS {
+            return Err(failed(asked));
+        }
+        let mut names = vec![0u16; length as usize];
+        // SAFETY: room of the length given.
+        let asked = unsafe {
+            CM_Get_Device_Interface_ListW(
+                &GUID_DEVINTERFACE_DISK,
+                std::ptr::null(),
+                names.as_mut_ptr(),
+                length,
+                there,
+            )
+        };
+        match asked {
+            CR_SUCCESS => {
+                let all = names
+                    .split(|unit| *unit == 0)
+                    .filter(|name| !name.is_empty());
+                return Ok(all.map(String::from_utf16_lossy).collect());
+            }
+            // One came in between.
+            CR_BUFFER_SMALL => {}
+            asked => return Err(failed(asked)),
+        }
+    }
+}
+
+/// Whether this computer tells its users how its disks are divided.
+pub fn sees_disks() -> bool {
+    true
+}
+
+/// Every disk there is, and how each is divided. This takes no rights: nothing is opened to be read.
+pub fn all() -> Result<Vec<OfHost>> {
+    let one = |place: &String| -> Result<(u32, OfHost)> {
+        let disk = open(place, 0)?;
+        let answer = ask(
+            &disk,
+            IOCTL_STORAGE_GET_DEVICE_NUMBER,
+            size_of::<STORAGE_DEVICE_NUMBER>(),
+        )?;
+        // SAFETY: what this question is answered with.
+        let number = unsafe { as_told::<STORAGE_DEVICE_NUMBER>(&answer) }.DeviceNumber;
+        let answer = ask(&disk, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, 256)?;
+        // SAFETY: what this question is answered with.
+        let form = unsafe { as_told::<DISK_GEOMETRY_EX>(&answer) };
+        let about = About {
+            size: form.DiskSize as u64,
+            sector: form.Geometry.BytesPerSector.into(),
+            layout: partitions(&disk, layout)?,
+        };
+        let disk = OfHost {
+            name: name_of(number),
+            place: place.clone(),
+            about,
+        };
+        Ok((number, disk))
+    };
+    // A reader without a card is none, and neither is a disk that went just now.
+    let mut all: Vec<_> = places()?
+        .iter()
+        .filter_map(|place| one(place).ok())
+        .collect();
+    all.sort_by_key(|(number, _)| *number);
+    all.dedup_by_key(|(number, _)| *number);
+    Ok(all.into_iter().map(|(_, disk)| disk).collect())
+}
+
+/// Opens the disk `name` so that it can be read and not written, whoever has it then. Windows goes on using
+/// it. It takes the rights of an administrator.
+pub fn open_to_read(name: &str) -> std::result::Result<Held, String> {
+    let said = |why: Error| format!("{name}: {why}");
+    let disk = open(&name_of(number_of(name)?), GENERIC_READ).map_err(said)?;
+    let (size, sector) = form_of(&disk).map_err(said)?;
+    Ok(Held {
+        disk,
+        size,
+        sector,
+        written: false,
+        shared: true,
+        kept: Vec::new(),
+    })
+}
+
+type Tell = Box<dyn Fn() + Send + Sync>;
+
+/// Tells when a disk or a partition came or went, until it is dropped. Not to be dropped while it tells.
+pub struct Watch {
+    watches: Vec<HCMNOTIFICATION>,
+    // The calls have its address, so it goes after they ended.
+    _tell: Box<Tell>,
+}
+
+// SAFETY: the numbers are Windows' for the whole process, and what is told is for every thread.
+unsafe impl Send for Watch {}
+// SAFETY: the same.
+unsafe impl Sync for Watch {}
+
+/// Has `tell` called whenever a disk or a partition of this computer came or went, on a thread of Windows'.
+pub fn watch(tell: impl Fn() + Send + Sync + 'static) -> Result<Watch> {
+    unsafe extern "system" fn told(
+        _: HCMNOTIFICATION,
+        context: *const std::ffi::c_void,
+        _: CM_NOTIFY_ACTION,
+        _: *const CM_NOTIFY_EVENT_DATA,
+        _: u32,
+    ) -> u32 {
+        // SAFETY: what was given with the call below, which is there until no call is made any more.
+        unsafe { (*context.cast::<Tell>())() };
+        0
+    }
+    let tell: Box<Tell> = Box::new(Box::new(tell));
+    let context = (&raw const *tell).cast();
+    let mut watch = Watch {
+        watches: Vec::new(),
+        _tell: tell,
+    };
+    for class in [GUID_DEVINTERFACE_DISK, GUID_DEVINTERFACE_PARTITION] {
+        let mut filter = CM_NOTIFY_FILTER {
+            cbSize: size_of::<CM_NOTIFY_FILTER>() as u32,
+            FilterType: CM_NOTIFY_FILTER_TYPE_DEVICEINTERFACE,
+            ..Default::default()
+        };
+        filter.u.DeviceInterface.ClassGuid = class;
+        let mut one = Default::default();
+        // SAFETY: a filter of the size that it says, and what is called with `context` as long as it is there.
+        let done = unsafe { CM_Register_Notification(&filter, context, Some(told), &mut one) };
+        if done != CR_SUCCESS {
+            return Err(Error::other(format!(
+                "Windows does not tell of new disks: {done}"
+            )));
+        }
+        watch.watches.push(one);
+    }
+    Ok(watch)
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        for one in &self.watches {
+            // SAFETY: what was registered above, once. It returns after the last call ended.
+            unsafe { CM_Unregister_Notification(*one) };
+        }
+    }
+}
+
+/// How many bytes an open disk has, which takes the right to read it, and its sectors.
+fn form_of(disk: &File) -> Result<(u64, u64)> {
+    let answer = ask(
+        disk,
+        IOCTL_DISK_GET_LENGTH_INFO,
+        size_of::<GET_LENGTH_INFORMATION>(),
+    )?;
+    // SAFETY: what this question is answered with.
+    let size = unsafe { as_told::<GET_LENGTH_INFORMATION>(&answer) }.Length as u64;
+    let answer = ask(disk, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, 256)?;
+    // SAFETY: what this question is answered with.
+    let form = unsafe { as_told::<DISK_GEOMETRY_EX>(&answer) };
+    Ok((size, form.Geometry.BytesPerSector.into()))
 }
 
 /// Opens the disk `name` for this program alone, or says why not. It takes the rights of an administrator.
@@ -324,20 +585,11 @@ pub fn open_device(name: &str) -> std::result::Result<Held, String> {
     for volume in &kept {
         tell(volume, FSCTL_DISMOUNT_VOLUME).map_err(said)?;
     }
-    let answer = ask(
-        &disk,
-        IOCTL_DISK_GET_LENGTH_INFO,
-        size_of::<GET_LENGTH_INFORMATION>(),
-    );
-    let answer = answer.map_err(said)?;
-    // SAFETY: what this question is answered with.
-    let size = unsafe { as_told::<GET_LENGTH_INFORMATION>(&answer) }.Length as u64;
-    let answer = ask(&disk, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, 256).map_err(said)?;
-    // SAFETY: what this question is answered with.
-    let form = unsafe { as_told::<DISK_GEOMETRY_EX>(&answer) };
+    let (size, sector) = form_of(&disk).map_err(said)?;
     Ok(Held {
         size,
-        sector: form.Geometry.BytesPerSector.into(),
+        sector,
+        shared: false,
         written: tell(&disk, IOCTL_DISK_IS_WRITABLE).is_ok(),
         disk,
         kept,

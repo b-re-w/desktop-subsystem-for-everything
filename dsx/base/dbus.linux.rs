@@ -83,9 +83,9 @@ pub fn failure_of(error_text: &str) -> Failure {
     }
 }
 
-/// Has UDisks open the disk `device` (`sdb`) to be read and written, with `flags` beside that, for this
+/// Has UDisks open the disk `device` (`sdb`) as `mode` says (`r` or `rw`), with `flags` beside that, for this
 /// program. polkit asks the user for an administrator's rights where they are needed.
-pub fn open_disk(device: &str, flags: i32) -> Result<std::fs::File, String> {
+pub fn open_disk(device: &str, mode: &str, flags: i32) -> Result<std::fs::File, String> {
     let bus = Connection::system().map_err(|why| format!("the system's bus: {why}"))?;
     // The service writes what is no letter or number of a name so.
     let name: String = (device.bytes())
@@ -102,7 +102,7 @@ pub fn open_disk(device: &str, flags: i32) -> Result<std::fs::File, String> {
         "org.freedesktop.UDisks2.Block",
     )?;
     let options = HashMap::from([("flags", zbus::zvariant::Value::from(flags))]);
-    let opened: Result<zbus::zvariant::OwnedFd, _> = disk.call("OpenDevice", &("rw", options));
+    let opened: Result<zbus::zvariant::OwnedFd, _> = disk.call("OpenDevice", &(mode, options));
     match opened {
         Ok(opened) => Ok(std::os::fd::OwnedFd::from(opened).into()),
         Err(why) => {

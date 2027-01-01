@@ -30,8 +30,10 @@ use crate::passing::LONGEST;
 
 use super::coming::{Bringing, Brought, NEWS, WANTS};
 use super::host::{self, For};
+use super::lent_disk::CONTENT;
 use super::{
-    errno, About, Change, Entry, Errno, LentDisk, Opened, Opener, Own, Passing, Shared, Shelf, FILE,
+    errno, About, Change, Entry, Errno, LentDisk, Opened, Opener, Own, Passing, Root, SeenDisk,
+    Shared, Shelf, FILE,
 };
 
 /// How much of an answer one message has. A longer answer goes in several.
@@ -417,7 +419,13 @@ impl Offered {
     /// longer once [`Offered::remove`] returns.
     pub fn lend_disk(&self, name: &str, disk: LentDisk) -> Result<()> {
         let only_read = !disk.is_written();
-        self.offer_own(name, Own::of_disk(disk), only_read)
+        self.offer_own(name, Own::of_disk(Root::Disk(disk)), only_read)
+    }
+
+    /// Shows the kernel's process a disk that nobody opened yet, by the folder `name` as with
+    /// [`Offered::lend_disk`]. It is only read.
+    pub fn see_disk(&self, name: &str, disk: SeenDisk) -> Result<()> {
+        self.offer_own(name, Own::of_disk(Root::Seen(disk)), true)
     }
 
     fn offer(&self, name: &str, path: &Path, only_read: bool) -> Result<()> {
@@ -625,6 +633,23 @@ impl Offered {
             return give(Err(errno::EIO));
         };
         let own = share.own.read().unwrap_or_else(PoisonError::into_inner);
+        if let (Some(Root::Seen(disk)), OPEN, CONTENT) = (
+            own.as_ref().map(|own| &own.root),
+            request.what,
+            request.path,
+        ) {
+            let content = disk.content();
+            // Somebody is asked for it now, and the folder may be taken away meanwhile.
+            drop(own);
+            let came = content()
+                .map_err(|_| errno::EACCES)
+                .and_then(|disk| disk.opened());
+            let own = share.own.read().unwrap_or_else(PoisonError::into_inner);
+            return give(match (own.is_some(), came) {
+                (false, _) => Err(errno::EIO),
+                (true, came) => came.map(given),
+            });
+        }
         give(match &*own {
             Some(_) if share.only_read && request.changes() => Err(errno::EROFS),
             Some(own) => answer(own, &request, file),
@@ -647,6 +672,17 @@ fn give(connection: &mut Passing, answer: Answer) -> Result<()> {
     connection.send(&[&0u32.to_le_bytes()[..], rest].concat(), file.as_ref())
 }
 
+/// How a file is given that was opened. A folder is not.
+fn given(opened: Opened) -> (Vec<u8>, Option<File>) {
+    let mut bytes = Vec::new();
+    write_about(&opened.about, &mut bytes);
+    bytes.extend(opened.drive.to_le_bytes());
+    bytes.extend(opened.sector.to_le_bytes());
+    bytes.extend(opened.seen.iter().flatten());
+    let is_file = opened.about.kind == FILE;
+    (bytes, opened.file.filter(|_| is_file))
+}
+
 /// What `own` answers. An open folder is never given: whoever has one may go up from it, past
 /// the folder that is offered. What it is and its names are said instead.
 fn answer(own: &Own, request: &Request<'_>, file: Option<File>) -> Answer {
@@ -665,12 +701,8 @@ fn answer(own: &Own, request: &Request<'_>, file: Option<File>) -> Answer {
             .into_iter()
             .find(|purpose| *purpose as u8 == request.how)
             .ok_or(errno::EINVAL)?;
-            let opened = own.open(path, purpose)?;
-            write_about(&opened.about, &mut bytes);
-            bytes.extend(opened.drive.to_le_bytes());
-            bytes.extend(opened.sector.to_le_bytes());
-            let given = opened.about.kind == FILE && !matches!(purpose, For::Looking);
-            return Ok((bytes, opened.file.filter(|_| given)));
+            let (bytes, file) = given(own.open(path, purpose)?);
+            return Ok((bytes, file.filter(|_| !matches!(purpose, For::Looking))));
         }
         LOOK => write_about(&own.look(path)?, &mut bytes),
         SPELLED => bytes.push(own.is_spelled(path)?.into()),
@@ -890,6 +922,8 @@ impl Opener for Remote {
             drive,
             about,
             sector,
+            // A table is never nothing.
+            seen: (!rest.0.is_empty()).then(|| rest.0.to_vec()),
         })
     }
 
@@ -1069,6 +1103,108 @@ mod tests {
         );
         let (disk, _) = folders.open(folder, b"/disk", READ | DISK).unwrap();
         assert!(folders.write(disk, 0, &[1; 512]).is_err());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    /// A disk that is only seen: its table is read without a question, and the first read of anything else asks
+    /// its user once, whatever they answer and however often the guest tries.
+    #[cfg(unix)]
+    #[test]
+    fn l_fr16_what_a_seen_disk_holds_is_asked_for_once() {
+        use crate::disk_table::{About, GptPart, Layout};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Duration;
+
+        const SIZE: u64 = 8 << 20;
+        let path = std::env::temp_dir().join(format!("dsx-seen-disk-{}", std::process::id()));
+        std::fs::write(&path, vec![7; SIZE as usize]).unwrap();
+        let about = About {
+            size: SIZE,
+            sector: 512,
+            layout: Layout::Gpt {
+                id: [1; 16],
+                usable: 0..0,
+                most: 128,
+                parts: vec![GptPart {
+                    number: 1,
+                    start: 1 << 20,
+                    length: 1 << 20,
+                    kind: [2; 16],
+                    id: [3; 16],
+                    attributes: 0,
+                    name: [0; 36],
+                }],
+            },
+        };
+        for allowed in [true, false] {
+            let offered = Arc::new(Offered::new());
+            let serves = Arc::clone(&offered);
+            let connect = Connect::new(move || {
+                let (ours, theirs) = std::os::unix::net::UnixStream::pair()?;
+                let serves = Arc::clone(&serves);
+                std::thread::spawn(move || serves.serve(Passing::new(ours)));
+                Ok(Passing::new(theirs))
+            });
+            let folders = Folders::new(&[]).unwrap();
+            folders.follow(connect).unwrap();
+            let (came, comes) = channel();
+            let came = Mutex::new(came);
+            folders.on_pieces(move |_| lock(&came).send(()).unwrap_or_default());
+            let asked = Arc::new(AtomicUsize::new(0));
+            let (answers, answer) = channel::<()>();
+            let answer = Mutex::new(answer);
+            let content = {
+                let (asked, path) = (Arc::clone(&asked), path.clone());
+                move || {
+                    asked.fetch_add(1, Ordering::Relaxed);
+                    let _ = lock(&answer).recv();
+                    match allowed {
+                        true => LentDisk::file(File::open(&path)?, false),
+                        false => Err(ErrorKind::PermissionDenied.into()),
+                    }
+                }
+            };
+            let disk = SeenDisk::of(&about, content).unwrap();
+            offered.see_disk("disk-1", disk).unwrap();
+            let folder = folders.find("disk-1").unwrap();
+            let how = READ | WRITE | DISK;
+            assert_eq!(
+                folders.open(folder, b"/disk", how).err(),
+                Some(errno::EROFS)
+            );
+            let (disk, known) = folders.open(folder, b"/disk", READ | DISK).unwrap();
+            assert_eq!((known.size, folders.sector(disk)), (SIZE, Ok(512)));
+            assert_eq!(folders.comes(disk), Ok(true));
+            let ready = |at, length, mut how| folders.ready(disk, at, length, &mut how);
+            assert_eq!(ready(0, 4096, 0), Ok(Some(0)));
+            let mut head = [0; 512];
+            assert_eq!(folders.read(disk, 512, &mut head), Ok(512));
+            assert_eq!(&head[..8], b"EFI PART");
+            // Nobody is asked by who only looks.
+            assert_eq!(ready(1 << 20, 4096, Folders::LOOKS), Ok(None));
+            assert_eq!(asked.load(Ordering::Relaxed), 0);
+            assert!(folders.read(disk, 1 << 20, &mut head).is_err());
+            for _ in 0..3 {
+                assert_eq!(ready(1 << 20, 4096, 0), Ok(None));
+            }
+            // The table is there while the user thinks.
+            assert_eq!(ready(0, 4096, 0), Ok(Some(0)));
+            answers.send(()).unwrap();
+            comes.recv_timeout(Duration::from_secs(20)).unwrap();
+            if allowed {
+                assert_eq!(ready(0, SIZE, 0), Ok(Some(0)));
+                assert_eq!(folders.read(disk, 512, &mut head), Ok(512));
+                assert_eq!(head, [7; 512]);
+            } else {
+                for _ in 0..3 {
+                    assert_eq!(ready(1 << 20, 4096, 0), Err(errno::EACCES));
+                }
+                assert_eq!(folders.read(disk, 512, &mut head), Ok(512));
+            }
+            assert_eq!(asked.load(Ordering::Relaxed), 1);
+            assert!(folders.write(disk, 0, &[1; 512]).is_err());
+            assert!(offered.remove("disk-1"));
+        }
         std::fs::remove_file(path).unwrap();
     }
 
