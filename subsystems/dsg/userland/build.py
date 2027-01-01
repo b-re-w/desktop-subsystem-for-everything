@@ -112,7 +112,7 @@ def fetch_all(work, kernel, ours, theirs):
     patches = sorted(
         path for name in PATCHED for path in (REPOSITORY / "patches" / name).glob("*.patch"))
     state = hashlib.sha256(b"".join(path.read_bytes() for path in (
-        HERE / "revision", KERNEL / "revision", *patches))).hexdigest()
+        HERE / "revision", HERE / "build.py", KERNEL / "revision", *patches))).hexdigest()
     mark = work / "fetched"
     if mark.exists() and mark.read_text() == state:
         return
