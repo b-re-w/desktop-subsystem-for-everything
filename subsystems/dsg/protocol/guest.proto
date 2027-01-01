@@ -1,0 +1,60 @@
+// What the guest's first process and DSG's service on the host tell each other, over the link `dsg`
+// (/dev/hostlink in the guest). Each message is an Envelope in a frame: its length in four bytes, the
+// lowest first, and then that many bytes.
+//
+// The guest connects and says Hello. For each shell that the service asks for it connects again, says
+// ShellOpened, and from then on that connection has the messages of a shell of the local API
+// (host_api.proto, ShellInput and those after it), which the service passes on as they are.
+//
+// c_codec.py makes the guest's side of this file, in C.
+syntax = "proto3";
+
+package dsg.guest.v1;
+
+message Envelope {
+  oneof body {
+    // Guest to host.
+    Hello hello = 1;
+    ShellOpened shell_opened = 2;
+    ShellNotOpened shell_not_opened = 3;
+
+    // Host to guest.
+    OpenShell open_shell = 10;
+    PowerOff power_off = 11;
+  }
+}
+
+// The first message of the guest's first connection.
+message Hello {
+  // SHA-256 of this definition. Both sides come from one release, and another one is a broken
+  // installation.
+  bytes schema_hash = 1;
+}
+
+message OpenShell {
+  // Which shell the answer is for.
+  uint64 shell = 1;
+  // The program and its arguments, or none for the user's login shell.
+  repeated string command = 2;
+  // The terminal's size in character cells, when `pty` is set.
+  uint32 rows = 3;
+  uint32 cols = 4;
+  // Whether the shell has a terminal of its own. Without one its two outputs stay apart.
+  bool pty = 5;
+  // What kind of terminal the host's is (TERM).
+  string terminal = 6;
+}
+
+// The first and only message of this definition on a shell's own connection.
+message ShellOpened {
+  uint64 shell = 1;
+}
+
+// On the first connection: the shell cannot be opened.
+message ShellNotOpened {
+  uint64 shell = 1;
+  string failure = 2;
+}
+
+// Ends every process of the guest, writes what is not on the disk yet, and halts the kernel.
+message PowerOff {}

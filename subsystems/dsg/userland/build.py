@@ -5,7 +5,8 @@
     build.py headers    also the kernel folder's tools and the headers everything is compiled with
     build.py build      also dyld, libSystem and its members, libc++, libobjc, the shell and the tools
     build.py check      also what is checked of the files (tools/check.py)
-    build.py system     also the guest's system as the kernel takes it, <work>/out/system.hfs
+    build.py system     also the guest's system as the kernel takes it: <work>/out/system.hfs, and
+                        data.hfs, which each user's own disk begins as
 
 It needs an x86_64 Linux with what dsx/kernel/xnu/build.sh needs, and rpcgen. The files are in
 <work>/root, the licences that go wherever they go in <work>/out/licences, and what failed in
@@ -201,8 +202,8 @@ def main():
     failed = finish(builder, wrong)
     # What failed is said and is a failure of the whole, and what there is can be looked at all the same.
     if stage == "system" and all((builder.root / name).exists() for name in ("usr/lib/dyld", "sbin/launchd")):
-        system.image(REPOSITORY, system.assemble(HERE, builder.root, work / "system"),
-                     builder.out / "system.hfs")
+        system.images(REPOSITORY, system.assemble(HERE, builder.root, work / "system"),
+                      builder.out / "system.hfs", builder.out / "data.hfs")
     return failed
 
 

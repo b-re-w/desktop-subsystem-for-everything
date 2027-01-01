@@ -261,7 +261,7 @@ exec "${{command[@]}}" -ffile-prefix-map={self.b.work}= "$@"
 
     def files(self):
         """Every program of the root, for the checks."""
-        for folder in ("bin", "sbin", "usr/bin", "usr/sbin"):
+        for folder in ("bin", "sbin", "usr/bin", "usr/sbin", "usr/libexec"):
             for path in sorted((self.root / folder).glob("*")):
                 if path.is_file() and not path.is_symlink():
                     yield str(path.relative_to(self.root))

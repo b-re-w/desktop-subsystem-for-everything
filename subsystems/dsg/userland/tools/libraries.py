@@ -12,6 +12,8 @@ import os
 import pathlib
 import re
 import shutil
+import subprocess
+import sys
 
 import macho
 from builder import Unit
@@ -806,9 +808,34 @@ class Libraries:
         hello = self.b.compile("hello", [Unit(self.here / "hello/hello.c", [])], ["-Os"])
         self.b.link("hello", hello, self.b.root / "hello",
                     [tree, "-Wl,-undefined,error", system])
-        init = self.b.compile("init", [Unit(self.here / "init/init.c", ["-std=gnu17"])], ["-Os"])
+        # The kernel's folder fetched HFS Plus, and its headers name each other as those of a folder hfs.
+        headers = self.made / "headers"
+        headers.mkdir(exist_ok=True)
+        if not (headers / "hfs").is_symlink():
+            (headers / "hfs").symlink_to(self.kernel / "hfs/core")
+        init = self.b.compile("init", [Unit(self.here / "init/init.c", ["-std=gnu17"])],
+                              ["-Os", "-I", str(headers), *PRIVATE])
         self.b.link("init", init, self.b.root / "sbin/launchd",
                     [tree, "-Wl,-undefined,error", system])
+        self.generate("shells", "protocol.h", self.protocol)
+        shells = self.b.compile("shells", [Unit(self.here / "init/shells.c", ["-std=gnu17"])],
+                                ["-Os", "-I", str(self.made / "protocol")])
+        self.b.link("shells", shells, self.b.root / "usr/libexec/dsg-shells",
+                    [tree, "-Wl,-undefined,error", system])
+
+    def protocol(self):
+        """The messages of the host's service and its terminals, from their definitions."""
+        repository = self.here.parent.parent.parent
+        made = self.made / "protocol"
+        made.mkdir(exist_ok=True)
+        done = subprocess.run([
+            sys.executable, str(self.here.parent / "protocol/c_codec.py"), str(made / "protocol.h"),
+            f"{self.here.parent / 'protocol/guest.proto'}:Envelope,Hello,OpenShell,ShellOpened,ShellNotOpened",
+            f"{repository / 'dsx/protocol/host_api.proto'}:Envelope,ShellInput,ShellResize,ShellOutput,"
+            "ShellExited,ShellInputTaken",
+        ], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        if done.returncode:
+            raise RuntimeError(f"error: {done.stdout.strip()}")
 
     def objc(self):
         root = self.src / "objc4"

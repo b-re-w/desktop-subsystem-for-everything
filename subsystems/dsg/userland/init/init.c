@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-// The first process, in the place of launchd: it starts one program, waits for it and for every
-// process whose parent ended, and halts the kernel when that program is over. Which one it is stands
-// on the kernel's command line:
+// The first process, in the place of launchd: it mounts the user's disk, starts one program, waits for
+// it and for every process whose parent ended, and halts the kernel when that program is over. The
+// kernel's command line says which:
 //
+//   dsg.data=<disk>  the disk with what the user writes, which its file system fills as it is mounted
 //   dsg.run=<path>   and nothing else of it: a program that needs words is started by a script
 #include <errno.h>
 #include <fcntl.h>
@@ -10,13 +11,25 @@
 #include <signal.h>
 #include <spawn.h>
 #include <stdarg.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/disk.h>
+#include <sys/fsctl.h>
+#include <sys/mount.h>
 #include <sys/reboot.h>
 #include <sys/sysctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+// Of the sources of HFS Plus.
+#include <hfs/hfs_format.h>
+#include <hfs/hfs_fsctl.h>
+#include <hfs/hfs_mount.h>
+
+// Where the root's links lead (tools/system.py).
+#define DATA "/System/Volumes/Data"
 
 // Not with stdio, so that it is out also when the next step ends this process.
 static void say(const char *format, ...)
@@ -53,6 +66,39 @@ static const char *asked(const char *name)
 	return NULL;
 }
 
+// Mounts the user's disk, and has its file system take all of the disk. False when it cannot be had.
+static bool mount_data(const char *disk)
+{
+	char device[64], raw[64];
+	struct hfs_mount_args how = { .fspec = device, .hfs_mask = ACCESSPERMS };
+	struct statfs now;
+	uint64_t blocks = 0, size;
+	uint32_t block = 0;
+	int file;
+
+	snprintf(device, sizeof(device), _PATH_DEV "%s", disk);
+	snprintf(raw, sizeof(raw), _PATH_DEV "r%s", disk);
+	if (mount("hfs", DATA, MNT_NODEV, &how) != 0) {
+		say("%s cannot be mounted: %s", device, strerror(errno));
+		return false;
+	}
+	file = open(raw, O_RDONLY | O_CLOEXEC);
+	if (file < 0 || ioctl(file, DKIOCGETBLOCKSIZE, &block) != 0 ||
+		ioctl(file, DKIOCGETBLOCKCOUNT, &blocks) != 0 || statfs(DATA, &now) != 0) {
+		say("how large %s is cannot be told: %s", device, strerror(errno));
+	} else {
+		size = blocks * block;
+		if ((uint64_t)now.f_blocks * now.f_bsize < size && fsctl(DATA, HFSIOC_RESIZE_VOLUME, &size, 0) != 0) {
+			// It stays as large as it is, and the next start tries again.
+			say("%s does not grow: %s", device, strerror(errno));
+		}
+	}
+	if (file >= 0) {
+		close(file);
+	}
+	return true;
+}
+
 static void halt(void)
 {
 	sync();
@@ -66,7 +112,7 @@ static void halt(void)
 int main(void)
 {
 	char *environment[] = { "PATH=" _PATH_STDPATH, "HOME=/var/root", NULL };
-	const char *path;
+	const char *path, *data;
 	pid_t child, ended;
 	int console, status, error;
 
@@ -83,6 +129,11 @@ int main(void)
 	}
 	say("started as process %d", getpid());
 
+	data = asked("dsg.data");
+	// What the user would write then would be gone with the next start.
+	if (data != NULL && !mount_data(data)) {
+		halt();
+	}
 	path = asked("dsg.run");
 	if (path == NULL) {
 		say("nothing is asked for (dsg.run=<path>)");

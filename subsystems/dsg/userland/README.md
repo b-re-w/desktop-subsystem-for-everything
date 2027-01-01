@@ -37,6 +37,8 @@ every file that did not compile and every name that is missing. The workflow
 - `hello/`: the first program that goes through dyld and libSystem.
 - `init/`: the first process, in launchd's place. It starts the program that the kernel's command line
   names (`dsg.run=<path>`) and halts the kernel when that is over.
+- `init/shells.c`: the shells of the host's terminals, which the first process starts in DSG. What it
+  says with the host is in `../protocol/`, whose `c_codec.py` makes the C side of it.
 - `etc/`, `tools/system.py`: the files and folders of the system beside what is built, and the step
   that makes the volume of it that the kernel has as its root.
 
