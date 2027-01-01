@@ -25,30 +25,41 @@ struct Shown {
     told: HashMap<String, u64>,
 }
 
-#[derive(Default)]
-pub struct Picture(RefCell<Shown>);
+pub struct Picture {
+    shown: RefCell<Shown>,
+    size: (u32, u32),
+    /// Somebody wants to see it. What nobody does is not kept.
+    is_wanted: bool,
+}
+
+impl Default for Picture {
+    fn default() -> Self {
+        Picture::new(SIZE, true)
+    }
+}
 
 impl Screen for Picture {
     fn size(&self) -> (u32, u32) {
-        SIZE
+        self.size
     }
 
     fn mode(&self, width: u32, height: u32) {
         println!("the guest shows {width} by {height} points");
-        let mut shown = self.0.borrow_mut();
+        let mut shown = self.shown.borrow_mut();
         // The last picture stays to be seen when there are none any more.
         if width != 0 && height != 0 {
             (shown.width, shown.height) = (width, height);
+            let height = if self.is_wanted { height } else { 0 };
             shown.points = vec![0; width as usize * height as usize * POINT];
         }
     }
 
     fn shown(&self, is_shown: bool) {
-        self.0.borrow_mut().is_shown = is_shown;
+        self.shown.borrow_mut().is_shown = is_shown;
     }
 
     fn points(&self, left: u32, line: u32, points: &[u8]) {
-        let mut shown = self.0.borrow_mut();
+        let mut shown = self.shown.borrow_mut();
         let at = (line as usize * shown.width as usize + left as usize) * POINT;
         let is_in_line = left as usize + points.len() / POINT <= shown.width as usize;
         shown.bytes += points.len() as u64;
@@ -59,11 +70,11 @@ impl Screen for Picture {
     }
 
     fn whole(&self) {
-        self.0.borrow_mut().pictures += 1;
+        self.shown.borrow_mut().pictures += 1;
     }
 
     fn tells(&self, what: &str) {
-        let mut shown = self.0.borrow_mut();
+        let mut shown = self.shown.borrow_mut();
         let times = shown.told.entry(what.to_owned()).or_default();
         *times += 1;
         // Some of it comes again with every change of what is shown.
@@ -74,12 +85,21 @@ impl Screen for Picture {
 }
 
 impl Picture {
+    /// That of a guest whose screen has `size` points.
+    pub fn new(size: (u32, u32), is_wanted: bool) -> Picture {
+        Picture {
+            shown: RefCell::default(),
+            size,
+            is_wanted,
+        }
+    }
+
     /// The picture as it is now. `None` before there was one.
     fn image(&self) -> Option<Rgba> {
-        let shown = self.0.borrow();
+        let shown = self.shown.borrow();
         let points = shown.points.chunks_exact(POINT);
         let pixels = points.flat_map(|one| [one[2], one[1], one[0], 0xFF]);
-        (shown.pictures > 0).then(|| Rgba {
+        (shown.pictures > 0 && self.is_wanted).then(|| Rgba {
             width: shown.width,
             height: shown.height,
             pixels: pixels.collect(),
@@ -89,7 +109,7 @@ impl Picture {
     /// Says what came, and puts the picture as it is now into the file `into`, if one is named.
     pub fn tell(&self, into: Option<&Path>) {
         {
-            let shown = self.0.borrow();
+            let shown = self.shown.borrow();
             println!(
                 "{} pictures of {} by {} points came, {} KiB in all{}",
                 shown.pictures,
@@ -102,7 +122,13 @@ impl Picture {
                 }
             );
         }
-        for (what, times) in self.0.borrow().told.iter().filter(|(_, times)| **times > 1) {
+        for (what, times) in self
+            .shown
+            .borrow()
+            .told
+            .iter()
+            .filter(|(_, times)| **times > 1)
+        {
             println!("the screen's driver told {times} times: {what}");
         }
         let Some(into) = into else {

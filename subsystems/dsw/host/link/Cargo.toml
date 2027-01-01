@@ -1,0 +1,21 @@
+[package]
+name = "dsw-link"
+version = "0.1.0"
+description = "How DSW's programs on the host and its kernel's process find each other and talk"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+# What the account of the guest's apps can be called.
+dsw-guest-windows = { path = "../../guest/windows" }
+# The folder that DSW keeps what is this user's in.
+dsw-system = { path = "../../system" }
+dsx-guest-windows = { path = "../../../../dsx/protocol/guest_windows" }
+dsx-process = { path = "../../../../dsx/process" }
+dsx-transport = { path = "../../../../dsx/protocol/transport" }
+dsx-window = { path = "../../../../dsx/window" }

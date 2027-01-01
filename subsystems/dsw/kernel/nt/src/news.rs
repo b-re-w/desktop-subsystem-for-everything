@@ -10,13 +10,25 @@ pub const AGENT_PATH: &str = r"System32\dswagent.exe";
 /// What the service of a guest that is looked into starts once.
 pub const PROBE_PATH: &str = r"System32\dswprobe.exe";
 
-/// What it may do beside what everybody may: ask for the rights of whoever is logged on, and start a program with them.
+/// Where the settings of the programs say what begins for whoever logs on.
+const LOGS_ON: &str = r"Microsoft\Windows NT\CurrentVersion\Winlogon";
+
+/// Has nothing of Windows' own desktop begin for whoever logs on: the host's desktop has the windows, and is where programs
+/// are opened. The setting is Windows' own, for a computer with another one. What begins instead is the agent's program,
+/// which does nothing there but stay: Windows takes the end of it for a desktop that is gone.
+pub fn add_to_programs(all: &mut Settings) {
+    all.key(LOGS_ON).text("Shell", "dswagent.exe shell");
+}
+
+/// What it may do beside what everybody may: ask for the rights of whoever is logged on, start a program with them,
+/// and end the system.
 /// It has no other right of the system's.
-const RIGHTS: [&str; 4] = [
+const RIGHTS: [&str; 5] = [
     "SeTcbPrivilege",
     "SeAssignPrimaryTokenPrivilege",
     "SeIncreaseQuotaPrivilege",
     "SeChangeNotifyPrivilege",
+    "SeShutdownPrivilege",
 ];
 
 /// Adds the service to the settings of a system, below the set of them at `set`.
@@ -50,6 +62,23 @@ mod tests {
     use crate::made;
 
     #[test]
+    fn w_fr5_the_desktop_is_not_begun_where_the_service_shows_each_window() {
+        let has = |has_service| {
+            let own = OnDisk {
+                has_service,
+                ..OnDisk::default()
+            };
+            crate::disk::programs_for_a_start(&made::system(), own).unwrap()
+        };
+        let shell = |file: &[u8]| {
+            let hive = Hive::read(file).unwrap();
+            hive.key(LOGS_ON).and_then(|key| key.text("Shell"))
+        };
+        assert_eq!(shell(&has(true)).as_deref(), Some("dswagent.exe shell"));
+        assert_eq!(shell(&has(false)), None);
+    }
+
+    #[test]
     fn w_fr5_the_service_begins_with_a_system_that_has_it_and_no_other_is_told_of_it() {
         let has = |has_service| {
             let own = OnDisk {
@@ -69,7 +98,14 @@ mod tests {
         let values = key.values().unwrap();
         let falls = values.iter().find(|(name, ..)| name == "FailureActions");
         assert_eq!(falls.unwrap().2.len(), 44);
+        // The account of the apps is made before the first start ends, and all of that has room in the one line.
+        let line = |file: &[u8]| {
+            let setup = Hive::read(file).unwrap().key("Setup").unwrap();
+            setup.text("CmdLine").unwrap()
+        };
+        assert!(line(&with).contains("dswservice first)") && line(&with).len() < 260);
         let without = has(false);
+        assert!(!line(&without).contains("dswservice"));
         assert!(Hive::read(&without).unwrap().key(&service).is_none());
     }
 }

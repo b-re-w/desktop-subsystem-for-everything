@@ -2,8 +2,14 @@
 #![windows_subsystem = "windows"]
 
 #[cfg(windows)]
+#[path = "described.mingw.rs"]
+mod described;
+#[cfg(windows)]
 #[path = "agent.mingw.rs"]
 mod inside;
+#[cfg(windows)]
+#[path = "led.mingw.rs"]
+mod led;
 #[cfg(windows)]
 #[path = "pictures.mingw.rs"]
 mod pictures;

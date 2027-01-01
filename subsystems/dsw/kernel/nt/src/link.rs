@@ -263,6 +263,12 @@ impl Link {
         Some(pages.len() as u64 * PAGE)
     }
 
+    /// The places in the guest's memory of the pages that are lent as `image`. They are the guest's again when the program
+    /// takes them back, so what is read there later is some memory of the guest's.
+    pub fn lent_pages(&self, image: u32) -> Option<Vec<u64>> {
+        self.held().lent.get(&u64::from(image)).cloned()
+    }
+
     /// Fills `into` with what is lent as `image` in `memory`, from `at` on. `None` when it is not lent, or not so far. The
     /// guest may write there meanwhile, so it is only what a picture is made of, and nothing that anybody counts on.
     pub fn read_lent(&self, memory: &Pool, image: u32, at: u64, into: &mut [u8]) -> Option<()> {

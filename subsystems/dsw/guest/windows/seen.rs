@@ -32,6 +32,10 @@ impl Kind {
     const NEVER_ACTIVE: u32 = 0x0800_0000;
     const LETS_THROUGH: u32 = 0x0000_0020;
 
+    /// A program may have the user size it, and maximize it.
+    const SIZES: u32 = 0x0004_0000;
+    const MAXIMIZES: u32 = 0x0001_0000;
+
     /// Whether a visible one has a button of the taskbar.
     pub fn has_button(&self) -> bool {
         let is_kept_out = self.more & (Self::TOOL | Self::NEVER_ACTIVE) != 0;
@@ -69,6 +73,8 @@ pub struct Look {
     pub dpi: u32,
     /// The first point across and down and the last, as the user sees it. Of one that is minimized, where it will be.
     pub at: [i32; 4],
+    /// Where the buttons of its title bar are, in the same points. Nothing for one without.
+    pub buttons: Option<[i32; 4]>,
     pub is_minimized: bool,
     pub is_maximized: bool,
 }
@@ -112,6 +118,20 @@ fn place([left, top, right, bottom]: [i32; 4]) -> Rect {
     }
 }
 
+/// Where of the buttons `buttons` of a title bar the one that maximizes is, from the corner of the window at `at`: there are
+/// three, and it is the middle one.
+fn maximizes(buttons: [i32; 4], at: [i32; 4]) -> Option<Rect> {
+    let [left, top, right, bottom] = buttons;
+    let side = right.checked_sub(left)? / 3;
+    let is_there = side > 0 && top < bottom && left >= at[0] && right <= at[2];
+    is_there.then(|| Rect {
+        left: left + side - at[0],
+        top: (top - at[1]).max(0),
+        right: right - side - at[0],
+        bottom: bottom - at[1],
+    })
+}
+
 impl Seen {
     pub fn is_empty(&self) -> bool {
         self.windows.is_empty()
@@ -119,6 +139,17 @@ impl Seen {
 
     pub fn has(&self, handle: Handle) -> bool {
         self.windows.contains_key(&handle)
+    }
+
+    /// The window of the number `id`, and the number of the window `handle`.
+    pub fn handle(&self, id: i32) -> Option<Handle> {
+        let mut all = self.windows.iter();
+        all.find(|(_, window)| window.id == id)
+            .map(|(handle, _)| *handle)
+    }
+
+    pub fn id(&self, handle: Handle) -> Option<i32> {
+        self.windows.get(&handle).map(|window| window.id)
     }
 
     /// The windows that are told of, with their numbers, but for those that are minimized: they have no picture.
@@ -221,12 +252,17 @@ impl Seen {
                 label: cut(&look.title, LONGEST_TITLE),
                 focused: front.is_some_and(|front| front.id == window.id),
                 density_dpi: look.dpi,
+                non_resizeable: popup.is_none() && look.kind.style & Kind::SIZES == 0,
                 ..TaskUpdated::default()
             }),
             parent_id: owner.map_or(0, |owner| owner.id),
+            app_draws_frame: popup.is_none(),
+            maximize_button: look
+                .buttons
+                .filter(|_| popup.is_none() && look.kind.style & Kind::MAXIMIZES != 0)
+                .and_then(|buttons| maximizes(buttons, look.at)),
             popup: popup.map(Into::into),
             process_id: look.process,
-            ..WindowUpdated::default()
         }
     }
 
@@ -398,6 +434,33 @@ mod tests {
             say(seen.all(now(&[(2, &two)]), 0)),
             ["4 two at 0,0 of 0", "[4]"]
         );
+    }
+
+    #[test]
+    fn w_fr5_a_window_says_that_its_title_bar_is_its_own_and_where_it_is_maximized() {
+        let mut sized = look(kind(PLAIN, 0, 0), "one", [100, 50, 500, 400]);
+        sized.buttons = Some([350, 51, 500, 81]);
+        let mut fixed = sized.clone();
+        fixed.kind.style &= !(Kind::SIZES | Kind::MAXIMIZES);
+        let mut seen = Seen::default();
+        let news = seen.all(vec![(1, sized), (2, fixed)], 0);
+        let told = |id| {
+            news.iter().find_map(|body| match body {
+                Body::WindowUpdated(told) if told.window.as_ref()?.task_id == id => {
+                    Some(told.clone())
+                }
+                _ => None,
+            })
+        };
+        let (one, other) = (told(1).unwrap(), told(2).unwrap());
+        assert!(one.app_draws_frame && other.app_draws_frame);
+        let button = one.maximize_button.unwrap();
+        assert_eq!(
+            [button.left, button.top, button.right, button.bottom],
+            [300, 1, 350, 31]
+        );
+        assert_eq!(other.maximize_button, None);
+        assert!(!one.window.unwrap().non_resizeable && other.window.unwrap().non_resizeable);
     }
 
     #[test]

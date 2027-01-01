@@ -108,7 +108,7 @@ jobs:
         run: |
           ./subsystems/dsw/host/packaging/windows/build.ps1 -Out .scratch/dsw *>&1 |
             Tee-Object .scratch/logs/build.txt
-          foreach ($file in 'dsw.exe', 'dsw-open.exe', 'dsw-kernel.exe') {
+          foreach ($file in 'dsw.exe', 'dsw-open.exe', 'dsw-kernel.exe', 'dsw-wm.exe', 'dsw-app-window.exe') {
             if (-not (Test-Path ".scratch/dsw/$file")) { throw "$file was not built" }
             $says = (Get-Item ".scratch/dsw/$file").VersionInfo
             "$file is $($says.FileDescription) of $($says.ProductName) $($says.FileVersion)"

@@ -64,6 +64,8 @@ $setup = @{
         'dsw.exe'                       # the command for the guest's apps and its system
         'dsw-open.exe'                  # what an entry of the start menu runs
         'dsw-kernel.exe'                # runs the guest's kernel
+        'dsw-wm.exe'                    # shows the windows of the guest's apps
+        'dsw-app-window.exe'            # has the windows of one app
         'licenses\NOTICE.txt'
         'licenses\LICENSE.txt'
         'licenses\crates.txt'

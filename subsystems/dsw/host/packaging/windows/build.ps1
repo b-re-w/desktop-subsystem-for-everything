@@ -3,6 +3,8 @@
 #   dsw.exe         the command
 #   dsw-open.exe    what an entry of the start menu runs
 #   dsw-kernel.exe  the kernel's process
+#   dsw-wm.exe      shows the windows of the guest's apps
+#   dsw-app-window.exe  has the windows of one app
 #
 #   pwsh subsystems/dsw/host/packaging/windows/build.ps1 -Out <folder>
 #
@@ -38,7 +40,7 @@ try {
     foreach ($part in $own.GetEnumerator()) { Set-Item "Env:$($part.Key)" (Resolve-Path $part.Value).Path }
     cargo build --release --locked --manifest-path (Join-Path $dsw 'Cargo.toml') --target $target -p dsw-host -p dsw-host-kernel
     if ($LASTEXITCODE -ne 0) { throw "building for $target failed" }
-    foreach ($program in 'dsw.exe', 'dsw-open.exe', 'dsw-kernel.exe') {
+    foreach ($program in 'dsw.exe', 'dsw-open.exe', 'dsw-kernel.exe', 'dsw-wm.exe', 'dsw-app-window.exe') {
         Copy-Item (Join-Path $dsw "target/$target/release/$program") $Out
     }
     # The program itself says what it has for a guest. It is what it was to have, and nothing where nothing was named.

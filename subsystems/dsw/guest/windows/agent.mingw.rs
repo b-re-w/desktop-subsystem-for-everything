@@ -1,6 +1,10 @@
 //! Hears of the windows from Windows' own events, and says what is new. Nothing is looked at while nothing happens: while
 //! there is no window to tell of, only a window that appears wakes it. What moves and what is called otherwise is heard
 //! from the threads that have such windows alone, since every pointer and every caret tells of the same.
+//!
+//! It also does what the host says of the windows ([`crate::led`]): the host's desktop leads, and the windows here follow.
+//! Only those of the programs that the host had opened are told of, and of whatever these started. All of them are in one
+//! job, which has to be of this session: the first agent of a session makes it, and the service keeps it for the next.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -8,19 +12,23 @@ use std::fs::File;
 use std::io::Read;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::null_mut;
+use std::sync::mpsc::{channel, Receiver, Sender};
 
 use dsw_guest_windows::pipe::{hear, tell};
 use dsw_guest_windows::seen::{told_of, Handle, Kind, Look, Seen};
 use dsx_guest_windows::types::envelope::Body;
+use dsx_guest_windows::types::{WindowCall, WindowCursor};
 use dsx_guest_windows::{decode, encode};
-use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
+use windows_sys::Win32::Foundation::{HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM, RECT};
 use windows_sys::Win32::Graphics::Dwm::{
-    DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
+    DwmGetWindowAttribute, DWMWA_CAPTION_BUTTON_BOUNDS, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
 };
 use windows_sys::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromRect, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows_sys::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
+use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE};
+use windows_sys::Win32::System::JobObjects::{CreateJobObjectW, IsProcessInJob};
 use windows_sys::Win32::System::Threading::{
     GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION,
@@ -36,11 +44,13 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     IsWindowVisible, IsZoomed, PeekMessageW, PostThreadMessageW, EVENT_OBJECT_CLOAKED,
     EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_NAMECHANGE,
     EVENT_OBJECT_REORDER, EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND,
-    EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, GA_PARENT, GWL_EXSTYLE, GWL_STYLE,
-    GW_OWNER, MSG, OBJID_WINDOW, PM_NOREMOVE, WINDOWPLACEMENT, WINEVENT_OUTOFCONTEXT,
-    WINEVENT_SKIPOWNPROCESS, WM_APP,
+    EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZESTART, GA_PARENT,
+    GWL_EXSTYLE, GWL_STYLE, GW_OWNER, MSG, OBJID_CURSOR, OBJID_WINDOW, PM_NOREMOVE,
+    WINDOWPLACEMENT, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP,
 };
 
+use crate::described::described;
+use crate::led::{self, Led};
 use crate::pictures::Pictures;
 
 /// Says to this thread that there is something to look at, once for all that came until then.
@@ -50,6 +60,9 @@ const LOOK: u32 = WM_APP;
 const NEWER: u32 = WM_APP + 1;
 const READ: u32 = WM_APP + 2;
 const WANTED: u32 = WM_APP + 3;
+/// Says that the host said something of the windows, and that all is heard that it said at once.
+const HEARD: u32 = WM_APP + 4;
+const SETTLE: u32 = WM_APP + 5;
 
 /// Has the thread `to` come to what is said, with a window or a number.
 fn post(to: u32, what: u32, of: usize) {
@@ -57,15 +70,21 @@ fn post(to: u32, what: u32, of: usize) {
     unsafe { PostThreadMessageW(to, what, of, 0) };
 }
 
-/// What the service says, which comes out of the pipe `from`, until that ends.
-fn hear_the_host(mut from: impl Read, to: u32) {
+/// What the service says, which comes out of the pipe `from`. This program ends with that.
+fn hear_the_host(mut from: impl Read, to: u32, says: &Sender<Body>) {
     while let Ok(Some(message)) = hear(&mut from) {
         match decode(&message) {
             Ok(Body::MemoryFrameTaken(taken)) => post(to, READ, taken.display_id as usize),
             Ok(Body::RequestFrame(asked)) => post(to, WANTED, asked.task_id as usize),
-            _ => {}
+            Ok(body) => {
+                // Whoever takes it is there as long as the program.
+                let _ = says.send(body);
+                post(to, HEARD, 0);
+            }
+            Err(_) => {}
         }
     }
+    std::process::exit(0);
 }
 
 /// What is to be looked at, and which windows are told of. Nothing of it is held while Windows is asked for something, so
@@ -76,6 +95,9 @@ struct Changed {
     some: RefCell<HashSet<Handle>>,
     is_said: Cell<bool>,
     told: RefCell<HashSet<Handle>>,
+    /// The pointer looks otherwise, or the user began to drag these.
+    pointer: Cell<bool>,
+    dragged: RefCell<Vec<Handle>>,
 }
 
 impl Changed {
@@ -98,6 +120,12 @@ struct Agent {
     of_threads: HashMap<u32, Hook>,
     /// The apps by their processes, for those that have windows.
     apps: HashMap<u32, String>,
+    /// The programs that the host had opened. Without it no window is told of.
+    ours: Option<OwnedHandle>,
+    /// The apps that were described.
+    described: HashSet<String>,
+    /// How the pointer looked last, and over which window.
+    pointer: Option<(i32, i32)>,
 }
 
 thread_local! {
@@ -134,6 +162,16 @@ unsafe extern "system" fn happened(
     _: u32,
     _: u32,
 ) {
+    if object == OBJID_CURSOR {
+        // That it is somewhere else is no news.
+        if event != EVENT_OBJECT_LOCATIONCHANGE {
+            CHANGED.with(|changed| {
+                changed.pointer.set(true);
+                changed.say();
+            });
+        }
+        return;
+    }
     if object != OBJID_WINDOW || child != 0 || window.is_null() {
         return;
     }
@@ -148,6 +186,13 @@ unsafe extern "system" fn happened(
             // SAFETY: as above.
             EVENT_OBJECT_REORDER => unsafe { (window == GetDesktopWindow(), false) },
             EVENT_SYSTEM_FOREGROUND => (true, false),
+            EVENT_SYSTEM_MOVESIZESTART => {
+                if is_told {
+                    changed.dragged.borrow_mut().push(handle);
+                    changed.say();
+                }
+                (false, false)
+            }
             EVENT_OBJECT_DESTROY | EVENT_OBJECT_HIDE | EVENT_OBJECT_CLOAKED => (is_told, false),
             _ => (false, is_told),
         };
@@ -182,13 +227,15 @@ fn is_visible(window: HWND) -> bool {
 
 fn kind(window: HWND) -> Kind {
     // SAFETY: only questions about a window, which may be gone.
-    unsafe {
+    let mut kind = unsafe {
         Kind {
             style: GetWindowLongPtrW(window, GWL_STYLE) as u32,
             more: GetWindowLongPtrW(window, GWL_EXSTYLE) as u32,
             owner: GetWindow(window, GW_OWNER) as Handle,
         }
-    }
+    };
+    kind.owner = led::owner(window, &kind);
+    kind
 }
 
 /// The windows that are visible, from the front to the back.
@@ -290,7 +337,90 @@ fn place(window: HWND, is_minimized: bool) -> [i32; 4] {
     [at.left, at.top, at.right, at.bottom]
 }
 
+/// Where the buttons of its title bar are, where Windows draws them.
+fn buttons(window: HWND) -> Option<[i32; 4]> {
+    let (mut at, mut whole) = (RECT::default(), RECT::default());
+    // SAFETY: a window that may be gone, and room of the sizes said.
+    unsafe {
+        let (what, len) = (DWMWA_CAPTION_BUTTON_BOUNDS as u32, size_of::<RECT>() as u32);
+        if DwmGetWindowAttribute(window, what, (&raw mut at).cast(), len) != 0
+            || GetWindowRect(window, &mut whole) == 0
+        {
+            return None;
+        }
+    }
+    // They are told from the corner of the window with its edges.
+    (at.right > at.left && at.bottom > at.top).then(|| {
+        [
+            whole.left + at.left,
+            whole.top + at.top,
+            whole.left + at.right,
+            whole.top + at.bottom,
+        ]
+    })
+}
+
 impl Agent {
+    /// Whether the window is of a program that the host had opened, or that such a one started.
+    fn is_ours(&self, window: HWND) -> bool {
+        let Some(job) = &self.ours else { return false };
+        let (_, process) = thread_and_process(of_app(window));
+        let mut is = 0;
+        // SAFETY: only a question, about a process that may be gone, and a place for the answer.
+        unsafe {
+            let opened = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process);
+            if opened.is_null() {
+                return false;
+            }
+            let opened = OwnedHandle::from_raw_handle(opened);
+            let (process, job): (HANDLE, HANDLE) = (opened.as_raw_handle(), job.as_raw_handle());
+            IsProcessInJob(process, job, &mut is) != 0 && is != 0
+        }
+    }
+
+    /// Says what the apps in `news` are called before anything else of them.
+    fn describe(&mut self, news: Vec<Body>) -> Vec<Body> {
+        let mut all = Vec::with_capacity(news.len());
+        for body in news {
+            if let Body::WindowUpdated(told) = &body {
+                let app = told.window.as_ref().map(|window| &window.package_name);
+                if let Some(app) = app.filter(|app| !self.described.contains(*app)) {
+                    self.described.insert(app.clone());
+                    all.extend(described(app));
+                }
+            }
+            all.push(body);
+        }
+        all
+    }
+
+    /// What is new of the pointer, and what the user drags from here on.
+    fn of_pointer(&mut self) -> Vec<Body> {
+        let (is_new, dragged) =
+            CHANGED.with(|changed| (changed.pointer.take(), changed.dragged.take()));
+        let mut news = Vec::new();
+        for handle in dragged {
+            let id = self.seen.id(handle);
+            if let Some((window_id, call)) = id.zip(led::dragged(handle as HWND)) {
+                let call = Some(call);
+                news.push(Body::WindowCall(WindowCall { window_id, call }));
+            }
+        }
+        let now = is_new.then(led::pointer).flatten();
+        let now = now.and_then(|(window, shape)| Some((self.seen.id(window as Handle)?, shape)));
+        if let Some((window_id, shape)) = now {
+            let shape = shape as i32;
+            if self.pointer.replace((window_id, shape)) != Some((window_id, shape)) {
+                news.push(Body::WindowCursor(WindowCursor {
+                    window_id,
+                    shape,
+                    image: None,
+                }));
+            }
+        }
+        news
+    }
+
     fn look(&mut self, handle: Handle, kind: Kind) -> Look {
         let window = handle as HWND;
         let mut title = [0u16; 1024];
@@ -318,6 +448,7 @@ impl Agent {
             process,
             dpi,
             at: place(window, is_minimized),
+            buttons: buttons(window),
             is_minimized,
             is_maximized,
         }
@@ -333,7 +464,9 @@ impl Agent {
             }
             return news;
         }
-        let told = told_of(&visible());
+        let mut all = visible();
+        all.retain(|(window, _)| self.is_ours(*window as HWND));
+        let told = told_of(&all);
         // Before they are looked at, so that what changes from here on is looked at again.
         let handles = told.iter().map(|(handle, _)| *handle).collect();
         CHANGED.with(|changed| changed.told.replace(handles));
@@ -378,6 +511,9 @@ impl Agent {
                 (EVENT_OBJECT_DESTROY, EVENT_OBJECT_DESTROY),
                 (EVENT_OBJECT_HIDE, EVENT_OBJECT_REORDER),
                 (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_CLOAKED),
+                (EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZESTART),
+                // That of the pointer alone is taken of these.
+                (EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_NAMECHANGE),
             ];
             let hooks = all.into_iter();
             self.hooks = hooks
@@ -389,6 +525,44 @@ impl Agent {
     }
 }
 
+/// The job of the programs that the host had opened. An agent that was here before made it, and then it is in the place of
+/// what a program writes its errors to.
+fn ours() -> std::io::Result<OwnedHandle> {
+    // SAFETY: only a question, and a job without a name, a limit or anybody else who has it.
+    let job = unsafe {
+        let job = GetStdHandle(STD_ERROR_HANDLE);
+        match job.is_null() || job == INVALID_HANDLE_VALUE {
+            true => CreateJobObjectW(std::ptr::null(), std::ptr::null()),
+            false => job,
+        }
+    };
+    match job.is_null() {
+        true => Err(std::io::Error::last_os_error()),
+        // SAFETY: nobody else in this program uses it.
+        false => Ok(unsafe { OwnedHandle::from_raw_handle(job) }),
+    }
+}
+
+/// Does what the host said of the windows.
+fn follow(said: &Receiver<Body>, agent: &Agent, led: &mut Led) {
+    for body in said.try_iter() {
+        match body {
+            Body::WindowConfigure(now) => {
+                if let Some(window) = agent.seen.handle(now.window_id) {
+                    led.follow(window, now);
+                }
+            }
+            Body::CloseWindow(asked) => {
+                if let Some(window) = agent.seen.handle(asked.task_id) {
+                    led::close(window);
+                }
+            }
+            Body::Monitors(monitors) => led.monitors(monitors),
+            _ => {}
+        }
+    }
+}
+
 /// Tells the service of `news`. Without it there is nobody to tell, and then this is false.
 fn say(into: &mut File, news: Vec<Body>) -> bool {
     news.into_iter()
@@ -396,6 +570,12 @@ fn say(into: &mut File, news: Vec<Body>) -> bool {
 }
 
 pub fn run() {
+    // In the place of Windows' own desktop it only has to be there, until the user logs off.
+    if std::env::args().nth(1).as_deref() == Some("shell") {
+        loop {
+            std::thread::park();
+        }
+    }
     // SAFETY: nothing of this program was shown yet. Places are the screen's own points from here on.
     unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     // The pipe to the service, in the place of what a program writes to.
@@ -414,12 +594,23 @@ pub fn run() {
         // The service says that it ended.
         std::process::exit(1);
     }
-    let mut agent = Agent::default();
+    let ours = ours().ok();
+    // The service takes it out of this process by its number, before anything else is said.
+    let number = ours.as_ref().map_or(0, |job| job.as_raw_handle() as u64);
+    if tell(&mut into, &number.to_le_bytes()).is_err() {
+        return;
+    }
+    let mut agent = Agent {
+        ours,
+        ..Agent::default()
+    };
+    let mut led = Led::new();
+    let (says, said) = channel();
     // SAFETY: a question about this thread.
     let own = unsafe { GetCurrentThreadId() };
     let input = std::thread::Builder::new().stack_size(64 << 10);
     if input
-        .spawn(move || hear_the_host(std::io::stdin(), own))
+        .spawn(move || hear_the_host(std::io::stdin(), own, &says))
         .is_err()
     {
         std::process::exit(1);
@@ -432,10 +623,16 @@ pub fn run() {
                 changed.is_said.set(false);
                 (changed.all.take(), changed.some.take())
             });
+            let of_pointer = agent.of_pointer();
+            if !say(&mut into, of_pointer) {
+                return;
+            }
             if !all && some.is_empty() {
                 break;
             }
-            let mut news = agent.looks((!all).then_some(some));
+            let news = agent.looks((!all).then_some(some));
+            let mut news = agent.describe(news);
+            led.keep(|window| agent.seen.has(window));
             news.extend(pictures.of(agent.seen.with_pictures().collect()));
             if !say(&mut into, news) {
                 return;
@@ -457,6 +654,17 @@ pub fn run() {
                     NEWER => pictures.newer(of as Handle),
                     READ => pictures.read(of as i32),
                     WANTED => pictures.wanted(of as i32),
+                    HEARD => {
+                        follow(&said, &agent, &mut led);
+                        if led.is_to_settle() {
+                            post(own, SETTLE, 0);
+                        }
+                        continue;
+                    }
+                    SETTLE => {
+                        led.settle();
+                        continue;
+                    }
                     _ => continue,
                 };
                 if !say(&mut into, news) {

@@ -119,9 +119,16 @@ impl Pictures {
 const HELLO: Duration = Duration::from_secs(10);
 
 /// One program of the guest's, by its number.
-struct Guest {
+pub struct Guest {
     link: Arc<Link>,
     with: u64,
+}
+
+impl Guest {
+    pub fn new(link: &Arc<Link>, with: u64) -> Guest {
+        let link = Arc::clone(link);
+        Guest { link, with }
+    }
 }
 
 fn why(not: Not, len: usize) -> TransportError {
@@ -245,9 +252,11 @@ fn picture(
 ) -> Result<Option<Body>, String> {
     match body {
         Body::LentBuffer(told) => {
-            // The memory was lent before it was told of.
-            if link.lent_len(told.image) != Some(told.length) {
-                return Err(format!("the buffer {} is not lent so", told.image));
+            // The memory was lent before it was told of. That of a window that closed may be the guest's again already.
+            match link.lent_len(told.image) {
+                None => return Ok(None),
+                Some(len) if len == told.length => {}
+                Some(_) => return Err(format!("the buffer {} is not lent so", told.image)),
             }
             buffers.insert(told.image, *told);
             Ok(None)
@@ -270,7 +279,7 @@ fn picture(
 }
 
 /// What `body` says, in words.
-fn told(body: &Body) -> String {
+pub fn told(body: &Body) -> String {
     match body {
         Body::WindowUpdated(told) => {
             let window = told.window.clone().unwrap_or_default();
@@ -299,6 +308,24 @@ fn told(body: &Body) -> String {
         }
         Body::GuestSays(said) => format!("the guest says: {}", said.what),
         Body::AppDescribed(app) => format!("{} is called {:?}", app.app_id, app.name),
+        Body::ProgramOpened(told) if told.error.is_empty() => {
+            format!(
+                "the program {} runs as {}",
+                told.request_id, told.process_id
+            )
+        }
+        Body::ProgramOpened(told) => {
+            format!(
+                "the program {} does not run: {}",
+                told.request_id, told.error
+            )
+        }
+        Body::ProgramEnded(told) => {
+            format!(
+                "the program {} ended with {:#x}",
+                told.request_id, told.code
+            )
+        }
         _ => "something else".to_owned(),
     }
 }

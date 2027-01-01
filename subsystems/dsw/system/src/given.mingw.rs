@@ -188,7 +188,7 @@ fn settings(files: &dyn Files, says: Says<'_>) -> Result<Vec<(String, Vec<u8>)>,
                 continue;
             }
             Some(file) if path == SYSTEM => dsw_nt::disk::for_a_start(&file, own)?,
-            Some(file) if path == PROGRAMS => dsw_nt::disk::programs_for_a_start(&file)?,
+            Some(file) if path == PROGRAMS => dsw_nt::disk::programs_for_a_start(&file, own)?,
             Some(file) => file,
         };
         // A kernel that finds something wrong stops, and says no more than a number.

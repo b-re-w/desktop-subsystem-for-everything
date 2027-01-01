@@ -15,6 +15,12 @@
 //! dsw permit <id> <folder> read|write|off
 //!                          opens a folder to the app or closes it, from its next start on
 //! dsw remove <id>          ends an app and removes it
+//! dsw open <program> [<argument>]...
+//!                          opens a program of the guest's own system, such as `notepad`, in a window here, and ends
+//!                          with what it ended with. The guest is started for it where none runs
+//! dsw account [<name>]     says what the account of the guest's apps is called, or calls it that
+//!                          from the guest's next start on
+//! dsw stop                 ends the guest, as when its user turns a computer off
 //! dsw system               says which files the guest's system is started from, and why
 //! dsw system ready [behind]
 //!                          makes ahead what the guest's first start would wait for, where its system is this
@@ -67,6 +73,31 @@ fn main() -> ExitCode {
 #[cfg(windows)]
 fn command(words: &[&str]) -> Result<ExitCode, String> {
     use dsw_host::installing::{self, Answer};
+    use dsw_host::running;
+
+    match words {
+        ["open", program, arguments @ ..] => {
+            let code = running::open(program, arguments)?;
+            // The whole number, which is more than an `ExitCode` holds.
+            std::process::exit(code as i32)
+        }
+        ["account"] => {
+            match dsw_link::account::chosen()? {
+                Some(name) => println!("{name}"),
+                None => println!("it has no name yet: `dsw account <name>` gives it one"),
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
+        ["account", name] => {
+            dsw_link::account::choose(name)?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        ["stop"] => {
+            running::stop()?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        _ => {}
+    }
 
     let sandbox = dsw_host::host::of_this_user()?;
     match words {
@@ -134,4 +165,5 @@ const USAGE: &str = "usage: dsw list [--json] | \
     dsw install <installer> [with-folder] [network] [camera] [microphone] [usb] | dsw run <id> [<program>] | \
     dsw permit <id> network|camera|microphone|usb on|off | \
     dsw permit <id> <folder> read|write|off | dsw remove <id> | \
+    dsw open <program> [<argument>]... | dsw account [<name>] | dsw stop | \
     dsw system [get | use <image> [<edition>]]";

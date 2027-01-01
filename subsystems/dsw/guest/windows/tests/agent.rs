@@ -1,7 +1,7 @@
 //! The agent as it is, on the desktop of whoever runs the tests: what it says of a window that comes, changes and goes.
 #![cfg(windows)]
 
-use std::os::windows::io::AsHandle;
+use std::os::windows::io::{AsHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::sync::mpsc::{channel, Receiver};
 use std::time::Duration;
@@ -14,6 +14,8 @@ use dsx_guest_windows::types::WindowUpdated;
 use dsx_guest_windows::{checked, decode};
 use windows_sys::core::w;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW};
+use windows_sys::Win32::System::Threading::GetCurrentProcess;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, PeekMessageW, RegisterClassW,
     SetWindowPos, SetWindowTextW, ShowWindow, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOSIZE,
@@ -62,13 +64,25 @@ fn called(body: Body, title: &str) -> Option<WindowUpdated> {
 #[ignore = "shows a window"]
 fn w_fr5_the_agent_tells_of_a_window_that_comes_changes_and_goes() {
     let (mut from, into) = pipe().unwrap();
+    // The agent tells of the windows of one job alone. Here this test is the program that was opened.
+    // SAFETY: a job of this test's own, and this very process.
+    let job = unsafe {
+        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        assert_ne!(AssignProcessToJobObject(job, GetCurrentProcess()), 0);
+        OwnedHandle::from_raw_handle(job)
+    };
+    let (hears, says_nothing) = pipe().unwrap();
     let program = Path::new(env!("CARGO_BIN_EXE_dswagent"));
     let agent = start(&Start {
         program,
         line: "dswagent",
         folder: None,
         env: &[],
-        streams: [None, Some(into.as_handle()), None],
+        streams: [
+            Some(hears.as_handle()),
+            Some(into.as_handle()),
+            Some(job.as_handle()),
+        ],
         console: Console::None,
         token: None,
         under: None,
@@ -77,6 +91,8 @@ fn w_fr5_the_agent_tells_of_a_window_that_comes_changes_and_goes() {
     drop(into);
     let (says, heard) = channel();
     let hears = std::thread::spawn(move || {
+        // First which job it is.
+        assert_eq!(hear(&mut from).unwrap().unwrap().len(), 8);
         while let Ok(Some(message)) = hear(&mut from) {
             let body = decode(&message).unwrap();
             let is_known = checked::news(&body).or_else(|_| checked::picture(&body));
@@ -164,6 +180,7 @@ fn w_fr5_the_agent_tells_of_a_window_that_comes_changes_and_goes() {
         _ => None,
     };
     until(&heard, is_gone);
+    drop(says_nothing);
     agent.kill().unwrap();
     hears.join().unwrap();
 }

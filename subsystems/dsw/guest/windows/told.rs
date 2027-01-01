@@ -7,7 +7,9 @@ use std::collections::BTreeMap;
 use dsx_guest_windows::checked::{self, MOST_WINDOWS};
 use dsx_guest_windows::types::envelope::Body;
 use dsx_guest_windows::types::window_call::Call;
-use dsx_guest_windows::types::{LentBufferGone, WindowCall, WindowOrder, WindowUpdated};
+use dsx_guest_windows::types::{
+    AppDescribed, LentBufferGone, WindowCall, WindowOrder, WindowUpdated,
+};
 use dsx_protocol::control::{RequestTaskFrame, TaskRemoved};
 
 struct Window {
@@ -42,6 +44,8 @@ struct Session {
     order: Vec<i32>,
     /// The buffers that it lends, with their numbers for the host.
     images: BTreeMap<u32, u32>,
+    /// What it said of the apps that have windows.
+    apps: BTreeMap<String, AppDescribed>,
 }
 
 #[derive(Default)]
@@ -110,6 +114,16 @@ impl Told {
                 let (session, own) = own(asked.task_id)?;
                 asked.task_id = own;
                 Some((session, Body::RequestFrame(asked)))
+            }
+            Body::WindowConfigure(mut now) => {
+                let (session, own) = own(now.window_id)?;
+                now.window_id = own;
+                Some((session, Body::WindowConfigure(now)))
+            }
+            Body::CloseWindow(mut asked) => {
+                let (session, own) = own(asked.task_id)?;
+                asked.task_id = own;
+                Some((session, Body::CloseWindow(asked)))
             }
             _ => None,
         }
@@ -192,6 +206,8 @@ impl Told {
                 match asked.call {
                     Some(Call::Maximize(is)) => window.is_maximized = is,
                     Some(Call::Minimize(is)) => window.is_minimized = is,
+                    // The user began that just now.
+                    Some(Call::Move(true) | Call::Resize(_)) => {}
                     _ => return Err("an agent says only how a window is".to_owned()),
                 }
                 Ok(vec![Body::WindowCall(WindowCall {
@@ -206,6 +222,19 @@ impl Told {
                 }
                 of.order = order.window_ids;
                 Ok(self.order().into_iter().collect())
+            }
+            Body::WindowCursor(mut look) => {
+                let own = look.window_id;
+                let window = of.windows.get(&own).ok_or_else(|| none(own))?;
+                look.window_id = window.id;
+                Ok(vec![Body::WindowCursor(look)])
+            }
+            Body::AppDescribed(app) => {
+                if of.apps.len() == MOST_WINDOWS {
+                    return Err("there are too many apps".to_owned());
+                }
+                of.apps.insert(app.app_id.clone(), app.clone());
+                Ok(vec![Body::AppDescribed(app)])
             }
             Body::GuestSays(said) => Ok(vec![Body::GuestSays(said)]),
             _ => Err("an agent says nothing of that kind".to_owned()),
@@ -238,6 +267,7 @@ impl Told {
     pub fn all(&self) -> Vec<Body> {
         let mut all = Vec::new();
         for of in self.sessions.values() {
+            all.extend(of.apps.values().cloned().map(Body::AppDescribed));
             // One that another belongs to comes before it. None belongs to itself, so each round finds some.
             let mut left: Vec<(&i32, &Window)> = of.windows.iter().collect();
             let mut done = vec![0];
@@ -346,6 +376,44 @@ mod tests {
         assert!(told.hear(2, window(9999, 0)).is_err());
         told.last = i32::MAX;
         assert!(told.hear(1, window(2, 0)).is_err());
+    }
+
+    #[test]
+    fn w_fr5_what_the_host_says_of_a_window_goes_to_its_session_and_an_app_is_said_again() {
+        use dsx_guest_windows::types::{CursorShape, WindowConfigure, WindowCursor};
+        use dsx_protocol::control::CloseTask;
+        let mut told = Told::default();
+        told.hear(1, window(1, 0)).unwrap();
+        told.hear(2, window(1, 0)).unwrap();
+        let now = |window_id| {
+            Body::WindowConfigure(WindowConfigure {
+                window_id,
+                width: 9,
+                ..WindowConfigure::default()
+            })
+        };
+        assert_eq!(told.for_agent(now(2)), Some((2, now(1))));
+        assert_eq!(told.for_agent(now(7)), None);
+        let close = |task_id| Body::CloseWindow(CloseTask { task_id });
+        assert_eq!(told.for_agent(close(2)), Some((2, close(1))));
+        let look = |window_id| {
+            Body::WindowCursor(WindowCursor {
+                window_id,
+                shape: CursorShape::Text.into(),
+                ..WindowCursor::default()
+            })
+        };
+        assert_eq!(told.hear(2, look(1)), Ok(vec![look(2)]));
+        assert!(told.hear(2, look(9)).is_err());
+        let moves = |id| call(id, Call::Move(true));
+        assert_eq!(told.hear(2, moves(1)), Ok(vec![moves(2)]));
+        let app = Body::AppDescribed(AppDescribed {
+            app_id: "a.exe".to_owned(),
+            name: "A".to_owned(),
+            ..AppDescribed::default()
+        });
+        assert_eq!(told.hear(2, app.clone()), Ok(vec![app.clone()]));
+        assert_eq!(told.all(), [window(1, 0), app, window(2, 0)]);
     }
 
     fn lent(image: u32, address: u64) -> Body {

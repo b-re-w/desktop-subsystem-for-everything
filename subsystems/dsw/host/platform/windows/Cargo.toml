@@ -16,6 +16,15 @@ path = "src/bin/dsw.rs"
 name = "dsw-open"
 path = "src/bin/dsw-open.rs"
 
+# The window manager, which the kernel's process starts, and what it starts for the windows of each app.
+[[bin]]
+name = "dsw-wm"
+path = "src/bin/dsw-wm.rs"
+
+[[bin]]
+name = "dsw-app-window"
+path = "src/bin/dsw-app-window.rs"
+
 [dependencies]
 dsw-host-core = { path = "../../core" }
 dsx-base = { path = "../../../../../dsx/base" }
@@ -28,8 +37,15 @@ dsx-api = { path = "../../../../../dsx/api" }
 dsw-exe-resources = { path = "../../packaging/windows/resources" }
 
 [target.'cfg(windows)'.dependencies]
-# The entries of the start menu.
+# The entries of the start menu, and the windows.
 dsx-window = { path = "../../../../../dsx/window" }
+# What the windows show comes from the kernel's process, out of its memory.
+dsw-link = { path = "../../link" }
+dsx-guest-windows = { path = "../../../../../dsx/protocol/guest_windows" }
+dsx-memory = { path = "../../../../../dsx/memory" }
+dsx-process = { path = "../../../../../dsx/process" }
+dsx-protocol = { path = "../../../../../dsx/protocol" }
+dsx-transport = { path = "../../../../../dsx/protocol/transport" }
 # The desktop's lists of the files an app opened, which only its COM objects change.
 windows = { version = "0.62", features = [
     "Win32_System_Com",
@@ -42,6 +58,8 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Com",
     "Win32_System_Console",
     "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }

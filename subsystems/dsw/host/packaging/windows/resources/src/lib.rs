@@ -61,6 +61,25 @@ pub mod names {
         "Kernel untuk DSW",
         "Çekirdek (DSW için)",
     ];
+    /// `dsw-wm.exe`: shows the windows of the guest's apps.
+    pub const MANAGER: Name = [
+        "App window manager for DSW",
+        "DSW용 앱 창 관리자",
+        "アプリウィンドウマネージャー (DSW 用)",
+        "适用于 DSW 的应用窗口管理器",
+        "適用於 DSW 的應用程式視窗管理員",
+        "Administrador de ventanas de aplicaciones para DSW",
+        "Gestionnaire de fenêtres d'applications pour DSW",
+        "App-Fensterverwaltung für DSW",
+        "Gerenciador de janelas de apps para DSW",
+        "Диспетчер окон приложений для DSW",
+        "Gestore finestre delle app per DSW",
+        "Trình quản lý cửa sổ ứng dụng cho DSW",
+        "Pengelola jendela aplikasi untuk DSW",
+        "Uygulama penceresi yöneticisi (DSW için)",
+    ];
+    /// `dsw-app-window.exe`: has the windows of one app.
+    pub const WINDOW: Name = AGENT;
     /// `dswservice.exe`: the service of the guest's system that tells the host of the windows there.
     pub const SERVICE: Name = [
         "App window service for DSW",
@@ -118,6 +137,7 @@ mod tests {
             names::COMMAND,
             names::OPENER,
             names::KERNEL,
+            names::MANAGER,
             names::SERVICE,
             names::AGENT,
         ];

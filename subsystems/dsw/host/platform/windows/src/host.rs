@@ -83,15 +83,14 @@ impl Host for Windows {
     }
 }
 
-/// In place of the guest while its kernel does not start an app yet. An app needs the kernel to run the
-/// guest's system, and DSW's own program in it that is asked here (what installs, runs and removes there).
-/// Neither is there, so nothing is said to be done that is not.
+/// In place of the guest while no app can be installed in it: that needs the installer's file in the guest, and what an app
+/// may use of this computer has nobody there who asks yet. So nothing is said to be done that is not.
 pub struct NoGuest;
 
 /// Why, in words for the user.
 pub const NOT_YET: &str =
-    "this version of DSW does not run apps yet: its own kernel, on which they are \
-                           to run, does not start the guest's system so far";
+    "this version of DSW installs no apps yet, since nothing brings a file of this \
+                           computer into the guest so far. `dsw open` opens the programs that are there already";
 
 impl Guest for NoGuest {
     fn ready(&self) -> Result<(), String> {

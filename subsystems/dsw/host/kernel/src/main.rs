@@ -44,6 +44,9 @@
 //!                          and it is turned in the guest with the next key. `98:finger=1,down,640,700` is the finger 1, which then
 //!                          moves (`move`) and leaves (`up`), and `99:pen=near,640,400` the pen, which also does `down`, `move`, `up` and
 //!                          `away`
+//!                          `--account <name>` is the account that the apps run in, which the guest makes when it has none of
+//!                          that name yet. `--serve` has it open the programs there that `dsw` asks for, and show the
+//!                          windows of these on this desktop
 //!                          `--no-disk` starts it without its system disk. `--threads` has it say at the end where
 //!                          every thread of the kernel is and what it waits for
 //! dsw-kernel --call <library> <function> [<number>]...
@@ -83,6 +86,12 @@ mod reads;
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 mod reasons;
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+#[cfg_attr(not(windows), allow(dead_code))]
+mod seat;
+#[cfg(all(target_arch = "x86_64", windows))]
+#[path = "serve.mingw.rs"]
+mod serve;
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 mod stopped;
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 mod threads;
@@ -94,6 +103,7 @@ mod used;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use dsw_guest_windows::account::{is_name, word};
 use dsw_nt::disk::{is_first_start, Disk, Own};
 use dsw_nt::linked::Files;
 use dsw_nt::start::{function, prepare, Ready};
@@ -104,7 +114,7 @@ const MEMORY: u64 = 2048;
 
 const USAGE: &str = "usage: dsw-kernel [--system <folder> | --settings <image>] [--symbols <file>] [--memory <MiB>] \
     [--options <words>] [--for <seconds>] [--show <place>[:<structure>]]... [--trace <depth> [--from <function>[#<time>]]] \
-    [--no-disk] [--again] [--picture <file>] [--windows <folder>] [--do <seconds>:<what>]... [--threads] [--until <program>[:<time>]] [--until-end <program>] [--inside <program>]... [--names <folder>] [--touches <function>+<begin>~<end>[#<time>]] [--add <place>:<structure>.<field>]... [--word <place>=<value>]... [--mark <place>:<structure>[-<field>,...]]... [--reads <place>:<structure>]... | dsw-kernel [--system <folder>] --call <library> <function> [<number>]... | \
+    [--account <name>] [--serve] [--no-disk] [--again] [--picture <file>] [--windows <folder>] [--do <seconds>:<what>]... [--threads] [--until <program>[:<time>]] [--until-end <program>] [--inside <program>]... [--names <folder>] [--touches <function>+<begin>~<end>[#<time>]] [--add <place>:<structure>.<field>]... [--word <place>=<value>]... [--mark <place>:<structure>[-<field>,...]]... [--reads <place>:<structure>]... | dsw-kernel [--system <folder>] --call <library> <function> [<number>]... | \
     dsw-kernel [--system <folder>] --about | dsw-kernel --holds";
 
 /// What the words ask for.
@@ -115,6 +125,8 @@ struct Asked {
     symbols: Option<PathBuf>,
     memory: Option<u64>,
     options: String,
+    account: Option<String>,
+    serve: bool,
     call: Option<(String, String, Vec<u64>)>,
     about: bool,
     holds: bool,
@@ -165,6 +177,11 @@ fn read(words: &[String]) -> Option<Asked> {
                 asked.from = Some((name.to_owned(), time.parse().ok().filter(|time| *time > 0)?));
             }
             "--trace" => asked.trace = Some(number(words.next()?)?),
+            "--account" => {
+                let name = words.next().filter(|name| is_name(name))?;
+                asked.account = Some(name.clone());
+            }
+            "--serve" => asked.serve = true,
             "--no-disk" => asked.no_disk = true,
             "--again" => asked.again = true,
             "--picture" => asked.picture = Some(words.next()?.into()),
@@ -213,9 +230,17 @@ fn main() -> ExitCode {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
+    if let Some(name) = &asked.account {
+        asked.options = format!("{} {}", asked.options, word(name));
+        asked.options = asked.options.trim().to_owned();
+    }
     match start(&mut asked) {
         Ok(()) => ExitCode::SUCCESS,
         Err(why) => {
+            #[cfg(all(target_arch = "x86_64", windows))]
+            if asked.serve {
+                serve::tell_starter(&Err(why.clone()));
+            }
             eprintln!("dsw-kernel: {why}");
             ExitCode::FAILURE
         }
@@ -278,6 +303,30 @@ impl Disk for NoDisk {
     }
 }
 
+#[cfg(all(target_arch = "x86_64", windows))]
+type Serving = Option<std::sync::Arc<serve::Serving>>;
+/// Nobody has the guest's windows shown on another host yet.
+#[cfg(not(all(target_arch = "x86_64", windows)))]
+type Serving = ();
+
+/// Waits for the programs that want something of the guest, when that is asked for.
+fn serving(asked: &Asked) -> Result<Serving, String> {
+    #[cfg(all(target_arch = "x86_64", windows))]
+    {
+        if !asked.serve {
+            return Ok(None);
+        }
+        let serving = serve::Serving::begin()?;
+        serve::tell_starter(&Ok(()));
+        Ok(Some(serving))
+    }
+    #[cfg(not(all(target_arch = "x86_64", windows)))]
+    match asked.serve {
+        true => Err("this host does not show the guest's windows yet".to_owned()),
+        false => Ok(()),
+    }
+}
+
 fn start(asked: &mut Asked) -> Result<(), String> {
     if asked.holds {
         // Whoever builds it compares these with the files that it was to have.
@@ -307,13 +356,14 @@ fn start(asked: &mut Asked) -> Result<(), String> {
         if asked.symbols.is_none() {
             asked.symbols = Some(got::symbols(&*files)?);
         }
-        if asked.seconds.is_none() {
+        if asked.seconds.is_none() && !asked.serve {
             println!(
                 "Enter has it say how it stands, and Ctrl+C ends it. --picture <file> keeps its last picture."
             );
         }
     }
     let asked = &*asked;
+    let serving = serving(asked)?;
     let mut begun = std::time::Instant::now();
     let disk = match asked.symbols.is_some() && asked.system.is_none() && !asked.no_disk {
         true => first_disk(asked.settings.as_deref())?,
@@ -321,7 +371,7 @@ fn start(asked: &mut Asked) -> Result<(), String> {
     };
     let first = std::time::Instant::now();
     // A computer that is started anew has nothing left but its disk.
-    while once(asked, &*files, disk.as_ref(), begun)? {
+    while once(asked, &*files, disk.as_ref(), begun, &serving)? {
         println!(
             "the guest starts again, as it asked to after {:?}",
             begun.elapsed()
@@ -352,6 +402,7 @@ fn once<D: Disk>(
     files: &dyn Files,
     disk: Option<&D>,
     begun: std::time::Instant,
+    serving: &Serving,
 ) -> Result<bool, String> {
     let len = asked.memory.unwrap_or(MEMORY).checked_mul(1 << 20);
     let len = len.ok_or("that is more memory than there is")?;
@@ -396,7 +447,26 @@ fn once<D: Disk>(
         Some(symbols) => std::fs::read(symbols).unwrap_or_default(),
         None => Vec::new(),
     };
-    run(&memory, &ready, &symbols, asked, disk.map(|disk| disk as _))
+    run(
+        &memory,
+        &ready,
+        &symbols,
+        asked,
+        disk.map(|disk| disk as _),
+        serving,
+    )
+}
+
+/// How large the guest's screen is, where its windows are shown.
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+fn size(serving: &Serving) -> Option<(u32, u32)> {
+    #[cfg(windows)]
+    return serving.as_ref().and_then(|_| serve::screen());
+    #[cfg(not(windows))]
+    {
+        let () = serving;
+        None
+    }
 }
 
 /// How often a run with an end says where it stands.
@@ -474,14 +544,18 @@ fn run(
     symbols: &[u8],
     asked: &Asked,
     disk: Option<&dyn Disk>,
+    serving: &Serving,
 ) -> Result<bool, String> {
-    use dsw_nt::firmware::ANEW;
+    use dsw_nt::firmware::{ANEW, OFF};
     use dsw_nt::start::{run_from, Ended, Ran, Watch};
 
     let (says, hears) = std::sync::mpsc::channel();
     // The programs that were there at a look. One that is gone at the end was perhaps what mattered.
     let mut seen = std::collections::HashSet::new();
-    let picture = picture::Picture::default();
+    let picture = match size(serving) {
+        Some(size) => picture::Picture::new(size, asked.picture.is_some()),
+        None => picture::Picture::default(),
+    };
     let mut stands = |ran: &Ran| {
         let Ended::Stopped(_, standing) = &ran.ended else {
             return true;
@@ -575,7 +649,8 @@ fn run(
     });
     let used = disk.map(used::Used::new);
     let disk = used.as_ref().map(|used| used as &dyn Disk);
-    let input = input::user(&asked.does, dsw_nt::screen::Screen::size(&picture));
+    let screen = dsw_nt::screen::Screen::size(&picture);
+    let input = input::user(&asked.does, screen);
     let link = std::sync::Arc::new(dsw_nt::link::Link::default());
     let pictures = news::Pictures::default();
     let ran = std::thread::scope(|threads| {
@@ -583,7 +658,13 @@ fn run(
         let _over = Over(&link);
         // The driver of the disk is the one that carries what the guest's programs say.
         if disk.is_some() {
-            threads.spawn(|| news::hear(&link, memory, &pictures));
+            threads.spawn(|| {
+                #[cfg(windows)]
+                if let Some(serving) = serving {
+                    return serving.serve(&link, memory, &input, screen);
+                }
+                news::hear(&link, memory, &pictures)
+            });
         }
         run_from(
             memory,
@@ -649,6 +730,8 @@ fn run(
             }
             Ok(true)
         }
+        // Somebody asked for that.
+        Ended::Stopped(why, _) if asked.serve && why == OFF => Ok(false),
         Ended::Stopped(why, standing) => {
             let place = stopped::told(ready, symbols, memory, &ran, standing);
             if asked.threads {
@@ -678,7 +761,14 @@ fn run(
 }
 
 #[cfg(not(all(target_arch = "x86_64", any(windows, target_os = "linux"))))]
-fn run(_: &Pool, _: &Ready, _: &[u8], _: &Asked, _: Option<&dyn Disk>) -> Result<bool, String> {
+fn run(
+    _: &Pool,
+    _: &Ready,
+    _: &[u8],
+    _: &Asked,
+    _: Option<&dyn Disk>,
+    _: &Serving,
+) -> Result<bool, String> {
     Err("this computer has no compartment for a kernel of this kind yet".to_owned())
 }
 
@@ -704,6 +794,9 @@ mod tests {
         assert_eq!(asked.seconds, Some(20));
         let asked = read(&words("--symbols k.pdb --show a:_B --show c:_D")).unwrap();
         assert_eq!(asked.show, ["a:_B", "c:_D"]);
+        let asked = read(&words("--account me --serve")).unwrap();
+        assert!(asked.serve && asked.account.as_deref() == Some("me"));
+        assert!(read(&words("--account a/b")).is_none());
         let asked = read(&words("--do 5:key=enter --do 6:wheel=1")).unwrap();
         assert_eq!(asked.does.len(), 2);
         assert!(read(&words("--do 5:key=nothing")).is_none());

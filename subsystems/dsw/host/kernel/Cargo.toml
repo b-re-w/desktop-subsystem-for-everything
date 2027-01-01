@@ -24,6 +24,8 @@ path = "src/disk.rs"
 leave-out = ["dsw-system/leave-out"]
 
 [dependencies]
+# What the account of the guest's apps can be called, and how a start says it.
+dsw-guest-windows = { path = "../../guest/windows" }
 dsw-nt = { path = "../../kernel/nt" }
 dsw-system = { path = "../../system" }
 dsw-volume = { path = "../../volume" }
@@ -43,6 +45,13 @@ dsx-syscall = { path = "../../../../dsx/syscall", features = ["compartment-on-li
 [target.'cfg(windows)'.dependencies]
 # Whether the computer lets a program use its hypervisor.
 dsx-process = { path = "../../../../dsx/process" }
+# How the other programs of DSW find this one.
+dsw-link = { path = "../link" }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+] }
 
 [build-dependencies]
 dsw-exe-resources = { path = "../packaging/windows/resources" }

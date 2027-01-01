@@ -1,11 +1,14 @@
 //! The service. One thread sees to all that happens, one waits for the host, and one for each agent. All of them sleep
 //! while nothing does. Who logs on and off is told by the system's own notices.
+//!
+//! It also opens the programs that the host asks for, as the user who is logged on and only as a standard one, and sees to
+//! that account ([`crate::account`]).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader};
-use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::io::{AsHandle, AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 use std::sync::{Arc, OnceLock};
@@ -21,12 +24,23 @@ use dsx_base::background_process::{
 };
 use dsx_base::user;
 use dsx_guest_windows::types::envelope::Body;
-use dsx_guest_windows::types::{GuestSays, LentBuffer};
+use dsx_guest_windows::types::{
+    GuestSays, LentBuffer, Monitors, OpenProgram, ProgramEnded, ProgramOpened,
+};
 use dsx_guest_windows::{decode, encode, guest_connect, local_hello, send_on};
 use dsx_transport::{Closer, Connection, FrameSender};
 use windows_sys::core::{w, PWSTR};
 use windows_sys::Win32::Foundation::{
-    DuplicateHandle, ERROR_CALL_NOT_IMPLEMENTED, ERROR_NO_TOKEN, HANDLE, NO_ERROR,
+    DuplicateHandle, DUPLICATE_SAME_ACCESS, ERROR_CALL_NOT_IMPLEMENTED, ERROR_NO_TOKEN, HANDLE,
+    NO_ERROR,
+};
+use windows_sys::Win32::Security::{
+    AdjustTokenPrivileges, LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES,
+    TOKEN_PRIVILEGES,
+};
+use windows_sys::Win32::Storage::FileSystem::SearchPathW;
+use windows_sys::Win32::System::Environment::{
+    CreateEnvironmentBlock, DestroyEnvironmentBlock, ExpandEnvironmentStringsForUserW,
 };
 use windows_sys::Win32::System::EventLog::{
     DeregisterEventSource, RegisterEventSourceW, ReportEventW, EVENTLOG_WARNING_TYPE,
@@ -50,8 +64,14 @@ use windows_sys::Win32::System::Services::{
     SERVICE_CONTROL_STOP, SERVICE_RUNNING, SERVICE_STATUS, SERVICE_STATUS_HANDLE, SERVICE_STOPPED,
     SERVICE_TABLE_ENTRYW, SERVICE_WIN32_OWN_PROCESS,
 };
-use windows_sys::Win32::System::Threading::GetCurrentProcess;
+use windows_sys::Win32::System::Shutdown::{
+    InitiateShutdownW, SHTDN_REASON_FLAG_PLANNED, SHTDN_REASON_MAJOR_OPERATINGSYSTEM,
+    SHUTDOWN_FORCE_OTHERS, SHUTDOWN_FORCE_SELF, SHUTDOWN_POWEROFF, SHUTDOWN_RESTART,
+};
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows_sys::Win32::UI::WindowsAndMessaging::{WTS_SESSION_LOGOFF, WTS_SESSION_LOGON};
+
+use crate::account::{is_standard, settle};
 
 const NAME: *const u16 = w!("dswservice");
 const AGENT: &str = "dswagent.exe";
@@ -84,6 +104,10 @@ enum Heard {
     HostGone(u64),
     /// The host says something of a window.
     Host(Body),
+    /// The agent of this number says which job the programs of its session are in, by its own handle of it.
+    Job(u64, u64),
+    /// A program ended that the host had asked for by this number, with this.
+    ProgramEnded(u32, u32),
     /// The probe says a line.
     Probed(String),
 }
@@ -184,6 +208,172 @@ struct Service {
     lent: HashMap<u32, Lent>,
     /// What is still to be started beside an agent.
     probe: Option<&'static str>,
+    /// All programs that the host had opened in each session, and what they started. An agent tells of the windows of these
+    /// alone.
+    apps: HashMap<u32, OwnedHandle>,
+    /// What is to be opened once somebody is logged on.
+    waiting: VecDeque<OpenProgram>,
+    /// The host's monitors, for each agent that begins.
+    monitors: Option<Monitors>,
+}
+
+/// How many programs may wait for somebody to log on.
+const MOST_WAITING: usize = 256;
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain([0]).collect()
+}
+
+/// The variables of the user that `token` is of.
+fn variables(token: &user::OwnedHandle) -> io::Result<Vec<(String, String)>> {
+    let mut block: *mut c_void = null_mut();
+    // SAFETY: an open token and a place for the block, which is given back once below.
+    if unsafe { CreateEnvironmentBlock(&mut block, token.0, 0) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut all = Vec::new();
+    let mut at = block.cast::<u16>();
+    // SAFETY: one text behind the other, each with a zero at its end, and an empty one behind the last.
+    unsafe {
+        while *at != 0 {
+            let len = (0..).take_while(|unit| *at.add(*unit) != 0).count();
+            let text = String::from_utf16_lossy(std::slice::from_raw_parts(at, len));
+            // Those that begin so are of a console, and have no name.
+            if let Some((name, value)) = text.split_once('=').filter(|(name, _)| !name.is_empty()) {
+                all.push((name.to_owned(), value.to_owned()));
+            }
+            at = at.add(len + 1);
+        }
+        DestroyEnvironmentBlock(block);
+    }
+    Ok(all)
+}
+
+/// `text` with the variables of the user that `token` is of in the places of their names.
+fn expanded(text: &str, token: &user::OwnedHandle) -> io::Result<String> {
+    let mut whole = vec![0u16; 32 << 10];
+    let len = whole.len() as u32;
+    let from = wide(text);
+    // SAFETY: a text that ends with a zero, and as much room as said.
+    let done = unsafe {
+        ExpandEnvironmentStringsForUserW(token.0, from.as_ptr(), whole.as_mut_ptr(), len)
+    };
+    if done == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let len = whole.iter().position(|unit| *unit == 0);
+    Ok(String::from_utf16_lossy(&whole[..len.unwrap_or(0)]))
+}
+
+/// Where the program `name` is, which is its whole path or its name alone. One is looked for only among Windows' own.
+fn found(name: &str) -> io::Result<PathBuf> {
+    if name.contains(['\\', '/']) {
+        let path = PathBuf::from(name);
+        return match path.is_absolute() && path.is_file() {
+            true => Ok(path),
+            false => Err(io::ErrorKind::NotFound.into()),
+        };
+    }
+    let (name, mut path) = (wide(name), vec![0u16; 1024]);
+    let folder = std::env::var("SystemRoot").unwrap_or_default();
+    let folders = wide(&format!(r"{folder}\System32;{folder}"));
+    // SAFETY: texts that end with a zero, and as much room as said.
+    let len = unsafe {
+        SearchPathW(
+            folders.as_ptr(),
+            name.as_ptr(),
+            w!(".exe"),
+            path.len() as u32,
+            path.as_mut_ptr(),
+            null_mut(),
+        )
+    };
+    match path.get(..len as usize).filter(|path| !path.is_empty()) {
+        Some(path) => Ok(String::from_utf16_lossy(path).into()),
+        None => Err(io::Error::last_os_error()),
+    }
+}
+
+/// Opens what the host asks for, for the user that `token` is of, in the job `apps`.
+fn opened(
+    asks: &OpenProgram,
+    token: &user::OwnedHandle,
+    apps: BorrowedHandle<'_>,
+) -> Result<BackgroundChild, String> {
+    if [&asks.path, &asks.arguments, &asks.folder]
+        .iter()
+        .any(|text| text.contains('\0'))
+    {
+        return Err("a name with a zero in it is none".to_owned());
+    }
+    if !is_standard(token.0) {
+        return Err(
+            "the apps run in a standard account, and another one is logged on: the guest starts with \
+             that account the next time, if it was given a name"
+                .to_owned(),
+        );
+    }
+    let path = expanded(&asks.path, token).and_then(|path| found(&path));
+    let program = path.map_err(|why| format!("finding {}: {why}", asks.path))?;
+    let env = variables(token).map_err(|why| format!("the user's variables: {why}"))?;
+    let folder = match asks.folder.is_empty() {
+        true => expanded("%USERPROFILE%", token),
+        false => expanded(&asks.folder, token),
+    };
+    let folder = PathBuf::from(folder.map_err(|why| why.to_string())?);
+    let line = format!("\"{}\" {}", program.display(), asks.arguments);
+    let begins = Start {
+        program: &program,
+        line: line.trim_end(),
+        folder: Some(&folder),
+        env: &env,
+        streams: [None; 3],
+        // One that has a console gets one of its own, as from a desktop.
+        console: Console::Shared,
+        token: Some(token),
+        under: None,
+    };
+    let elsewhere = Elsewhere {
+        desktop: Some(DESKTOP),
+        rights: None,
+        job: Some(apps),
+    };
+    start_elsewhere(&begins, &elsewhere)
+        .map_err(|why| format!("starting {}: {why}", program.display()))
+}
+
+/// Ends the system, or has it start again.
+fn end_system(starts_again: bool) -> Result<(), String> {
+    let mut token = null_mut();
+    let mut right = TOKEN_PRIVILEGES {
+        PrivilegeCount: 1,
+        ..Default::default()
+    };
+    right.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+    // SAFETY: this process's own token, whose handle is this one's, and structures of the kinds said.
+    let why = unsafe {
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &mut token) == 0 {
+            return Err(io::Error::last_os_error().to_string());
+        }
+        let _token = OwnedHandle::from_raw_handle(token);
+        LookupPrivilegeValueW(
+            null(),
+            w!("SeShutdownPrivilege"),
+            &mut right.Privileges[0].Luid,
+        );
+        AdjustTokenPrivileges(token, 0, &right, 0, null_mut(), null_mut());
+        let how = match starts_again {
+            true => SHUTDOWN_RESTART,
+            false => SHUTDOWN_POWEROFF,
+        };
+        let how = how | SHUTDOWN_FORCE_SELF | SHUTDOWN_FORCE_OTHERS;
+        let reason = SHTDN_REASON_MAJOR_OPERATINGSYSTEM | SHTDN_REASON_FLAG_PLANNED;
+        InitiateShutdownW(null(), null(), 0, how, reason)
+    };
+    match why {
+        0 => Ok(()),
+        why => Err(io::Error::from_raw_os_error(why as i32).to_string()),
+    }
 }
 
 /// Memory of an agent's that the host reads.
@@ -249,8 +439,13 @@ impl Drop for Lent {
 /// A program that was started, the pipe that what it writes comes out of, and the one that it reads.
 type Started = (BackgroundChild, File, File);
 
-/// Starts `name`, which lies beside this program, on the desktop of the user that `token` is of. The pipes end with it.
-fn started(name: &str, token: &user::OwnedHandle) -> io::Result<Started> {
+/// Starts `name`, which lies beside this program, on the desktop of the user that `token` is of. The pipes end with it. It
+/// gets `job` in the place of what a program writes its errors to.
+fn started(
+    name: &str,
+    token: &user::OwnedHandle,
+    job: Option<BorrowedHandle<'_>>,
+) -> io::Result<Started> {
     let folder = std::env::current_exe()?;
     let folder: PathBuf = folder.parent().map(Into::into).unwrap_or_default();
     let program = folder.join(name);
@@ -261,7 +456,7 @@ fn started(name: &str, token: &user::OwnedHandle) -> io::Result<Started> {
         line: name,
         folder: Some(&folder),
         env: &[],
-        streams: [Some(hears.as_handle()), Some(into.as_handle()), None],
+        streams: [Some(hears.as_handle()), Some(into.as_handle()), job],
         console: Console::None,
         token: Some(token),
         under: None,
@@ -269,6 +464,7 @@ fn started(name: &str, token: &user::OwnedHandle) -> io::Result<Started> {
     let elsewhere = Elsewhere {
         desktop: Some(DESKTOP),
         rights: Some(RIGHTS),
+        job: None,
     };
     start_elsewhere(&begins, &elsewhere).map(|child| (child, from, says))
 }
@@ -276,7 +472,15 @@ fn started(name: &str, token: &user::OwnedHandle) -> io::Result<Started> {
 /// Begins to talk with the host, and has a thread wait until it is gone.
 fn to_host(heard: &Arc<Queue<Heard>>, number: u64) -> Result<ToHost, String> {
     let mut host = Host::connect().map_err(|why| why.to_string())?;
-    let own = local_hello(concat!("dswservice ", env!("CARGO_PKG_VERSION")), "");
+    // With its number: another service knows nothing of what the host asked for before.
+    let own = local_hello(
+        &format!(
+            "dswservice {} ({})",
+            env!("CARGO_PKG_VERSION"),
+            std::process::id()
+        ),
+        "",
+    );
     guest_connect(&mut host, &own, HELLO).map_err(|why| why.to_string())?;
     let closer = host.closer().map_err(|why| why.to_string())?;
     let says = host.try_clone_sender();
@@ -348,17 +552,25 @@ impl Service {
 
     /// Starts an agent in `session`, whose user it is.
     fn start(&mut self, session: u32, token: &user::OwnedHandle) -> io::Result<()> {
-        let (process, mut from, into) = started(AGENT, token)?;
+        let (process, mut from, into) = started(
+            AGENT,
+            token,
+            self.apps.get(&session).map(AsHandle::as_handle),
+        )?;
         let process = Arc::new(process);
+        // One that is in no job ends with its pipe, if not at once.
         if let Err(why) = self.tie.holds(&process) {
-            let _ = process.kill();
-            return Err(why);
+            log(&format!("An agent is not held by the service: {why}"));
         }
         self.last += 1;
         let number = self.last;
         let (heard, child) = (Arc::clone(&self.heard), Arc::clone(&process));
         let waits = std::thread::Builder::new().name("agent".to_owned());
         let waits = waits.spawn(move || {
+            if let Ok(Some(first)) = hear(&mut from) {
+                let job = first.try_into().map_or(0, u64::from_le_bytes);
+                heard.put(Heard::Job(number, job));
+            }
             loop {
                 let said = match hear(&mut from) {
                     Ok(None) => break,
@@ -391,6 +603,9 @@ impl Service {
             is_over: false,
         };
         self.agents.insert(session, agent);
+        if let Some(monitors) = self.monitors.clone() {
+            self.tell_agent(session, Body::Monitors(monitors));
+        }
         if let Some(name) = self.probe.take() {
             if let Err(why) = self.start_probe(name, token) {
                 let said = format!("{name} was not started: {why}");
@@ -402,8 +617,8 @@ impl Service {
 
     /// Has a thread tell each line that the probe says, until it ended.
     fn start_probe(&self, name: &str, token: &user::OwnedHandle) -> io::Result<()> {
-        let (child, from, _) = started(name, token)?;
-        self.tie.holds(&child)?;
+        let (child, from, _) = started(name, token, None)?;
+        let _ = self.tie.holds(&child);
         let heard = Arc::clone(&self.heard);
         let waits = std::thread::Builder::new().name("probe".to_owned());
         waits.spawn(move || {
@@ -415,6 +630,117 @@ impl Service {
             heard.put_later(Heard::Probed(said));
         })?;
         Ok(())
+    }
+
+    fn tell_agent(&mut self, session: u32, body: Body) {
+        if let Some(agent) = self.agents.get_mut(&session) {
+            // One that is gone is heard of by the end of its other pipe.
+            let _ = tell(&mut agent.into, &encode(body));
+        }
+    }
+
+    /// The agent of this number names the job of its session's programs by `job`.
+    fn has_job(&mut self, number: u64, job: u64) {
+        let Some(session) = self.session_of(number) else {
+            return;
+        };
+        if self.apps.contains_key(&session) {
+            return;
+        }
+        let mut own = null_mut();
+        // SAFETY: an agent that is there, a number of its own that may be of nothing, and a place for the handle.
+        let done = unsafe {
+            let agent = self.agents[&session].process.raw_handle();
+            let (from, to) = (job as usize as HANDLE, GetCurrentProcess());
+            DuplicateHandle(agent, from, to, &mut own, 0, 0, DUPLICATE_SAME_ACCESS)
+        };
+        if done == 0 {
+            let why = io::Error::last_os_error();
+            return log(&format!(
+                "No program can be opened in session {session}: {why}"
+            ));
+        }
+        // SAFETY: it was made just now, and nobody else has it.
+        let own = unsafe { OwnedHandle::from_raw_handle(own) };
+        self.apps.insert(session, own);
+        self.open_all();
+    }
+
+    /// Opens all that waits, if somebody is logged on.
+    fn open_all(&mut self) {
+        // The one who logged on first, where several are: a guest has one user.
+        let Some(session) = self.apps.keys().min().copied() else {
+            return;
+        };
+        while let Some(asks) = self.waiting.pop_front() {
+            let request_id = asks.request_id;
+            let token = match user_of(session) {
+                Ok(Some(token)) => Ok(token),
+                // That one logged off just now.
+                Ok(None) => return self.waiting.push_front(asks),
+                Err(why) => Err(why.to_string()),
+            };
+            let apps = self.apps[&session].as_handle();
+            let child = token.and_then(|token| opened(&asks, &token, apps));
+            let mut told = ProgramOpened {
+                request_id,
+                ..ProgramOpened::default()
+            };
+            match child {
+                Ok(child) => {
+                    told.process_id = child.id();
+                    self.say(vec![Body::ProgramOpened(told)]);
+                    let heard = Arc::clone(&self.heard);
+                    let waits = std::thread::Builder::new()
+                        .name("program".to_owned())
+                        .stack_size(64 << 10);
+                    let waits = waits.spawn(move || {
+                        let code = child.wait_for(None).ok().flatten().unwrap_or(u32::MAX);
+                        heard.put(Heard::ProgramEnded(request_id, code));
+                    });
+                    if let Err(why) = waits {
+                        log(&format!("Nobody waits for a program's end: {why}"));
+                    }
+                }
+                Err(why) => {
+                    told.error = why.replace(char::is_control, " ");
+                    self.say(vec![Body::ProgramOpened(told)]);
+                }
+            }
+        }
+    }
+
+    /// Does what the host says.
+    fn host_says(&mut self, body: Body) {
+        match body {
+            Body::OpenProgram(asks) if self.waiting.len() < MOST_WAITING => {
+                self.waiting.push_back(asks);
+                self.open_all();
+            }
+            Body::OpenProgram(asks) => self.say(vec![Body::ProgramOpened(ProgramOpened {
+                request_id: asks.request_id,
+                error: "too many programs wait for somebody to log on".to_owned(),
+                ..ProgramOpened::default()
+            })]),
+            Body::StopSystem(asks) => {
+                if let Err(why) = end_system(false) {
+                    let error = format!("the guest's system does not end: {why}");
+                    self.say(vec![Body::ProgramOpened(ProgramOpened {
+                        request_id: asks.request_id,
+                        error: error.replace(char::is_control, " "),
+                        ..ProgramOpened::default()
+                    })]);
+                }
+            }
+            Body::Monitors(monitors) => {
+                let sessions: Vec<u32> = self.agents.keys().copied().collect();
+                for session in sessions {
+                    self.tell_agent(session, Body::Monitors(monitors.clone()));
+                }
+                self.monitors = Some(monitors);
+            }
+            body => self.for_agent(body),
+        }
     }
 
     /// Has an agent in `session`, unless nobody is logged on there or one is there.
@@ -496,10 +822,7 @@ impl Service {
         let Some((session, body)) = self.told.for_agent(body) else {
             return;
         };
-        if let Some(agent) = self.agents.get_mut(&session) {
-            // One that is gone is heard of by the end of its other pipe.
-            let _ = tell(&mut agent.into, &encode(body));
-        }
+        self.tell_agent(session, body);
     }
 
     /// The host has ended the connection. Whether there is another one.
@@ -543,6 +866,7 @@ impl Service {
                 }
                 Heard::Ended(session) => {
                     self.sessions.remove(&session);
+                    self.apps.remove(&session);
                     if let Some(agent) = self.agents.remove(&session) {
                         let _ = agent.process.kill();
                     }
@@ -558,7 +882,12 @@ impl Service {
                     }
                 }
                 Heard::HostGone(_) => {}
-                Heard::Host(body) => self.for_agent(body),
+                Heard::Host(body) => self.host_says(body),
+                Heard::Job(number, job) => self.has_job(number, job),
+                Heard::ProgramEnded(request_id, code) => {
+                    let ended = ProgramEnded { request_id, code };
+                    self.say(vec![Body::ProgramEnded(ended)]);
+                }
             }
         }
         self.host.closer.close();
@@ -579,6 +908,9 @@ fn service() -> Result<Service, String> {
         agents: HashMap::new(),
         lent: HashMap::new(),
         probe: PROBE,
+        apps: HashMap::new(),
+        waiting: VecDeque::new(),
+        monitors: None,
     })
 }
 
@@ -622,6 +954,21 @@ unsafe extern "system" fn begins(_: u32, _: *mut PWSTR) {
     }
     // No start of the system waits for the host's answer.
     is(status, SERVICE_RUNNING);
+    // The first start has done this already, unless the user chose the name later, or another one.
+    match settle() {
+        Ok(false) => {}
+        // Whoever is logged on, or is about to be, is not the one that the apps are to run as.
+        Ok(true) => match end_system(true) {
+            Ok(()) => {
+                is(status, SERVICE_STOPPED);
+                return;
+            }
+            Err(why) => log(&format!(
+                "The account of the apps is used from the next start on: {why}"
+            )),
+        },
+        Err(why) => log(&format!("The apps have no account: {why}")),
+    }
     match service() {
         Ok(mut service) => service.sees_to_it(),
         // A host that has nobody for it is one that shows the guest's whole screen.
@@ -631,6 +978,17 @@ unsafe extern "system" fn begins(_: u32, _: *mut PWSTR) {
 }
 
 pub fn run() {
+    // What the first start runs before anybody can log on.
+    if std::env::args().nth(1).as_deref() == Some("first") {
+        match settle() {
+            Ok(_) => println!("the account of the apps is as it is to be"),
+            Err(why) => {
+                println!("the apps have no account: {why}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     let all = [
         SERVICE_TABLE_ENTRYW {
             lpServiceName: NAME.cast_mut(),

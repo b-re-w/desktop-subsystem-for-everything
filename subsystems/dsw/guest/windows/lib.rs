@@ -4,8 +4,11 @@
 //! the agent tells it of the windows there.
 //!
 //! What does not need Windows for it is here: which windows the agent tells of ([`seen`]), what the service makes of it
-//! ([`told`]), how the two talk ([`pipe`]), and when it is enough of starting again ([`falls`]).
+//! ([`told`]), how the two talk ([`pipe`]), and when it is enough of starting again ([`falls`]). So is what a window becomes by
+//! the host's ([`arrange`]), and which account the apps run in ([`account`]).
 
+pub mod account;
+pub mod arrange;
 pub mod falls;
 pub mod pipe;
 pub mod queue;

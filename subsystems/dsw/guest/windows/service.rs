@@ -2,6 +2,9 @@
 #![windows_subsystem = "windows"]
 
 #[cfg(windows)]
+#[path = "account.mingw.rs"]
+mod account;
+#[cfg(windows)]
 #[path = "service.mingw.rs"]
 mod inside;
 

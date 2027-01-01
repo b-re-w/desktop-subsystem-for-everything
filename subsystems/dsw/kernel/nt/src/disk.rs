@@ -190,18 +190,21 @@ pub fn for_a_start(file: &[u8], own: OnDisk) -> Result<Vec<u8>, String> {
     // Who starts it says which one it is, each time.
     Zone::default().put(&mut more, &set);
     named(&hive, &mut more, &set);
-    first_start(&hive, &mut more, &set);
+    first_start(&hive, &mut more, &set, own.has_service);
     settings::with(file, &more)
 }
 
 /// The settings `file` of a new system's programs, for a guest whose memory is the host's: the host compresses what is not
 /// in use, and the guest would only do so once more. These are what Windows writes down when it is told to stop with it.
-pub fn programs_for_a_start(file: &[u8]) -> Result<Vec<u8>, String> {
+pub fn programs_for_a_start(file: &[u8], own: OnDisk) -> Result<Vec<u8>, String> {
     const COMPRESSES: u32 = 0x200;
     let mut more = Settings::default();
     let key = more.key(r"Microsoft\Windows NT\CurrentVersion\Superfetch");
     key.number("AdminEnable", 0);
     key.number("AdminDisable", COMPRESSES);
+    if own.has_service {
+        crate::news::add_to_programs(&mut more);
+    }
     settings::with(file, &more)
 }
 
@@ -303,13 +306,17 @@ pub fn with_versions_of(file: &[u8], own: &[u8], below: &str) -> Result<Vec<u8>,
 /// system's own. Windows starts anew when this has ended. The second is done only after the first, so a start that is
 /// broken off in between ends as a first one again.
 ///
-/// Before that it says which workgroup the computer is in ([`first_file`]). What came of it is in a file beside that one,
+/// Before that it says which workgroup the computer is in ([`first_file`]), and the service that tells of the windows makes
+/// the account that the apps run in, which a start says the name of. What came of it is in a file beside that one,
 /// and a computer that is in none still starts.
-const END_OF_FIRST: &str = concat!(
-    r"cmd /d /c reg import C:\Windows\Setup\DSW\first.reg >C:\Windows\Setup\DSW\first.log 2>&1",
-    r"&reg add HKLM\SYSTEM\Setup /v SystemSetupInProgress /t REG_DWORD /d 0 /f",
-    r"&&reg add HKLM\SYSTEM\Setup /v SetupType /t REG_DWORD /d 0 /f"
-);
+const END_OF_FIRST: [&str; 2] = [
+    r"cmd /d /c cd /d C:\Windows\Setup\DSW&(reg import first.reg",
+    concat!(
+        r")>first.log 2>&1",
+        r"&reg add HKLM\SYSTEM\Setup /v SystemSetupInProgress /t REG_DWORD /d 0 /f",
+        r"&&reg add HKLM\SYSTEM\Setup /v SetupType /t REG_DWORD /d 0 /f"
+    ),
+];
 
 /// Where the file of the first start is, below the top of the disk.
 pub const FIRST_FILE: &str = r"Windows\Setup\DSW\first.reg";
@@ -351,7 +358,7 @@ pub fn is_first_start(file: &[u8]) -> Result<bool, String> {
 /// A new system has no accounts and no secrets: the files for them are empty in the maker's image. Windows fills them
 /// itself, with an identity that no other computer has, but only while the settings say that it is being installed. The
 /// maker's own small system, which its installer runs in, starts in the same way and from the same empty files.
-fn first_start(hive: &Hive<'_>, more: &mut Settings, set: &str) {
+fn first_start(hive: &Hive<'_>, more: &mut Settings, set: &str, has_service: bool) {
     const SETUP: &str = "Setup";
     const NUMBERS: [(&str, u32); 5] = [
         ("OOBEInProgress", 0),
@@ -365,7 +372,12 @@ fn first_start(hive: &Hive<'_>, more: &mut Settings, set: &str) {
     for (name, number) in NUMBERS {
         setup.number(name, number);
     }
-    setup.text("CmdLine", END_OF_FIRST);
+    // Of a program that is not there, this one would ask somebody what to do.
+    let account = match has_service {
+        true => "&start /b /wait dswservice first",
+        false => "",
+    };
+    setup.text("CmdLine", &END_OF_FIRST.join(account));
     // An image that was made to be copied says that a copy is to be made one of its own first, by a program of the
     // maker's. This system is new, and has nothing of another computer.
     const COPIED: &str = "Respecialize";
@@ -626,12 +638,15 @@ mod tests {
         assert_eq!(name, expected);
         assert_eq!(lines.next_back(), Some("@=hex(0):"));
         let (_, file) = FIRST_FILE.split_once('\\').unwrap();
-        assert!(END_OF_FIRST.contains(&format!(r"reg import C:\Windows\{file} >")));
+        let (folder, name) = file.rsplit_once('\\').unwrap();
+        let says = format!(r"cd /d C:\Windows\{folder}&(reg import {name}");
+        assert!(END_OF_FIRST[0].ends_with(&says));
     }
 
     #[test]
     fn w_fr9_the_guest_does_not_compress_the_memory_that_the_host_does() {
-        let file = programs_for_a_start(&Settings::default().file("SOFTWARE")).unwrap();
+        let file =
+            programs_for_a_start(&Settings::default().file("SOFTWARE"), OnDisk::default()).unwrap();
         whole::check(&file).unwrap();
         let hive = Hive::read(&file).unwrap();
         let key = hive.key(r"Microsoft\Windows NT\CurrentVersion\Superfetch");
