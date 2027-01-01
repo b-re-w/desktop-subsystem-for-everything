@@ -24,8 +24,8 @@ and a compatibility layer: it is not a virtual machine, and it does not reimplem
 guest the way Wine does.
 
 **Status.** DSX is at its first pre-release, [v0.0.1](https://github.com/thisisthepy/desktop-subsystem-for-everything/releases/tag/v0.0.1).
-DSL runs Linux apps. DSW and DSG run no app yet: their installers are there to look at, and
-`dsw-kernel` and `dsg-kernel` start their kernels in a terminal.
+DSL runs Linux apps. DSG opens a shell on its real kernel (`dsg`) and runs no app with a window yet. DSW runs
+no app yet: its installer is there to look at, and `dsw-kernel` starts its kernel in a terminal.
 
 **DSA 2.0 is here.** It has a new architecture with no virtual machine: apps run as ordinary host
 processes on the real Linux kernel and use the host's own memory, files and devices. The paper on the
@@ -116,7 +116,8 @@ licence and activation are yours.
 
 ### DSG
 
-DSG patches XNU at one pinned release and runs the matching macOS user space.
+DSG patches XNU at one pinned release and runs the matching macOS user space. `dsg` in a terminal opens a
+shell (zsh) there, with the tools that Apple publishes, all built from source.
 
 <p align="center">
   <img src=".github/assets/dsg-support.svg" alt="DSG supports macOS 27" width="860">

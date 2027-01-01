@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.0.2
+
+### DSG
+- `dsg` in a terminal opens a shell (zsh) on the real XNU kernel, on Windows on x64 and on Linux on
+  x86_64. `dsg -- <command>` runs one command there and ends with its exit code. ARM64 is not there yet.
+- The shell has the tools that Apple publishes of macOS: `ls`, `cat`, `cp`, `grep`, `sed`, `find`, `ps`
+  and some sixty more. Everything in it is built from published source, without a file of Apple's SDKs,
+  and none of it is under the GPL.
+- What you write stays: it is on a disk of your own, in `%LOCALAPPDATA%\DSG` or `~/.local/share/dsg`,
+  apart from the system. A new version brings a new system and leaves your files.
+- The kernel runs while a shell is open, and nothing of DSG runs after the last one closed.
+- Windows Terminal lists DSG, and a Linux desktop has it in its menu.
+- The command `dsg-kernel` of 0.0.1 is no command of yours any more: `dsg` takes its place.
+- No app with a window runs yet, there is no network, and every shell is root's.
+
 ## v0.0.1 (2026-12-28)
 
 The first release of DSX, an early pre-release to look at and not to depend on. It was published as

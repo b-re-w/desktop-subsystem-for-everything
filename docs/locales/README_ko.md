@@ -22,8 +22,8 @@ DSX는 다른 운영체제의 앱을 앱마다 호스트 창 하나로 데스크
 있습니다. 가상 머신이 아니고, Wine처럼 게스트를 다시 구현하지도 않습니다.
 
 **상태.** DSX는 첫 사전 릴리스인 [v0.0.1](https://github.com/thisisthepy/desktop-subsystem-for-everything/releases/tag/v0.0.1)이 나왔습니다.
-DSL은 Linux 앱을 돌립니다. DSW와 DSG는 아직 앱을 돌리지 못합니다. 살펴볼 수 있도록 설치 파일은 있고,
-터미널에서 `dsw-kernel`과 `dsg-kernel`로 각자의 커널을 켭니다.
+DSL은 Linux 앱을 돌립니다. DSG는 진짜 커널 위에서 셸을 열고(`dsg`), 창이 있는 앱은 아직 돌리지 못합니다.
+DSW는 아직 앱을 돌리지 못합니다. 살펴볼 수 있도록 설치 파일은 있고, 터미널에서 `dsw-kernel`로 커널을 켭니다.
 
 **DSA 2.0이 나왔습니다.** 가상 머신이 없는 새로운 아키텍처를 적용했습니다. 앱이 진짜 Linux 커널 위에서
 평범한 호스트 프로세스로 돌고, 호스트의 메모리와 파일, 장치를 그대로 씁니다. 아키텍처를 발표하는 논문은
@@ -113,6 +113,7 @@ DSW는 Windows를 싣지 않습니다. 사용자가 DSW를 통해 Microsoft에�
 ### DSG
 
 DSG는 고정된 XNU 판에 패치를 적용하고, 그 판에 맞는 macOS 사용자 영역을 돌립니다.
+터미널에서 `dsg`를 입력하면 그 위에서 셸(zsh)이 열립니다. 도구는 Apple이 공개한 소스로 모두 직접 짓습니다.
 
 <p align="center">
   <img src="../../.github/assets/dsg-support.svg" alt="DSG는 macOS 27을 지원합니다" width="860">

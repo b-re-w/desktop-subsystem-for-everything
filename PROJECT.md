@@ -133,16 +133,28 @@ DSG의 일은 셋으로 나뉘고, 서로 다른 사람이 맡는다(2026-12-30 
 
 | ID | 작업 | 요구사항 | 맡은 곳 | 상태 또는 기다리는 것 |
 |---|---|---|---|---|
-| G1 | XNU를 호스트 프로그램으로 켜기 | G-FR-1, G-FR-6 | DSX (아직 맡은 사람 없음) | 진행 중(`feat/dsg-xnu`, 첫 부분은 develop에 있다). Windows와 Linux의 x86_64에서 스케줄러, IOKit, BSD 쪽이 시작되고 첫 프로그램 `/sbin/launchd`를 불러오려는 데까지 간다. 프로그램의 코드를 돌리는 부분은 아직 없어서 거기서 스스로 멈춘다(실행 51864393944). 다음은 앱의 격리 칸 안에서 커널로 들어가는 문이다. Windows에서 말없이 끝난 적이 한 번 있고(코드 139) 원인은 모른다. ARM64는 아직이다 |
+| G1 | XNU를 호스트 프로그램으로 켜기 | G-FR-1, G-FR-6 | DSX | Windows x86_64에서 된다(2027-01-02): 프로그램마다 호스트 프로세스 하나이고, 콜은 그 프로그램의 격리 칸 안에 있는 커널의 코드가 답한다. Linux x86_64에서는 켜지는 데까지만 보았고, ARM64는 아직이다 |
 | G2 | 사용자 영역의 바탕: 공개된 `dyld`, `Libsystem`, `objc4`, `libdispatch`를 Apple의 SDK 없이 짓는다 | G-FR-2, G-FR-6 | OpenGalapagOS | 시작했다(2026-12-26) |
 | G3 | Metal: 앱의 `metallib`를 번역해 Vulkan으로 그린다 | G-FR-3 | OpenGalapagOS | 첫 부분이 `develop`에 있다(2026-12-26): CI의 소프트웨어 Vulkan으로 첫 장면을 그린다. 나머지 기능과 실제 GPU에서의 확인이 남았다 |
-| G4 | 첫 프로그램을 XNU 위에서 돌리기, launchd | G-FR-1, G-FR-2 | DSX (아직 맡은 사람 없음) | G1의 첫 프로세스, G2 |
+| G4 | 첫 프로그램을 XNU 위에서 돌리기, launchd | G-FR-1, G-FR-2 | DSX | 셸까지 된다(2027-01-02): 공개된 소스로 지은 dyld, libSystem, zsh, 도구들이 돌고 `dsg`가 터미널에서 셸을 연다. 첫 프로세스는 우리의 작은 것이고 launchd의 자리는 비어 있다. 남은 것은 아래 "DSG 셸의 남은 일"에 있다 |
 | G5 | CoreFoundation, Foundation, Swift 런타임 | G-FR-2 | OpenGalapagOS | G2 |
 | G6 | CoreGraphics, CoreText, Core Animation | G-FR-2 | OpenGalapagOS | G2, G3 |
 | G7 | AppKit과 macOS 앱의 창 | G-FR-2 | OpenGalapagOS | G5, G6 |
 | G8 | UIKit, SwiftUI, iOS 앱 | G-FR-4 | OpenGalapagOS | G7 |
 | G9 | x86 호스트에서 ARM 코드 번역 | G-FR-4 | DSX (아직 맡은 사람 없음) | G4 |
 | G10 | 소리와 영상 | G-FR-2 | OpenGalapagOS | G5 |
+
+**DSG 셸의 남은 일**
+
+셸이 처음 나오는 0.0.2에 없는 것이다. 하나가 되면 여기서 뺀다.
+
+- 사용자: 처음 열 때 이름을 묻고 그 사용자로 연다(DSL과 같게, 홈은 `/Users/<이름>`). 그 전까지 모든 셸이 root다. `sudo`는 그 뒤다.
+- 네트워크: 주소를 가진 장치가 없다. 호스트의 소켓으로 답하는 것이 DSL과 같은 길이다.
+- 파일: 사용자의 파일이 디스크 하나(HFS Plus, 호스트의 성긴 파일) 안에 있다. 이름은 디스크에, 내용은 호스트의 파일에 두는 것(DSL의 모양)이 목표다. 지금은 같은 내용이 게스트와 호스트의 캐시에 둘 다 있을 수 있다.
+- 호스트가 프로그램의 칸을 4초 안에 만들지 못하면 그 프로그램이 끝난다. fork가 EAGAIN을 받아야 한다.
+- 커널을 호스트의 낮은 권한(AppContainer) 안에서 켜지 않았다.
+- 맥에 있는데 아직 없는 명령: `awk`, `bc`, `curl`, `diff`, `file`, `gzip`, `less`, `login`, `make`, `man`, `perl`, `pkill`, `reboot`, `rsync`, `ssh`, `su`, `vim`, `w`, `xxd`와 네트워크의 명령들. 공개된 소스가 있는 것부터 채우고, GPL인 것은 대신할 것을 먼저 찾는다.
+- Linux 호스트에서 셸, ARM64.
 
 **Apple 시스템 통합**
 

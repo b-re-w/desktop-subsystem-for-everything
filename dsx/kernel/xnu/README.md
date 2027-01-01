@@ -12,13 +12,11 @@ public yet.
 
 ## Status
 
-The kernel compiles and links for x86-64, starts on its own path and prints its version line, on
-Windows and on Linux. What follows is written and has not run yet: the physical map of the kernel's
-own memory, its time and timers, its interrupts, every processor the host has, and free memory going
-back to the host, the memory of programs, in their own processes, and copies from and to it, and the
-start of the BSD side with a first program as the root. The kernel is to start its scheduler, IOKit and the BSD side, go to
-load that program (`--first-files`), stop where the program's own code would run, say so and end with
-code 64. Without a first program it panics where it would start the BSD side.
+On Windows on x64 the kernel runs programs: each in a host process of its own, whose calls go to the
+kernel's code in the program's own compartment. DSG's guest starts on it from a disk that is a file of the
+host, with dyld, libSystem, zsh and the tools, and its shells have terminals, job control and signals
+(`subsystems/dsg/userland`, `subsystems/dsg/host/core/tests/shell.rs`). On Linux on x86_64 it compiles and
+starts, and programs on it were not tried yet. ARM64 is not written.
 
 A program's page takes none of the kernel's memory. A piece of 64 KiB whose pages are all free or in
 programs' processes is closed: the host has its memory, and its free pages are for programs. When a
@@ -33,8 +31,8 @@ and that a program's memory was written and read. "DSG kernel test" in
 `.github/workflows/` builds it on Linux and starts it on Windows and on Linux with DSG's own program
 (`subsystems/dsg/host/kernel`).
 
-Not written: a program's own code and its system calls, and ARM64. Until a program runs, no process
-has a page of its own, so the ways that move pages between a process and the kernel do not run.
+For whoever brings a program up, `dsx_tells=1` on the kernel's command line has it print each call of a
+program with its answer, each page it touches, and every ten seconds where each thread is.
 
 ## Contents
 
