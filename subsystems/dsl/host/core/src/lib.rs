@@ -71,6 +71,7 @@ pub mod control;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod cuda;
 pub mod cuda_packages;
+pub mod cut;
 pub mod data_files;
 pub mod desktops;
 pub mod disk_use;

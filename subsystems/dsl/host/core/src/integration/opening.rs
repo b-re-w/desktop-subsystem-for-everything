@@ -246,8 +246,8 @@ impl Opening {
                 (asked.request, done.map_err(NoStart::from))
             }
             Ok(Some(Body::StopDistribution(asked))) => {
-                self.power.stop(&asked.distribution, asked.force);
-                (asked.request, Ok(()))
+                let done = self.power.stop(&asked.distribution, asked.force);
+                (asked.request, done.map_err(NoStart::from))
             }
             Ok(Some(Body::ReleaseDistribution(asked))) => {
                 return self.release(connection, owed, asked.request, &asked.distribution);
