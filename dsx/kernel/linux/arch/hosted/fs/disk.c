@@ -46,10 +46,12 @@
  * where "write" adds a disk the guest may write and "grow" one that grows as well. "attach" and
  * "attach-read" add a disk that is somebody else's: the file of an image, in whatever format the
  * host knows, or a device of the host's (HOSTED_DISK). It has the sectors that it was made with, since
- * the places of its partitions are counted in them, no key and no DAX. A disk that is
+ * the places of its partitions are counted in them, no key and no DAX. Of one that is only read the host may
+ * have no more than the partition table, and asks its user for the rest as it is read (disk_seen()). A disk that is
  * removed is gone as if it had never been there: the host shows nothing of its file any more and
  * has it closed when the write returns, so the host may move or delete it. One that somebody still
- * uses is not removed (-EBUSY). Only a program with CAP_SYS_ADMIN outside every PID namespace may
+ * uses is not removed (-EBUSY), but for one of which the host had the table alone: nothing was written to it, and it
+ * goes as a disk that is pulled out does. Only a program with CAP_SYS_ADMIN outside every PID namespace may
  * write there: the root of a system in the guest has its own files and no disk of another's.
  */
 
@@ -70,6 +72,7 @@
 #include <linux/iomap.h>
 #include <linux/list.h>
 #include <linux/mutex.h>
+#include <linux/pagemap.h>
 #include <linux/pid_namespace.h>
 #include <linux/platform_device.h>
 #include <linux/scatterlist.h>
@@ -99,6 +102,11 @@ struct disk {
 	/* The file is read and written in pieces of so many bytes: a page, or a sector of somebody else's disk. */
 	unsigned int unit;
 	bool foreign;
+	/*
+	 * The host had the disk's partition table alone as it was added, programs have it since, and the host has all
+	 * of it now.
+	 */
+	bool seen, shown, whole;
 	/* Its pages, for a disk that is only read. */
 	struct pieces pieces;
 	/* The keys of every page (data, tweaks), NULL for a disk the host has no key for. */
@@ -615,12 +623,54 @@ static int disk_change(struct disk *disk, struct bio *bio)
 	return disk_let_go(disk, bio->bi_iter.bi_sector << SECTOR_SHIFT, bio->bi_iter.bi_size, &rests);
 }
 
+/* Whether the host has the `length` bytes from byte `at` of a disk that is only seen, without asking anybody. */
+static long disk_looks(struct disk *disk, u64 at, u64 length)
+{
+	unsigned long looks = HOSTED_ONLY_LOOKS;
+
+	return hosted_host->file_ready(disk->open, at, length, &looks);
+}
+
+/*
+ * Has what `bio` asks for be there, of a disk of which the host had the partition table alone. What is beside the
+ * table in its pages is zeros until then: a program that reads a partition is not given these, and neither are
+ * those that read the disk later. The task waits while the host's user is asked, and may be killed.
+ */
+static int disk_seen(struct disk *disk, struct bio *bio, u64 at, u64 length)
+{
+	u64 all = get_capacity(disk->gendisk) << SECTOR_SHIFT;
+	long ready;
+	int error;
+
+	if (READ_ONCE(disk->whole))
+		return 0;
+	if (disk_looks(disk, 0, all) <= 0) {
+		ready = bdev_is_partition(bio->bi_bdev) ? 0 : disk_looks(disk, at, length);
+		if (ready > 0)
+			return 0;
+		/* Nobody is asked for what the kernel reads ahead of a program, or looks for as the disk comes. */
+		if (ready >= 0 && ((bio->bi_opf & REQ_RAHEAD) || !READ_ONCE(disk->shown)))
+			return -EAGAIN;
+		error = pieces_ready(&disk->pieces, 0, all);
+		if (error)
+			return error;
+	}
+	/* The page that is read now is locked, and stays. */
+	if (!xchg(&disk->whole, true))
+		invalidate_mapping_pages(disk->gendisk->part0->bd_mapping, 0, -1);
+	return 0;
+}
+
 /* Reads what `bio` asks for. */
 static int disk_read(struct disk *disk, struct bio *bio)
 {
 	u64 at = bio->bi_iter.bi_sector << SECTOR_SHIFT, length = bio->bi_iter.bi_size;
 	int error;
 
+	if (disk->seen) {
+		error = disk_seen(disk, bio, at, length);
+		return error ?: disk_transfer(disk, bio, false);
+	}
 	/* Between the two they may have gone again. */
 	do {
 		error = pieces_ready(&disk->pieces, at, length);
@@ -964,8 +1014,19 @@ static int disk_add(struct device *parent, const char *name, const char *path, b
 		disk->unit = sector;
 		limits.logical_block_size = sector;
 		limits.dma_alignment = sector - 1;
-		if (writable)
+		if (writable) {
 			limits.features |= BLK_FEAT_WRITE_CACHE | BLK_FEAT_FUA;
+		} else {
+			long come = hosted_host->file_comes(disk->open);
+
+			if (come < 0) {
+				error = come;
+				goto end;
+			}
+			/* No piece of it is shown, so none goes either. */
+			disk->seen = come;
+			disk->pieces.come = come;
+		}
 	} else if (!writable) {
 		/* What it holds may come only as it is read. */
 		long come;
@@ -1038,6 +1099,7 @@ static int disk_add(struct device *parent, const char *name, const char *path, b
 	disk->dax = dax;
 	error = device_add_disk(parent, gendisk, NULL);
 	if (!error) {
+		WRITE_ONCE(disk->shown, true);
 		list_add_tail(&disk->among, &disks);
 		if (disks_quick)
 			disk_quicken(disk);
@@ -1068,7 +1130,8 @@ static int disk_remove(const char *name)
 	gendisk = disk->gendisk;
 	/* A part of it that is open, or a disk that is laid on it, is counted here as well. */
 	mutex_lock(&gendisk->open_mutex);
-	disk->leaving = !disk_openers(gendisk);
+	/* Nobody waits for a user's answer about one that is only seen: the host refused it before this. */
+	disk->leaving = disk->seen || !disk_openers(gendisk);
 	mutex_unlock(&gendisk->open_mutex);
 	if (!disk->leaving)
 		return -EBUSY;

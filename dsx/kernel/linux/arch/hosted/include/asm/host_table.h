@@ -1411,6 +1411,10 @@ struct hosted_host {
 	 * whenever a piece came or did not, and the kernel asks again then. `asked` is 0 the first time and is left as it is
 	 * after that: a piece that did not come since the first time fails, and one that did not before is asked for anew.
 	 * -EAGAIN is as 0, where one of them cannot come now, as the computer has no connection.
+	 *
+	 * Of a file that was opened with HOSTED_READ | HOSTED_DISK, file_comes says that the disk is only seen: the host
+	 * has its partition table, and asks its user for the rest once. file_ready asks them when it is asked for
+	 * anything else, and fails when they refused. With HOSTED_ONLY_LOOKS in `asked` it asks nobody.
 	 */
 	long (*file_comes)(unsigned long open);
 	long (*file_ready)(unsigned long open, unsigned long at, unsigned long length, unsigned long *asked);

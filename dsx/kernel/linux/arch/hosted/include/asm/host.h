@@ -393,6 +393,8 @@ struct hosted_network {
 #define HOSTED_WAITS_TERMINAL	1UL
 #define HOSTED_WAITS_BEGINS	2UL
 #define HOSTED_WAITS_ENDS	4UL
+/* In `asked` of file_ready: nobody is asked for a disk that is only seen. */
+#define HOSTED_ONLY_LOOKS	(~0UL)
 
 /*
  * What a process is to the user (space_state): the one they work with, one that works out of sight, one

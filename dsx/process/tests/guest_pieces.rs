@@ -30,9 +30,10 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use dsx_files::bytes::Bytes;
+use dsx_files::disk_table::{self, GptPart, Layout};
 #[cfg(any(windows, target_os = "linux"))]
 use dsx_files::folder::Waits;
-use dsx_files::folder::{Bringing, Offered, Reconnects};
+use dsx_files::folder::{Bringing, LentDisk, Offered, Reconnects, SeenDisk};
 use dsx_files::image::erofs::{About, Kind, Writer};
 use dsx_files::pieces::{Pieces, Sums, PIECE};
 use dsx_process::link_listener::{Carries, LinkListener};
@@ -317,17 +318,17 @@ fn run(
     program: &[u8],
     waits: impl FnOnce(u32, &Arc<Bringing>) + Send + 'static,
 ) -> Arc<Pieces> {
-    run_in(&std::env::temp_dir(), name, program, "", |_| (), waits)
+    run_in(&std::env::temp_dir(), name, program, "", |_, _| (), waits)
 }
 
 /// The same with the disk's file in a folder in `place`, where `more` are words that name other disks there.
-/// `begins` is called with who brings the pieces before the kernel starts.
+/// `begins` is called with who brings the pieces and who offers the folders before the kernel starts.
 fn run_in(
     place: &Path,
     name: &str,
     program: &[u8],
     more: &str,
-    begins: impl FnOnce(&Arc<Bringing>),
+    begins: impl FnOnce(&Arc<Bringing>, &Offered),
     waits: impl FnOnce(u32, &Arc<Bringing>) + Send + 'static,
 ) -> Arc<Pieces> {
     // A socket's path is short on every host.
@@ -352,7 +353,7 @@ fn run_in(
         Ok(Box::new(()))
     });
     let by = Bringing::with_connection(Arc::clone(&pieces), from, reconnects);
-    begins(&by);
+    begins(&by, &offered);
     offered.bring("system", "/system.erofs", Arc::clone(&by));
     offered.lend("system", &folder).unwrap();
     let place = match cfg!(windows) {
@@ -456,7 +457,7 @@ fn x_fr37_a_program_that_waits_for_a_connection_is_told_of_and_ends_when_the_use
     for (name, by_touch) in [("closed-reads", false), ("closed-touches", true)] {
         AWAY.store(true, Ordering::SeqCst);
         let told = Arc::new(Mutex::new(Vec::new()));
-        let begins = |by: &Arc<Bringing>| {
+        let begins = |by: &Arc<Bringing>, _: &Offered| {
             let (of, told) = (Arc::downgrade(by), Arc::clone(&told));
             by.on_waits(move |what| {
                 let by = of.upgrade().unwrap();
@@ -650,6 +651,130 @@ fn x_fr38_a_piece_goes_from_a_program_that_has_it_and_comes_again_as_it_was() {
     );
 }
 
+/// The disk that [`seen_program`] sees, and the partition on it.
+const SEEN: u64 = 16 << 20;
+const PART: u64 = 2 << 20;
+
+/// Has a disk of which the host has the table alone, reads the table, says [`WAITS`] and reads the partition.
+/// With `allowed` it finds there what the disk holds, and in the place of the table too, and else an error each
+/// time. The disk then goes although the program has it open.
+fn seen_program(allowed: bool) -> Vec<u8> {
+    let mut it = begun();
+    let mut text = |text: &str| {
+        let at = put(&mut it.data, format!("{text}\0").as_bytes());
+        (at, text.len() as u64)
+    };
+    let (folder, _) = text("/sys");
+    let (kind, _) = text("sysfs");
+    let (add, _) = text("/sys/devices/platform/hosted/add");
+    let (remove, _) = text("/sys/devices/platform/hosted/remove");
+    let (comes, goes) = (text("attach-read sda=seen/disk"), text("sda"));
+    let (disk, _) = text("/sda");
+    let (part, _) = text("/sda1");
+    let said = text(&format!("{WAITS}\n"));
+    let (to, steps) = (page(0), &mut it.steps);
+    // What is open from here on, after the files of the other disk.
+    let first = 3 + NAMES.len() as u64;
+    steps.call(number::MKDIRAT, &[HERE, folder, 0o755]);
+    steps.call(number::MOUNT, &[kind, folder, kind, 0, 0]);
+    steps.expect(0, 50);
+    for (at, file) in [add, remove].into_iter().enumerate() {
+        steps.call(number::OPENAT, &[HERE, file, 1, 0]);
+        steps.expect(first + at as u64, 51);
+    }
+    steps.call(number::WRITE, &[first, comes.0, comes.1]);
+    steps.expect(comes.1, 52);
+    // The numbers after that of the other disk.
+    for (at, node) in [disk, part].into_iter().enumerate() {
+        let at = at as u64;
+        steps.call(
+            number::MKNODAT,
+            &[HERE, node, 0o060_600, 259 << 8 | (1 + at)],
+        );
+        steps.expect(0, 53);
+        steps.call(number::OPENAT, &[HERE, node, 0, 0]);
+        steps.expect(first + 2 + at, 54);
+    }
+    let (disk, part) = (first + 2, first + 3);
+    let table = |steps: &mut Steps, holds: u8, step: u64| {
+        steps.call(number::PREAD64, &[disk, to, 8, 512]);
+        steps.expect(8, step);
+        steps.read(to);
+        steps.expect(holds.into(), step);
+    };
+    table(steps, b'E', 55);
+    steps.call(number::WRITE, &[1, said.0, said.1]);
+    for step in [56, 57] {
+        steps.call(number::PREAD64, &[part, to, 8, 64 << 10]);
+        match allowed {
+            true => {
+                steps.expect(8, step);
+                steps.read(to);
+                steps.expect(FILLED.into(), step);
+            }
+            false => steps.expect(-EIO as u64, step),
+        }
+    }
+    table(steps, if allowed { FILLED } else { b'E' }, 58);
+    steps.call(number::WRITE, &[first + 1, goes.0, goes.1]);
+    steps.expect(goes.1, 59);
+    it.end()
+}
+
+/// The user of the host is asked as a program first reads what a disk holds, and never for its table: neither
+/// by what the kernel looks for as the disk comes, nor by what it reads ahead.
+#[test]
+#[ignore = "needs a kernel image (DSX_TEST_KERNEL_IMAGE)"]
+fn l_fr16_a_disk_that_is_only_seen_asks_as_it_is_read_and_goes_while_it_is_open() {
+    for (name, allowed) in [("seen", true), ("unseen", false)] {
+        let file = std::env::temp_dir().join(format!("dsx-{name}-{}.img", std::process::id()));
+        std::fs::write(&file, vec![FILLED; SEEN as usize]).unwrap();
+        let part = GptPart {
+            number: 1,
+            start: PART,
+            length: 4 << 20,
+            kind: [1; 16],
+            id: [2; 16],
+            attributes: 0,
+            name: [0; 36],
+        };
+        let about = disk_table::About {
+            size: SEEN,
+            sector: 512,
+            layout: Layout::Gpt {
+                id: [3; 16],
+                usable: 0..0,
+                most: 128,
+                parts: vec![part],
+            },
+        };
+        let (reads, asked) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(0)));
+        let content = {
+            let (file, asked) = (file.clone(), Arc::clone(&asked));
+            move || {
+                *asked.lock().unwrap() += 1;
+                match allowed {
+                    true => LentDisk::file(std::fs::File::open(&file)?, false),
+                    false => Err(std::io::ErrorKind::PermissionDenied.into()),
+                }
+            }
+        };
+        let begins = |_: &Arc<Bringing>, offered: &Offered| {
+            let disk = SeenDisk::of(&about, content).unwrap();
+            offered.see_disk("seen", disk).unwrap();
+        };
+        let waits = {
+            let reads = Arc::clone(&reads);
+            move |_, _: &Arc<Bringing>| reads.store(true, Ordering::SeqCst)
+        };
+        let (place, program) = (std::env::temp_dir(), seen_program(allowed));
+        run_in(&place, name, &program, "hosted_disk_later", begins, waits);
+        assert!(reads.load(Ordering::SeqCst));
+        assert_eq!(*asked.lock().unwrap(), 1, "{name}");
+        std::fs::remove_file(file).unwrap();
+    }
+}
+
 /// A volume of this computer that is soon full, for as long as this is there.
 #[cfg(target_os = "linux")]
 struct Small(PathBuf);
@@ -756,7 +881,7 @@ fn write_on_a_full_volume(name: &str, are_kept: bool) -> (usize, bool) {
     let folder = small
         .0
         .join(format!("dsx-{name}-{}-system", std::process::id()));
-    let begins = move |by: &Arc<Bringing>| {
+    let begins = move |by: &Arc<Bringing>, _: &Offered| {
         let written = std::fs::File::create(folder.join("written.img")).unwrap();
         written.set_len(4 << 20).unwrap();
         begins(by);
