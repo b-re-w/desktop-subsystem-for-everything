@@ -18,6 +18,7 @@ use dsw_guest_link::{Host, Lender, Loan};
 use dsw_guest_windows::falls::Falls;
 use dsw_guest_windows::pipe::{hear, tell};
 use dsw_guest_windows::queue::Queue;
+use dsw_guest_windows::scale;
 use dsw_guest_windows::told::Told;
 use dsx_base::background_process::{
     pipe, start_elsewhere, BackgroundChild, Console, Elsewhere, Start,
@@ -74,6 +75,7 @@ use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken}
 use windows_sys::Win32::UI::WindowsAndMessaging::{WTS_SESSION_LOGOFF, WTS_SESSION_LOGON};
 
 use crate::account::{is_standard, settle};
+use crate::started;
 
 const NAME: *const u16 = w!("dswservice");
 const AGENT: &str = "dswagent.exe";
@@ -1052,6 +1054,10 @@ pub fn run() {
                 println!("the apps have no account: {why}");
                 std::process::exit(1);
             }
+        }
+        let scale = started::words().and_then(|words| scale::said(&words));
+        if let Some(Err(why)) = scale.map(started::new_users_draw_at) {
+            println!("the apps are drawn at 100% first: {why}");
         }
         return;
     }

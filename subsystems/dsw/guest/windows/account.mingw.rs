@@ -3,10 +3,7 @@
 use std::ptr::{null, null_mut};
 
 use dsw_guest_windows::account::said;
-use windows_sys::core::w;
-use windows_sys::Win32::Foundation::{
-    ERROR_MEMBER_IN_ALIAS, ERROR_MORE_DATA, ERROR_SUCCESS, HANDLE,
-};
+use windows_sys::Win32::Foundation::{ERROR_MEMBER_IN_ALIAS, ERROR_MORE_DATA, HANDLE};
 use windows_sys::Win32::NetworkManagement::NetManagement::{
     NetApiBufferFree, NetLocalGroupAddMembers, NetUserAdd, NetUserEnum, NetUserSetInfo,
     FILTER_NORMAL_ACCOUNT, LOCALGROUP_MEMBERS_INFO_3, MAX_PREFERRED_LENGTH, UF_ACCOUNTDISABLE,
@@ -17,7 +14,8 @@ use windows_sys::Win32::Security::{
     CreateWellKnownSid, GetTokenInformation, LookupAccountSidW, TokenElevation, TokenElevationType,
     TokenElevationTypeDefault, WinBuiltinUsersSid, SECURITY_MAX_SID_SIZE, TOKEN_ELEVATION,
 };
-use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
+
+use crate::started::words;
 
 /// By which the account is known again when the user gives it another name.
 const MARK: &str = "The apps of DSW run in this account";
@@ -26,30 +24,6 @@ const ADMINISTRATOR: u32 = 500;
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
-}
-
-/// The words that this start was given.
-fn words() -> Option<String> {
-    let mut text = vec![0u16; 4096];
-    let mut len = (text.len() * 2) as u32;
-    // SAFETY: names that end with a zero, and as much room as said.
-    let read = unsafe {
-        RegGetValueW(
-            HKEY_LOCAL_MACHINE,
-            w!(r"SYSTEM\CurrentControlSet\Control"),
-            w!("SystemStartOptions"),
-            RRF_RT_REG_SZ,
-            null_mut(),
-            text.as_mut_ptr().cast(),
-            &mut len,
-        )
-    };
-    if read != ERROR_SUCCESS {
-        return None;
-    }
-    text.truncate(len as usize / 2);
-    let text = String::from_utf16_lossy(&text);
-    Some(text.trim_end_matches('\0').to_owned())
 }
 
 /// An account of this computer.

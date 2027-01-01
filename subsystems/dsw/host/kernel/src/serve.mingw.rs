@@ -719,16 +719,27 @@ pub fn tell_starter(how: &Result<(), String>) {
     }
 }
 
-/// How large the guest's screen is: as large as the largest of the host's monitors, which it stands for, whichever of them
-/// a window is on. Every window that fits on one of them fits on it.
+/// The scale that the guest draws at, in points for an inch: that of the host's main monitor as the guest starts. Its windows
+/// are as sharp there as any other, and are shown larger or smaller on a monitor of another scale.
+pub fn scale() -> u32 {
+    let screens = dsx_window::window_monitors::desktop_screens();
+    let main = screens.iter().find(|screen| screen.monitor.main);
+    main.or(screens.first())
+        .map_or(96, |screen| screen.monitor.dpi)
+}
+
+/// How large the guest's one screen is. It stands for each of the host's monitors, whichever a window is on, so a window that
+/// fills any of them fits on it.
 fn screen() -> Option<(u32, u32)> {
     let screens = dsx_window::window_monitors::desktop_screens().into_iter();
-    let sides = screens.map(|screen| {
-        let (left, top, right, bottom) = screen.area;
-        ((right - left).max(0) as u32, (bottom - top).max(0) as u32)
-    });
-    let both = sides.reduce(|all, one| (all.0.max(one.0), all.1.max(one.1)))?;
-    (both.0 != 0 && both.1 != 0).then_some(both)
+    let all: Vec<_> = screens
+        .map(|screen| {
+            let (left, top, right, bottom) = screen.area;
+            let size = ((right - left).max(0) as u32, (bottom - top).max(0) as u32);
+            (size, screen.monitor.dpi)
+        })
+        .collect();
+    dsw_guest_windows::scale::screen(&all, scale())
 }
 
 #[cfg(test)]

@@ -2,13 +2,36 @@
 //! that the user sees, so its windows lead, and those here follow.
 //!
 //! The screen here stands for whichever of the host's monitors a window is on: a window is as far from its corner as the
-//! host's is from the corner of its monitor, and all of it is on the screen, or else the pointer could not get to it.
+//! host's is from the corner of its monitor, and all of it is on the screen, or else the pointer could not get to it. What is
+//! drawn here is so at one scale, and a monitor may have another: what is measured there is turned into points of this one.
 
 use dsx_guest_windows::types::{Monitors, WindowConfigure};
 use dsx_protocol::control::Rect;
 
 /// Left, top, right and bottom.
 pub type Place = [i32; 4];
+
+/// The screen here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Screen {
+    pub size: (i32, i32),
+    /// The scale that everything is drawn at, in points for an inch: 96 is 100%.
+    pub dpi: u32,
+}
+
+impl Screen {
+    /// `length` on a monitor of `scale_120`, which is 120 for 100%, in points of this one.
+    fn here(&self, length: i32, scale_120: u32) -> i32 {
+        let (own, other) = (i64::from(self.dpi) * 120, i64::from(scale_120) * 96);
+        if own == 0 || other == 0 || own == other {
+            return length;
+        }
+        let length = i64::from(length) * own;
+        // To the nearest.
+        let half = if length < 0 { -other / 2 } else { other / 2 };
+        ((length + half) / other).clamp(i32::MIN.into(), i32::MAX.into()) as i32
+    }
+}
 
 /// How a window is now.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -37,24 +60,36 @@ fn all(rect: &Option<Rect>) -> Option<Place> {
     Some([rect.left, rect.top, rect.right, rect.bottom])
 }
 
-/// Where the host's place `at` is on a screen of `screen` points, for a window of `size`.
-fn here(at: (i32, i32), size: (i32, i32), monitors: &Monitors, screen: (i32, i32)) -> (i32, i32) {
-    let areas = || monitors.monitors.iter().filter_map(|one| all(&one.area));
-    let has =
-        |area: &Place| (area[0]..area[2]).contains(&at.0) && (area[1]..area[3]).contains(&at.1);
+/// Where the host's place `at` is on `screen`, for a window of `size`.
+fn here(at: (i32, i32), size: (i32, i32), monitors: &Monitors, screen: &Screen) -> (i32, i32) {
+    let areas = || {
+        let all_of = monitors.monitors.iter();
+        all_of.filter_map(|one| Some((all(&one.area)?, one.scale_120)))
+    };
+    let has = |(area, _): &(Place, u32)| {
+        (area[0]..area[2]).contains(&at.0) && (area[1]..area[3]).contains(&at.1)
+    };
     // One that begins beside every monitor is on the nearest.
-    let far = |area: &Place| {
+    let far = |(area, _): &(Place, u32)| {
         let beside = |at: i32, from: i32, to: i32| {
             i64::from((from.saturating_sub(at)).max(at.saturating_sub(to)).max(0))
         };
         beside(at.0, area[0], area[2]) + beside(at.1, area[1], area[3])
     };
     let on = areas().find(has).or_else(|| areas().min_by_key(far));
-    let corner = on.map_or((0, 0), |area| (area[0], area[1]));
+    let (corner, scale) = on.map_or(((0, 0), 0), |(area, scale)| ((area[0], area[1]), scale));
     let inside = |at: i32, size: i32, all: i32| at.clamp(0, all.saturating_sub(size).max(0));
     (
-        inside(at.0.saturating_sub(corner.0), size.0, screen.0),
-        inside(at.1.saturating_sub(corner.1), size.1, screen.1),
+        inside(
+            screen.here(at.0.saturating_sub(corner.0), scale),
+            size.0,
+            screen.size.0,
+        ),
+        inside(
+            screen.here(at.1.saturating_sub(corner.1), scale),
+            size.1,
+            screen.size.1,
+        ),
     )
 }
 
@@ -65,7 +100,7 @@ pub fn changes(
     now: &WindowConfigure,
     is: &Is,
     monitors: &Monitors,
-    screen: (i32, i32),
+    screen: &Screen,
 ) -> Vec<Do> {
     let mut all = Vec::new();
     let shows_again = before.suspended && !now.suspended && is.is_minimized;
@@ -81,7 +116,9 @@ pub fn changes(
     let has_size = !now.keeps_size && now.width != 0 && now.height != 0;
     let is_moved = (before.left, before.top) != (now.left, now.top);
     // Of one that is minimized the place here is that of its button. It is put where it belongs when it shows again.
-    if (has_size || is_moved || was != will) && (!is.is_minimized || shows_again) {
+    // One that fills its monitor or ends to is at another place by that alone, and its size comes next.
+    let is_put = has_size || is_moved && was == will && !now.maximized;
+    if is_put && (!is.is_minimized || shows_again) {
         let wanted = match has_size {
             true => (now.width as i32, now.height as i32),
             false => size(&is.seen),
@@ -110,15 +147,18 @@ pub fn changes(
 }
 
 /// The part of the screen for windows that fill it: as large as the host's is where its main monitor is.
-pub fn for_windows(monitors: &Monitors, screen: (i32, i32)) -> Option<Place> {
+pub fn for_windows(monitors: &Monitors, screen: &Screen) -> Option<Place> {
     let main = monitors.monitors.iter().find(|one| one.main)?;
     let (area, work) = (all(&main.area)?, all(&main.work_area)?);
-    let side = |at: usize, all: i32| work[at].saturating_sub(area[at % 2]).clamp(0, all);
+    let side = |at: usize, all: i32| {
+        let length = work[at].saturating_sub(area[at % 2]);
+        screen.here(length, main.scale_120).clamp(0, all)
+    };
     let place = [
-        side(0, screen.0),
-        side(1, screen.1),
-        side(2, screen.0),
-        side(3, screen.1),
+        side(0, screen.size.0),
+        side(1, screen.size.1),
+        side(2, screen.size.0),
+        side(3, screen.size.1),
     ];
     (place[0] < place[2] && place[1] < place[3]).then_some(place)
 }
@@ -128,7 +168,10 @@ mod tests {
     use super::*;
     use dsx_guest_windows::types::Monitor;
 
-    const SCREEN: (i32, i32) = (1920, 1080);
+    const SCREEN: Screen = Screen {
+        size: (1920, 1080),
+        dpi: 96,
+    };
 
     fn rect(at: Place) -> Option<Rect> {
         let [left, top, right, bottom] = at;
@@ -166,7 +209,7 @@ mod tests {
     }
 
     fn done(before: &WindowConfigure, now: &WindowConfigure, is: &Is) -> Vec<Do> {
-        changes(before, now, is, &monitors(), SCREEN)
+        changes(before, now, is, &monitors(), &SCREEN)
     }
 
     #[test]
@@ -223,6 +266,13 @@ mod tests {
         };
         let now = done(&first, &full, &is());
         assert_eq!(now[..2], [Do::Maximize, Do::Put([-7, 0, 1927, 1039])]);
+        // That it is maximized may be said before its size is.
+        let early = WindowConfigure {
+            keeps_size: true,
+            activated: false,
+            ..full
+        };
+        assert_eq!(done(&first, &early, &is()), [Do::Maximize]);
         assert_eq!(now.last(), Some(&Do::Front(true)));
         // The app maximized its window itself, and a word of before does not take that back.
         let own = Is {
@@ -251,8 +301,33 @@ mod tests {
 
     #[test]
     fn w_fr5_windows_fill_as_much_as_on_the_host() {
-        assert_eq!(for_windows(&monitors(), SCREEN), Some([0, 0, 1920, 1032]));
-        assert_eq!(for_windows(&monitors(), (800, 600)), Some([0, 0, 800, 600]));
-        assert_eq!(for_windows(&Monitors::default(), SCREEN), None);
+        let place = for_windows(&monitors(), &SCREEN);
+        assert_eq!(place, Some([0, 0, 1920, 1032]));
+        let small = Screen {
+            size: (800, 600),
+            ..SCREEN
+        };
+        assert_eq!(for_windows(&monitors(), &small), Some([0, 0, 800, 600]));
+        assert_eq!(for_windows(&Monitors::default(), &SCREEN), None);
+    }
+
+    #[test]
+    fn w_fr5_what_is_measured_on_a_monitor_of_another_scale_is_in_the_points_of_this_one() {
+        // All is drawn at 200% here, for the main monitor. The other one has 100%.
+        let screen = Screen {
+            size: (3840, 2160),
+            dpi: 192,
+        };
+        let mut monitors = monitors();
+        (
+            monitors.monitors[0].scale_120,
+            monitors.monitors[1].scale_120,
+        ) = (240, 120);
+        let size = (400, 300);
+        assert_eq!(here((300, 200), size, &monitors, &screen), (300, 200));
+        assert_eq!(here((-1180, 50), size, &monitors, &screen), (200, 100));
+        assert_eq!(for_windows(&monitors, &screen), Some([0, 0, 1920, 1032]));
+        assert_eq!(screen.here(-3, 240), -3);
+        assert_eq!(Screen { dpi: 144, ..screen }.here(-3, 120), -5);
     }
 }

@@ -15,6 +15,7 @@ use std::ptr::null_mut;
 use std::sync::mpsc::{channel, Receiver, Sender};
 
 use dsw_guest_windows::pipe::{hear, tell};
+use dsw_guest_windows::scale;
 use dsw_guest_windows::seen::{told_of, Handle, Kind, Look, Seen};
 use dsw_guest_windows::typed::change;
 use dsx_guest_windows::types::envelope::Body;
@@ -36,7 +37,7 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows_sys::Win32::UI::HiDpi::{
-    GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    GetDpiForSystem, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, EnumWindows, FindWindowExW, GetAncestor, GetClassNameW, GetDesktopWindow,
@@ -53,6 +54,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use crate::described::described;
 use crate::led::{self, Led};
 use crate::pictures::Pictures;
+use crate::started;
 use crate::text::Text;
 
 /// Says to this thread that there is something to look at, once for all that came until then.
@@ -450,7 +452,8 @@ impl Agent {
             (
                 IsIconic(window) != 0,
                 IsZoomed(window) != 0,
-                GetDpiForWindow(window),
+                // What the user sees has this scale, also of a program that knows of none: Windows draws that larger.
+                GetDpiForSystem(),
             )
         };
         Look {
@@ -633,6 +636,10 @@ pub fn run() {
         ..Agent::default()
     };
     let mut led = Led::new();
+    // The next start draws at the scale that the host has now. This one has the one of when its user logged on.
+    if let Some(dpi) = started::words().and_then(|words| scale::said(&words)) {
+        started::draw_at(started::whose(), dpi);
+    }
     let text = Text::new(typed);
     // Every app of this session uses the service from here on, whichever input method the user chose there before.
     let uses = dswtext::register::use_it(dswtext::register::language());

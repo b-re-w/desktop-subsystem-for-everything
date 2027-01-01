@@ -5,12 +5,13 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::ptr::null_mut;
 
-use dsw_guest_windows::arrange::{changes, for_windows, Do, Is};
+use dsw_guest_windows::arrange::{changes, for_windows, Do, Is, Screen};
 use dsw_guest_windows::seen::{Handle, Kind};
 use dsx_guest_windows::types::window_call::Call;
 use dsx_guest_windows::types::{CursorShape, Edge, Monitors, WindowConfigure};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
 use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
+use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -54,9 +55,14 @@ pub struct Led {
 }
 
 /// As much of this screen as there is.
-fn screen() -> (i32, i32) {
+fn screen() -> Screen {
     // SAFETY: only questions.
-    unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) }
+    unsafe {
+        Screen {
+            size: (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)),
+            dpi: GetDpiForSystem(),
+        }
+    }
 }
 
 fn is(window: HWND) -> Is {
@@ -96,7 +102,7 @@ impl Led {
 
     /// The host's monitors are these now.
     pub fn monitors(&mut self, monitors: Monitors) {
-        if let Some([left, top, right, bottom]) = for_windows(&monitors, screen()) {
+        if let Some([left, top, right, bottom]) = for_windows(&monitors, &screen()) {
             let mut at = RECT {
                 left,
                 top,
@@ -122,7 +128,7 @@ impl Led {
     pub fn follow(&mut self, handle: Handle, now: WindowConfigure) {
         let before = self.said.insert(handle, now).unwrap_or_default();
         let window = handle as HWND;
-        for one in changes(&before, &now, &is(window), &self.monitors, screen()) {
+        for one in changes(&before, &now, &is(window), &self.monitors, &screen()) {
             // SAFETY: a window that may be gone, which fails then. None of these waits for its program.
             unsafe {
                 match one {

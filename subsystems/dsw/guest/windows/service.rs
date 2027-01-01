@@ -7,6 +7,9 @@ mod account;
 #[cfg(windows)]
 #[path = "service.mingw.rs"]
 mod inside;
+#[cfg(windows)]
+#[path = "started.mingw.rs"]
+mod started;
 
 fn main() {
     #[cfg(windows)]

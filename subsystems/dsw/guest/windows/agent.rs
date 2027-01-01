@@ -14,6 +14,9 @@ mod led;
 #[path = "pictures.mingw.rs"]
 mod pictures;
 #[cfg(windows)]
+#[path = "started.mingw.rs"]
+mod started;
+#[cfg(windows)]
 #[path = "text.mingw.rs"]
 mod text;
 

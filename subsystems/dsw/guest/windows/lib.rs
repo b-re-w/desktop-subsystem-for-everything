@@ -13,6 +13,7 @@ pub mod arrange;
 pub mod falls;
 pub mod pipe;
 pub mod queue;
+pub mod scale;
 pub mod seen;
 pub mod told;
 pub mod typed;

@@ -250,6 +250,10 @@ fn main() -> ExitCode {
         asked.options = format!("{} {}", asked.options, word(name));
         asked.options = asked.options.trim().to_owned();
     }
+    #[cfg(all(target_arch = "x86_64", windows))]
+    if let Some(word) = dsw_guest_windows::scale::word(serve::scale()).filter(|_| asked.serve) {
+        asked.options = format!("{} {word}", asked.options).trim().to_owned();
+    }
     match start(&mut asked) {
         Ok(()) => ExitCode::SUCCESS,
         Err(why) => {
