@@ -56,7 +56,7 @@ pub(crate) fn word(state: DistributionState) -> &'static str {
 }
 
 /// What DSL offers for this computer, how many bytes the install of each gets, and whether the rest comes
-/// piece by piece. One that is a desktop is chosen among the desktops, not among the operating systems.
+/// piece by piece.
 /// It is the same for as long as this program runs.
 fn offered() -> &'static [(distros::Offered, u64, bool)] {
     static OFFERED: OnceLock<Vec<(distros::Offered, u64, bool)>> = OnceLock::new();
@@ -69,9 +69,7 @@ fn offered() -> &'static [(distros::Offered, u64, bool)] {
             Some((one, download, in_pieces))
         };
         let all = distros::offered_on(Processor::host()).into_iter();
-        all.filter(|one| !desktops::is_desktop(one.id))
-            .filter_map(with_size)
-            .collect()
+        all.filter_map(with_size).collect()
     })
 }
 

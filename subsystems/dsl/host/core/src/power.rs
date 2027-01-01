@@ -30,7 +30,7 @@ use crate::programs::Programs;
 use crate::session::{KeptOff, KernelEnd, Left, NoStart, Session};
 use crate::shells::Shells;
 use crate::systems::kernel_of;
-use crate::{install, layout, own_settings, system_pieces};
+use crate::{desktops, install, layout, own_settings, system_pieces};
 
 /// Gives what a distribution sees of the host's folders, as words for the guest.
 type SharesOf = dyn Fn(&str) -> Vec<String> + Send + Sync;
@@ -178,6 +178,11 @@ impl Power {
             // Whoever installed it may have ended before it could say so.
             self.read_installed()?;
         }
+        let distribution = kernel_of(id);
+        if distribution != id && !desktops::is_updating(&self.state, id) {
+            // A desktop is part of its distribution, which comes up first.
+            self.start(distribution)?;
+        }
         if !self.session.begin(id)? {
             return Ok(());
         }
@@ -284,6 +289,7 @@ impl Power {
             export,
             windows_programs,
             in_pieces: system_pieces::is_in_pieces(&layout::system(&self.state, id)),
+            as_system: desktops::is_updating(&self.state, id),
         };
         self.shells
             .tell_guest(kernel_of(id), Body::StartDistribution(start));
@@ -430,7 +436,8 @@ impl Power {
     /// Whose the shells, the apps and the files of the distribution `id` are that the host opens
     /// without naming anybody.
     pub fn default_user(&self, id: &str) -> String {
-        own_settings::default_user(&self.state, id)
+        // A desktop has the users of its distribution.
+        own_settings::default_user(&self.state, kernel_of(id))
     }
 
     /// How much memory the programs of each distribution that runs use, as each guest counts it now.
@@ -650,6 +657,25 @@ pub mod tests {
             Body::StartDistribution(start) => start,
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn x_fr39_a_desktop_starts_after_its_distribution_and_has_its_users() {
+        let (power, kernels, state) = power("desktop");
+        power
+            .session
+            .set_all(&["a".into(), "b".into(), "b+d".into()]);
+        let (_a, mut guest) = there(&power, &kernels);
+        assert_eq!(started(&mut guest).id, "a");
+        power.start("b+d").unwrap();
+        // One kernel for both.
+        let (_b, mut guest) = there(&power, &kernels);
+        assert_eq!(started(&mut guest).id, "b");
+        let start = started(&mut guest);
+        assert_eq!((start.id.as_str(), start.as_system), ("b+d", false));
+        own_settings::choose(&state, "b", Setting::DefaultUser, Some("ana")).unwrap();
+        assert_eq!(power.default_user("b+d"), "ana");
+        std::fs::remove_dir_all(state).unwrap();
     }
 
     #[test]

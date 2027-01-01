@@ -609,6 +609,14 @@ fn x_fr39_desktops_share_their_distributions_kernel_and_go_without_a_trace() {
     two.write(first, "/root/kept", "before");
     two.must(&["desktop", first, "add", &desktop]);
     let kept = |id: &str| two.dsl(&["shell", "-d", id, "-u", "root", "--", "cat", "/root/kept"]);
+    let as_root = |id: &str, line: &str| {
+        let words = ["shell", "-d", id, "-u", "root", "--", "sh", "-c", line];
+        two.must(&words).trim().to_owned()
+    };
+    let run = |id: &str, line: &str| {
+        let words = ["shell", "-d", id, "--cd", "~", "--", "sh", "-c", line];
+        two.must(&words).trim().to_owned()
+    };
     // One that cannot be taken back while the kernel runs, one of the network's, and one for crashes.
     let settings = || {
         let of = "/proc/sys/kernel/yama/ptrace_scope /proc/sys/net/ipv4/icmp_echo_ignore_all \
@@ -616,30 +624,27 @@ fn x_fr39_desktops_share_their_distributions_kernel_and_go_without_a_trace() {
         two.say(first, &format!("cat {of}"))
     };
     let before = settings();
-    // What the distribution has alone, after it was asked all that it is asked again below.
+    // Every file of the distribution's programs, with its size and when it was written.
+    let files = || {
+        let list = "find /usr /etc -xdev -printf '%p %s %T@\\n' | sort | sha256sum";
+        as_root(first, list)
+    };
+    let own = files();
     let alone = two.guests();
 
-    // Both are on, each with files of its own, on one kernel.
+    // It is in the distribution, and nothing of it runs yet.
     two.must(&["start", &system]);
-    assert!(two.guests() > alone, "the desktop has no process");
+    assert_eq!(two.guests(), alone, "the desktop runs something by itself");
     two.has_kernels(1, "a desktop has a kernel of its own");
-    assert_eq!(kept(first).stdout, b"before");
-    assert!(!kept(&system).status.success(), "they have the same files");
-    // Its image leaves the kernel as it was, and nobody is in it who needs no password.
+    assert_eq!(files(), own, "the desktop changed the distribution");
     assert_eq!(settings(), before);
-    let users = two.must(&[
-        "shell",
-        "-d",
-        &system,
-        "-u",
-        "root",
-        "--",
-        "cat",
-        "/etc/shadow",
-    ]);
-    let is_open = |line: &str| line.split(':').nth(1) == Some("");
-    assert!(!users.lines().any(is_open), "a user has no password");
-    // Whoever opens it first is asked who they are, and needs their password for root's work.
+    // The files of the users are the same, and those of the programs are not.
+    assert_eq!(kept(&system).stdout, b"before");
+    let release = |id: &str| as_root(id, ". /usr/lib/os-release; echo $ID-$VERSION_ID");
+    let (of_first, of_desktop) = (release(first), release(&system));
+    assert_ne!(of_first, of_desktop);
+
+    // Whoever opens it first is asked who they are, as in the distribution, whose shell this is.
     let mut opened = two.window(&["shell", "-d", &system, "--cd", "~"]);
     opened.until(ASKS, LIMIT);
     opened.type_in("ana\r");
@@ -651,23 +656,69 @@ fn x_fr39_desktops_share_their_distributions_kernel_and_go_without_a_trace() {
     // shell is there once it shows where to type.
     opened.until("password updated", LIMIT);
     opened.until("$ ", LIMIT);
-    opened.type_in("sudo sh -c 'echo now-$(id -un)-$((40 + 3))'; exit\r");
+    // What is installed from a desktop is installed in the distribution.
+    opened.type_in(
+        "sudo sh -c 'apt-get update && DEBIAN_FRONTEND=noninteractive apt-get -y install hello; \
+         echo now-$(id -un)-$((40 + 3))'; exit\r",
+    );
     // Its question, and not a word that is said before it: what is typed until then is thrown away.
     opened.until("[sudo", LIMIT);
     opened.until("assword", LIMIT);
     opened.type_in(PASSWORD);
     opened.until("now-root-43", LIMIT);
     assert_eq!(opened.end(), 0, "the first shell");
+    assert!(two.say(first, "hello").contains("Hello"));
     assert_eq!(two.say(&system, "id -un"), "ana");
     two.fails(&["shell", "-d", &system, "--", "sudo", "-n", "true"]);
 
+    // A program of the distribution runs there when one of the desktop calls it, as soon as it is installed, with
+    // the words, the input, the folder and the code of any other program.
+    let program = "#!/bin/sh\n. /usr/lib/os-release\necho \"$ID-$VERSION_ID $1 $(cat) $PWD $DSL_DESKTOP\"\nexit 7\n";
+    let app =
+        "[Desktop Entry]\nType=Application\nName=Test\nExec=dsl-test %U\nMimeType=text/x-dsl;\n";
+    two.write(first, "/usr/local/bin/dsl-test", program);
+    as_root(first, "chmod 755 /usr/local/bin/dsl-test");
+    two.write(first, "/usr/share/applications/dsl-test.desktop", app);
+    let lent = "/run/dsl/programs/applications";
+    let is_lent = format!("test -e {lent}/dsl-test.desktop && grep -q x-dsl {lent}/mimeinfo.cache");
+    until("a program that was installed is not in the desktop", || {
+        let words = ["shell", "-d", &system, "--", "sh", "-c", &is_lent];
+        two.dsl(&words).status.success()
+    });
+    let entry = run(&system, &format!("cat {lent}/dsl-test.desktop"));
+    assert!(entry.contains(" outside dsl-test %U"), "{entry}");
+    let calls = "cd /tmp && echo in | dsl-test 'two  words'; echo \"code $?\"";
+    let said = run(&system, calls);
+    let lines: Vec<&str> = said.lines().map(str::trim_end).collect();
+    assert_eq!(
+        lines,
+        [&format!("{of_first} two  words in /tmp"), "code 7"],
+        "{said}"
+    );
+
+    // Its apps have a bus of their own, whose programs are the desktop's too.
+    let names = "dbus-send --session --print-reply --dest=org.freedesktop.DBus / \
+                 org.freedesktop.DBus.GetConnectionUnixProcessID string:org.freedesktop.DBus | \
+                 sed -n 's/.*uint32 //p'";
+    let before_apps = two.guests();
+    let bus = run(&system, names);
+    let of_bus = as_root(
+        first,
+        &format!(". /proc/{bus}/root/usr/lib/os-release; echo $ID-$VERSION_ID"),
+    );
+    assert_eq!(of_bus, of_desktop);
+    assert_ne!(run(first, names), bus);
+
     // One that is off has no process, and what it is added to goes on.
+    let installed = files();
     two.must(&["stop", &system]);
     two.until("the processes of one that is off go on", |two| {
-        two.guests() <= alone
+        two.guests() <= before_apps
     });
     two.has_kernels(1, "the kernels that run");
     assert_eq!(kept(first).stdout, b"before");
+    let gone = ["shell", "-d", first, "--", "test", "-e"];
+    two.fails(&[&gone[..], &[&*format!("/run/dsl/desktops/{desktop}")]].concat());
 
     // It takes all of its files with it, and nothing of the distribution's.
     let place = layout::own_place(&two.shell.state, &system);
@@ -676,6 +727,8 @@ fn x_fr39_desktops_share_their_distributions_kernel_and_go_without_a_trace() {
     assert!(!place.exists(), "its files are left");
     two.fails(&["start", &system]);
     assert_eq!(kept(first).stdout, b"before");
+    assert_eq!(files(), installed, "its removal changed the distribution");
+    assert!(two.say(first, "hello").contains("Hello"));
 
     two.must(&["stop", first]);
     two.until("the kernel goes on without a system", |two| {

@@ -8,7 +8,7 @@ use std::path::Path;
 use crate::distros::{self, Processor};
 use crate::export::{self, Compress};
 use crate::install::{self, size, Computer, Host, Source};
-use crate::{commands, import, layout, limit, update};
+use crate::{commands, desktops, import, layout, limit, update};
 
 pub const USAGE: &str = "dsl install [--json] [--from-file <file>] [--location <folder>] [<id>|<name>] | \
      dsl export <id> <file>|- [--gzip|--xz] [--stop] | dsl import [--location <folder>] <name> <file>|- | \
@@ -90,9 +90,15 @@ fn add(state: &Path, asked: &InstallWords<'_>) -> Result<(), String> {
         (None, Some(file)) => {
             let sum = install::sum_of(file).map_err(|why| format!("{}: {why}", file.display()))?;
             match distros::pin_of_sum(&sum, Processor::host()) {
+                Some(pin) if desktops::is_desktop(&pin.id) => {
+                    return Err(desktops::added_instead(&pin.id))
+                }
                 Some(pin) => pin,
                 None => return add_published(state, asked, file, None),
             }
+        }
+        (Some(name), Some(_)) if desktops::is_desktop(name) => {
+            return Err(desktops::added_instead(name));
         }
         (Some(name), Some(file)) if distros::offered_pin(name, Processor::host()).is_err() => {
             return add_published(state, asked, file, Some(name));
@@ -102,6 +108,9 @@ fn add(state: &Path, asked: &InstallWords<'_>) -> Result<(), String> {
                 Some(id) => id,
                 None => default_id()?,
             };
+            if desktops::is_desktop(id) {
+                return Err(desktops::added_instead(id));
+            }
             distros::offered_pin(id, Processor::host()).map_err(|why| why.to_string())?
         }
     };

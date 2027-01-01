@@ -27,8 +27,9 @@ pub struct Offered {
     pub release: &'static str,
 }
 
-/// What DSL offers, the default first. All but Zorin OS are those of
-/// `.github/scripts/readme/dsl-versions.toml`; the newest Ubuntu is the default.
+/// The systems DSL offers, the default first, which are those of `.github/scripts/readme/dsl-versions.toml`. A
+/// system is told by whose packages it has. What is built on one and adds packages of its own is a desktop of it
+/// ([`DESKTOPS`]). The newest Ubuntu is the default.
 pub const OFFERED: &[Offered] = &[
     Offered {
         id: "ubuntu-26.04",
@@ -53,12 +54,6 @@ pub const OFFERED: &[Offered] = &[
         name: "Fedora Linux 45",
         default: false,
         release: "fedora",
-    },
-    Offered {
-        id: "zorin-18-core",
-        name: "Zorin OS 18 Core",
-        default: false,
-        release: "zorin",
     },
 ];
 
@@ -277,6 +272,8 @@ pub fn display_name(id: &str) -> String {
         .iter()
         .find(|offered| offered.id == id)
         .map(|offered| offered.name.to_owned())
+        // One that an earlier DSL installed by itself.
+        .or_else(|| Some(DESKTOPS.iter().find(|one| one.id == id)?.name.to_owned()))
         .unwrap_or_else(|| id.to_owned())
 }
 
@@ -325,14 +322,16 @@ mod tests {
     #[test]
     fn l_fr2_more_distributions_can_be_added_once() {
         let mut installed = Installed::first(Processor::X86_64);
-        installed.add("zorin-18-core", Processor::X86_64).unwrap();
+        installed.add("debian-13", Processor::X86_64).unwrap();
         assert_eq!(
-            installed.add("zorin-18-core", Processor::X86_64),
-            Err(Refused::AlreadyInstalled("zorin-18-core".into()))
+            installed.add("debian-13", Processor::X86_64),
+            Err(Refused::AlreadyInstalled("debian-13".into()))
         );
-        // Zorin OS has no arm64 image, so it is not offered there.
-        let mut arm = Installed::first(Processor::Arm64);
-        assert!(arm.add("zorin-18-core", Processor::Arm64).is_err());
+        // What is built on another's packages is a desktop, and no distribution.
+        assert!(installed.add("zorin-18-core", Processor::X86_64).is_err());
+        assert!(!OFFERED
+            .iter()
+            .any(|one| crate::desktops::is_desktop(one.id)));
         assert_eq!(Installed::parse(&installed.to_text()), installed);
     }
 

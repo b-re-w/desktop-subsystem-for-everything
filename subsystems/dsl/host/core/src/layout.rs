@@ -293,6 +293,11 @@ pub fn asking(state: &Path, id: &str) -> PathBuf {
     distribution(state, id).join("asking")
 }
 
+/// Held while the packages of that desktop, which has files of its own, are updated.
+pub fn updating_desktop(state: &Path, id: &str) -> PathBuf {
+    distribution(state, id).join("updating")
+}
+
 /// What the user chose for that distribution's ports at the host's localhost.
 pub fn ports(state: &Path, id: &str) -> PathBuf {
     distribution(state, id).join("ports")

@@ -11,6 +11,7 @@ use dsx_process::terminal::{profile, TerminalProfile};
 
 use crate::distros::display_name;
 use crate::publisher;
+use crate::systems::desktop_of;
 
 #[cfg_attr(windows, path = "terminal_profiles.mingw.rs")]
 #[cfg_attr(target_os = "linux", path = "terminal_profiles.linux.rs")]
@@ -31,8 +32,9 @@ pub fn follow(state: &Path, ids: &[String]) -> Result<(), String> {
     }
     let own = std::env::current_exe().map_err(|why| why.to_string())?;
     let dsl = own.with_file_name(format!("dsl{}", std::env::consts::EXE_SUFFIX));
-    // A publisher may want none.
+    // The shell in a desktop is its distribution's, and a publisher may want none.
     let ids: Vec<String> = (ids.iter())
+        .filter(|id| desktop_of(id).is_none())
         .filter(|id| publisher::read(state, id).in_terminal)
         .cloned()
         .collect();

@@ -1,29 +1,31 @@
 //! The desktops that are added to an installed distribution, and share its kernel.
 //!
-//! There are two kinds. One that is made for the distribution's own release is a few packages of it: the
-//! programs, the users and the files are the same with it as without. One that is built on another release
-//! has a file system of its own and is a second system on the same kernel ([`crate::systems`]): what is
-//! installed in one is not in the other, and the shared folders of the host are the same in both.
+//! There are two kinds. One is a few packages of the distribution. The other is built on the same packages and has
+//! programs and files of its own, maybe of another release: these are on a disk of its own, and seen in it
+//! alone. With both, the programs that the user installs, the users and the files are the distribution's, and
+//! what is installed in one desktop is in all. The guest puts that together (`guest/integration/src/desktop.rs`).
 //!
 //! Each app of either opens in a window of the host's, so nothing of a desktop itself has to run: its panel,
 //! its settings services and its login screen stay off. The packages of a desktop turn services on as they
-//! are installed, and those are turned off again. A desktop with a file system of its own runs from when it
-//! is asked for (`dsl start`, a shell, an app) until it is stopped.
+//! are installed, and those are turned off again. A desktop with files of its own is there from when it
+//! is asked for (`dsl start`, an app) until it is stopped, and nothing of it runs before its first app does.
 
 use std::collections::BTreeSet;
 use std::fs::File;
-use std::io;
+use std::io::{self, IsTerminal};
 use std::path::Path;
 use std::sync::Mutex;
 
 use dsl_integration_protocol::Distribution;
 use dsx_files::bytes::Bytes;
 use dsx_files::file_write::replace_on_disk;
+use dsx_files::lock::Lock;
 use serde_json::{json, Value};
 
-use crate::distros::{self, display_name, Processor, OFFERED};
+use crate::distros::{self, display_name, Offered, Processor, OFFERED};
 use crate::image::erofs;
 use crate::install::{self, Computer, Host, Source};
+use crate::integration::opener;
 use crate::systems::{kernel_of, system_of};
 use crate::{commands, layout, settings};
 
@@ -41,8 +43,8 @@ pub enum Brings {
 pub enum Way {
     /// By packages of the distribution, for each that calls itself so in its `os-release`.
     Packages(&'static [(&'static str, Brings)]),
-    /// It has a file system of its own, made of the image with the desktop's id.
-    OwnFiles,
+    /// It has files of its own, of the image with the desktop's id, for a distribution that calls itself this.
+    OwnFiles(&'static str),
 }
 
 /// A desktop that DSL offers.
@@ -61,7 +63,7 @@ pub const DESKTOPS: &[Desktop] = &[
         id: "zorin-18-core",
         name: "Zorin OS 18 Core",
         recommended: true,
-        way: Way::OwnFiles,
+        way: Way::OwnFiles("ubuntu"),
     },
     Desktop {
         id: "gnome",
@@ -87,7 +89,7 @@ pub const DESKTOPS: &[Desktop] = &[
         id: "wildos-0.1",
         name: "Wild OS 0.1 Beta",
         recommended: false,
-        way: Way::OwnFiles,
+        way: Way::OwnFiles("debian"),
     },
 ];
 
@@ -95,9 +97,9 @@ pub const DESKTOPS: &[Desktop] = &[
 const NOTICES: &str = include_str!("../../../distros/desktop-notices.json");
 
 impl Desktop {
-    /// Whether the programs that are installed in the distribution can be used in it.
-    pub fn keeps_programs(&self) -> bool {
-        matches!(self.way, Way::Packages(_))
+    /// Whether it has files of its own, which go with it.
+    pub fn has_files(&self) -> bool {
+        matches!(self.way, Way::OwnFiles(_))
     }
 
     /// What brings it to a distribution that calls itself `release`, when its packages do.
@@ -106,8 +108,21 @@ impl Desktop {
             Way::Packages(all) => (all.iter())
                 .find(|(own, _)| Some(*own) == release)
                 .map(|(_, brings)| *brings),
-            Way::OwnFiles => None,
+            Way::OwnFiles(_) => None,
         }
+    }
+
+    /// The distribution that has to be installed for it, where none of those that call themselves `releases` will
+    /// do. `None` when one does, or DSL has none for it.
+    fn needs(&self, releases: &[String], processor: Processor) -> Option<&'static Offered> {
+        let Way::OwnFiles(of) = self.way else {
+            return None;
+        };
+        if releases.iter().any(|one| one == of) {
+            return None;
+        }
+        let fits = |one: &&Offered| one.release == of && distros::pin(one.id, processor).is_some();
+        OFFERED.iter().find(fits)
     }
 
     /// What is known of this desktop alone, in the language of each key; null for one with nothing to say.
@@ -125,24 +140,32 @@ impl Desktop {
             Some(more) => format!(". {}", more.trim_end_matches('.')),
             None => String::new(),
         };
-        if self.keeps_programs() {
-            format!(
-                "the programs, the users and the files of {distribution} stay as they are with {name}"
-            )
+        let same = format!(
+            "the programs, the users and the files of {distribution} stay as they are with {name}"
+        );
+        if self.has_files() {
+            format!("{same}. The programs that it brings are seen in it alone{more}")
         } else {
-            format!(
-                "{name} has a file system of its own: the programs that you installed in {distribution} are \
-                 not in it, and have to be installed there again. Both see the shared folders of this \
-                 computer{more}"
-            )
+            same
         }
     }
 }
 
-/// Whether the system `id` is a desktop with files of its own, which has its place under a distribution.
-/// `dsl install` can still install it as a distribution.
+/// Whether `id` is a desktop with files of its own, which is added to a distribution and is none itself.
 pub fn is_desktop(id: &str) -> bool {
-    (DESKTOPS.iter()).any(|one| one.way == Way::OwnFiles && one.id == id)
+    DESKTOPS.iter().any(|one| one.has_files() && one.id == id)
+}
+
+/// What somebody is told who installs the desktop `id` as a distribution.
+pub fn added_instead(id: &str) -> String {
+    let name = display_name(id);
+    format!("{name} is a desktop, which is added to a distribution: dsl desktop <distribution> add {id}")
+}
+
+/// Whether the packages of the desktop `id` are updated now.
+pub fn is_updating(state: &Path, id: &str) -> bool {
+    let path = layout::updating_desktop(state, id);
+    path.exists() && matches!(Lock::take(&path), Ok(None))
 }
 
 /// What the distribution `id` calls itself: the `ID` of its `os-release`, which is known of one that DSL offers
@@ -169,7 +192,7 @@ pub fn offered_for(id: &str, release: Option<&str>, processor: Processor) -> Vec
     }
     let fits = |one: &Desktop| match one.way {
         Way::Packages(_) => one.brought_to(release).is_some(),
-        Way::OwnFiles => distros::pin(one.id, processor).is_some(),
+        Way::OwnFiles(of) => release == Some(of) && distros::pin(one.id, processor).is_some(),
     };
     DESKTOPS.iter().copied().filter(fits).collect()
 }
@@ -177,6 +200,29 @@ pub fn offered_for(id: &str, release: Option<&str>, processor: Processor) -> Vec
 /// [`offered_for`] a distribution of `state` on this computer.
 fn offered_here(state: &Path, id: &str) -> Vec<Desktop> {
     offered_for(id, release_of(state, id).as_deref(), Processor::host())
+}
+
+/// What each installed distribution calls itself.
+fn releases(state: &Path) -> Vec<String> {
+    let installed = install::read_installed(state);
+    let all = installed.distributions();
+    all.filter_map(|id| release_of(state, id)).collect()
+}
+
+/// The desktops that no installed distribution is for, each with the one that is. They are shown with every
+/// distribution, as it is there that somebody looks for a desktop.
+fn needing_another(state: &Path, id: &str) -> Vec<(Desktop, &'static Offered)> {
+    if is_desktop(id) {
+        return Vec::new();
+    }
+    let (releases, processor) = (releases(state), Processor::host());
+    let has_image = |one: &&Desktop| distros::pin(one.id, processor).is_some();
+    let needs = |one: &Desktop| Some((*one, one.needs(&releases, processor)?));
+    DESKTOPS
+        .iter()
+        .filter(has_image)
+        .filter_map(needs)
+        .collect()
 }
 
 /// The desktops of the distribution `id` that are packages of it.
@@ -200,7 +246,7 @@ pub fn added(state: &Path, id: &str) -> Vec<Desktop> {
     let (installed, packaged) = (install::read_installed(state), packaged(state, id));
     let is_added = |one: &Desktop| match one.way {
         Way::Packages(_) => packaged.contains(one.id),
-        Way::OwnFiles => installed.contains(&system_of(id, one.id)),
+        Way::OwnFiles(_) => installed.contains(&system_of(id, one.id)),
     };
     DESKTOPS.iter().copied().filter(is_added).collect()
 }
@@ -237,16 +283,49 @@ fn check(state: &Path, id: &str) -> Result<(), String> {
     })
 }
 
-/// Adds the desktop `name` to the distribution `id`.
-pub fn add(state: &Path, id: &str, name: &str, location: Option<&Path>) -> Result<(), String> {
-    let desktop = find(state, id, name)?;
+/// Adds the desktop `name` to the distribution `id`, or to the one that it is for when none is installed, once
+/// `agrees` says that this one may be. It is asked with a question for the user.
+pub fn add(
+    state: &Path,
+    id: &str,
+    name: &str,
+    location: Option<&Path>,
+    agrees: impl FnOnce(&str) -> Result<bool, String>,
+) -> Result<(), String> {
+    let desktop = match find(state, id, name) {
+        Ok(desktop) => desktop,
+        Err(why) => {
+            check(state, id)?;
+            let of = of_another(state, name).ok_or(why)?;
+            let (title, system) = (of.0.name, of.1);
+            let (of, is_there) = match &system {
+                Ok(there) => (there.as_str(), true),
+                Err(offered) => (offered.id, false),
+            };
+            let shown = display_name(of);
+            if is_there {
+                return Err(format!(
+                    "{title} is a desktop of {shown}: dsl desktop {of} add {name}"
+                ));
+            }
+            let question = format!(
+                "{title} is a desktop of {shown}, which is not installed. Install it first?"
+            );
+            if !agrees(&question)? {
+                return Err(format!("{title} was not added"));
+            }
+            let pin = distros::offered_pin(of, Processor::host()).map_err(|why| why.to_string())?;
+            install::install(state, &pin, Source::default(), &mut Computer::default())?;
+            return add(state, of, name, location, |_: &str| Ok(false));
+        }
+    };
     if added(state, id).contains(&desktop) {
         return Err(format!("{id} has {} already", desktop.name));
     }
     let mut host = Computer::default();
     host.say(&desktop.notice(id));
     match desktop.way {
-        Way::OwnFiles => {
+        Way::OwnFiles(_) => {
             let pin = distros::pin(desktop.id, Processor::host())
                 .ok_or_else(|| format!("{} is not for this computer", desktop.name))?;
             let system = system_of(id, desktop.id);
@@ -280,6 +359,53 @@ pub fn add(state: &Path, id: &str, name: &str, location: Option<&Path>) -> Resul
     }
 }
 
+/// The desktop `name` that is for another distribution than the one that was named: an installed one by its id, or
+/// one that DSL offers.
+fn of_another(state: &Path, name: &str) -> Option<(Desktop, Result<String, &'static Offered>)> {
+    let desktop = *DESKTOPS.iter().find(|one| one.id == name)?;
+    let Way::OwnFiles(of) = desktop.way else {
+        return None;
+    };
+    distros::pin(desktop.id, Processor::host())?;
+    let installed = install::read_installed(state);
+    let mut all = installed.distributions();
+    let there = all.find(|id| release_of(state, id).as_deref() == Some(of));
+    let system = match there {
+        Some(id) => Ok(id.clone()),
+        None => Err(desktop.needs(&[], Processor::host())?),
+    };
+    Some((desktop, system))
+}
+
+/// Has the packages that the desktop `name` of the distribution `id` brought be updated, by their own package
+/// manager. What the user installed is not among them, and is updated with the distribution. Nothing of the desktop
+/// runs meanwhile, and its files are written by nobody else.
+pub fn update(state: &Path, id: &str, name: &str) -> Result<(), String> {
+    const LINE: &str = "export DEBIAN_FRONTEND=noninteractive LC_ALL=C; \
+                        apt-get update && apt-get -y -o DPkg::Lock::Timeout=600 full-upgrade && \
+                        apt-get -y autoremove && apt-get clean";
+    check(state, id)?;
+    let known = added(state, id).into_iter().find(|one| one.id == name);
+    let desktop = known.ok_or_else(|| format!("{id} has no desktop called {name}"))?;
+    if !desktop.has_files() {
+        return Err(format!(
+            "{} is among the packages of {id}, and is updated with them",
+            desktop.name
+        ));
+    }
+    let system = system_of(id, desktop.id);
+    opener::stop(state, &system, false)?;
+    let path = layout::updating_desktop(state, &system);
+    let held = Lock::take(&path).map_err(at(&path))?;
+    let held = held.ok_or_else(|| format!("{} is updated already", desktop.name))?;
+    let ended = commands::run_as_root(state, &system, LINE.to_owned());
+    // It starts as a desktop again only once it has ended.
+    let stopped = opener::stop(state, &system, false);
+    drop(held);
+    done(ended?, || format!("{} was not updated", desktop.name))?;
+    stopped
+}
+
 /// Takes the desktop `name` from the distribution `id`. Its other desktops stay, and so do the programs
 /// that the user installed there.
 pub fn remove(state: &Path, id: &str, name: &str) -> Result<(), String> {
@@ -287,7 +413,7 @@ pub fn remove(state: &Path, id: &str, name: &str) -> Result<(), String> {
     let known = added(state, id).into_iter().find(|one| one.id == name);
     let desktop = known.ok_or_else(|| format!("{id} has no desktop called {name}"))?;
     match desktop.way {
-        Way::OwnFiles => install::remove(state, &system_of(id, desktop.id)),
+        Way::OwnFiles(_) => install::remove(state, &system_of(id, desktop.id)),
         Way::Packages(_) => {
             let brings = brings(state, id, &desktop)?;
             let _change = install::change(state)?;
@@ -385,7 +511,7 @@ pub fn shown(state: &Path, id: &str, known: Option<&[Distribution]>) -> Vec<Valu
     );
     let one = |desktop: &Desktop| {
         let system = match desktop.way {
-            Way::OwnFiles => Some(system_of(id, desktop.id)),
+            Way::OwnFiles(_) => Some(system_of(id, desktop.id)),
             Way::Packages(_) => None,
         };
         let is_added = added.contains(desktop);
@@ -400,28 +526,63 @@ pub fn shown(state: &Path, id: &str, known: Option<&[Distribution]>) -> Vec<Valu
             "recommended": desktop.recommended,
             "notice": desktop.known(),
             "added": is_added,
-            // Whether the programs of the distribution are in it.
-            "keeps_programs": desktop.keeps_programs(),
+            // Whether it has files of its own, which are deleted with it.
+            "own_files": desktop.has_files(),
+            // The distribution that is installed first when this is added, as it is a desktop of that one.
+            "needs": "",
             // What `dsl start`, `dsl stop` and `dsl shell -d` know it by, when it is a system of its own.
             "system": system.unwrap_or_default(),
             "state": how,
             "problem": now.map(|one| one.problem.as_str()).unwrap_or_default(),
         })
     };
-    all.iter().map(one).collect()
+    let others = needing_another(state, id);
+    let others = others.iter().map(|(desktop, system)| {
+        let mut shown = one(desktop);
+        shown["needs"] = system.name.into();
+        shown["recommended"] = false.into();
+        shown
+    });
+    all.iter().map(one).chain(others).collect()
 }
 
-pub const USAGE: &str = "dsl desktop <id> | dsl desktop <id> add [--location <folder>] <name> | \
-     dsl desktop <id> remove <name>";
+pub const USAGE: &str =
+    "dsl desktop <id> | dsl desktop <id> add [--with-system] [--location <folder>] <name> | \
+     dsl desktop <id> update <name> | dsl desktop <id> remove <name>";
+
+/// The word by which whoever adds a desktop agrees that the distribution it is for is installed first.
+const WITH_SYSTEM: &str = "--with-system";
+
+/// Asks in the terminal, and takes no answer for a yes, as the question is of what was asked for.
+fn ask(question: &str) -> Result<bool, String> {
+    if !io::stdin().is_terminal() {
+        return Err(format!("{question} {WITH_SYSTEM} says yes"));
+    }
+    eprint!("{question} [Y/n] ");
+    let mut answer = String::new();
+    let read = io::stdin().read_line(&mut answer);
+    let read = read.map_err(|why| why.to_string())?;
+    let answer = answer.trim().to_lowercase();
+    Ok(read > 0 && matches!(answer.as_str(), "" | "y" | "yes"))
+}
 
 /// Does what the words after `dsl desktop` say, or gives `None` when they say nothing.
 pub fn run(state: &Path, words: &[&str]) -> Option<Result<(), String>> {
-    Some(match words {
+    let agreed = words.contains(&WITH_SYSTEM);
+    let others: Vec<&str> = (words.iter().copied())
+        .filter(|word| *word != WITH_SYSTEM)
+        .collect();
+    if agreed && others.get(1) != Some(&"add") {
+        return None;
+    }
+    let agrees = |question: &str| if agreed { Ok(true) } else { ask(question) };
+    Some(match others[..] {
         [id] | [id, "list"] => list(state, id),
         [id, "add", "--location", folder, name] | [id, "add", name, "--location", folder] => {
-            add(state, id, name, Some(Path::new(folder)))
+            add(state, id, name, Some(Path::new(folder)), agrees)
         }
-        [id, "add", name] if !name.starts_with('-') => add(state, id, name, None),
+        [id, "add", name] if !name.starts_with('-') => add(state, id, name, None, agrees),
+        [id, "update", name] => update(state, id, name),
         [id, "remove", name] => remove(state, id, name),
         _ => return None,
     })
@@ -437,17 +598,23 @@ fn list(state: &Path, id: &str) -> Result<(), String> {
         } else {
             ""
         };
-        let programs = if desktop.keeps_programs() {
-            "has the programs you installed".to_owned()
-        } else {
+        let programs = if desktop.has_files() {
             format!(
-                "has programs of its own, and is `{}`",
+                "has the programs you installed and its own, and is `{}`",
                 system_of(id, desktop.id)
             )
+        } else {
+            "has the programs you installed".to_owned()
         };
         println!(
             "{mark} {:<16} {}{note}: {programs}",
             desktop.id, desktop.name
+        );
+    }
+    for (desktop, system) in needing_another(state, id) {
+        println!(
+            "  {:<16} {}: a desktop of {}, which is installed first",
+            desktop.id, desktop.name, system.name
         );
     }
     Ok(())
@@ -478,7 +645,7 @@ mod tests {
     fn l_fr2_zorin_os_core_is_recommended_among_the_desktops_and_pro_is_not_offered() {
         let zorin = offered_for(UBUNTU, Some("ubuntu"), Processor::X86_64)[0];
         assert!(zorin.id.starts_with("zorin") && zorin.recommended);
-        assert_eq!(zorin.way, Way::OwnFiles);
+        assert!(zorin.has_files());
         assert_eq!(DESKTOPS.iter().filter(|one| one.recommended).count(), 1);
         assert!(!pins()
             .iter()
@@ -489,12 +656,19 @@ mod tests {
     fn x_fr39_both_ways_are_in_one_list_that_says_whose_programs_are_there() {
         let offered = offered_for(UBUNTU, Some("ubuntu"), Processor::X86_64);
         let of = |id: &str| *offered.iter().find(|one| one.id == id).unwrap();
-        assert!(of("gnome").keeps_programs() && of("kde").keeps_programs());
-        assert!(!of("zorin-18-core").keeps_programs());
-        assert!(of("zorin-18-core").notice(UBUNTU).contains("again"));
-        let wild = of("wildos-0.1");
-        assert!(!wild.keeps_programs() && !wild.recommended);
-        assert!(wild.name.contains("Beta") && wild.notice(UBUNTU).contains("is a beta"));
+        assert!(!of("gnome").has_files() && !of("kde").has_files());
+        assert!(of("zorin-18-core").has_files());
+        // What the user installed is in each.
+        for desktop in &offered {
+            assert!(desktop.notice(UBUNTU).contains("stay as they are"));
+        }
+        // It is built on Debian's packages, and is a desktop of Debian alone.
+        assert!(!offered.iter().any(|one| one.id == "wildos-0.1"));
+        let of_debian = offered_for("debian-13", Some("debian"), Processor::X86_64);
+        assert!(!of_debian.iter().any(|one| one.id == "zorin-18-core"));
+        let wild = *of_debian.iter().find(|one| one.id == "wildos-0.1").unwrap();
+        assert!(wild.has_files() && !wild.recommended);
+        assert!(wild.name.contains("Beta") && wild.notice("debian-13").contains("is a beta"));
         assert!(!of("zorin-18-core").notice(UBUNTU).contains("beta"));
         // The settings app is written in fourteen languages, and says it in its own.
         let known = wild.known();
@@ -503,11 +677,10 @@ mod tests {
         assert!(of("zorin-18-core").known().is_null());
         // Zorin OS and Wild OS have no arm64 image.
         let arm = offered_for(UBUNTU, Some("ubuntu"), Processor::Arm64);
-        assert!(!arm.is_empty() && arm.iter().all(Desktop::keeps_programs));
+        assert!(!arm.is_empty() && !arm.iter().any(Desktop::has_files));
         // Its name says nothing of its packages, and none is its own desktop.
         for release in [None, Some("arch")] {
-            let offered = offered_for("ubuntu-mine", release, Processor::X86_64);
-            assert!(!offered.iter().any(|one| one.keeps_programs()));
+            assert!(offered_for("ubuntu-mine", release, Processor::X86_64).is_empty());
         }
         assert!(offered_for("zorin-18-core", Some("zorin"), Processor::X86_64).is_empty());
     }
@@ -594,15 +767,41 @@ mod tests {
     #[test]
     fn x_fr39_a_desktop_is_added_to_a_distribution_alone() {
         let state = state("alone", &[UBUNTU, ZORIN]);
-        assert!(add(&state, "other", "gnome", None).is_err());
-        assert!(add(&state, ZORIN, "gnome", None)
-            .unwrap_err()
-            .contains("desktop of"));
-        assert!(add(&state, UBUNTU, "none", None)
-            .unwrap_err()
-            .contains("gnome"));
-        let folder = Some(Path::new("somewhere"));
-        assert!(add(&state, UBUNTU, "gnome", folder).is_err());
+        let add = |id: &str, name: &str, folder: Option<&Path>| {
+            let asked = |question: &str| panic!("{question}");
+            add(&state, id, name, folder, asked).unwrap_err()
+        };
+        add("other", "gnome", None);
+        assert!(add(ZORIN, "gnome", None).contains("desktop of"));
+        assert!(add(UBUNTU, "none", None).contains("gnome"));
+        add(UBUNTU, "gnome", Some(Path::new("somewhere")));
+        std::fs::remove_dir_all(state).unwrap();
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn x_fr39_a_desktop_of_a_distribution_that_is_not_there_asks_for_it_first() {
+        let state = state("another", &[UBUNTU]);
+        let asked = std::cell::RefCell::new(String::new());
+        let refuses = |question: &str| {
+            question.clone_into(&mut asked.borrow_mut());
+            Ok(false)
+        };
+        let add = |state: &Path| add(state, UBUNTU, "wildos-0.1", None, refuses).unwrap_err();
+        assert!(add(&state).contains("not added"));
+        assert!(asked.take().contains("desktop of Debian 13"));
+        assert_eq!(install::read_installed(&state).ids(), [UBUNTU]);
+        let needs = |state: &Path| {
+            let all = shown(state, UBUNTU, None);
+            let wild = all.iter().find(|one| one["id"] == "wildos-0.1")?;
+            Some(wild["needs"].clone())
+        };
+        assert_eq!(needs(&state), Some(json!("Debian 13")));
+        // With a Debian it is a desktop of that, and nobody is asked.
+        std::fs::write(layout::installed(&state), format!("{UBUNTU}\ndebian-13\n")).unwrap();
+        assert!(add(&state).contains("dsl desktop debian-13 add wildos-0.1"));
+        assert!(asked.take().is_empty());
+        assert_eq!(needs(&state), None);
         std::fs::remove_dir_all(state).unwrap();
     }
 

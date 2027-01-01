@@ -59,7 +59,7 @@ on:
         required: false
         default: ""
       desktops:
-        description: "Instead of all tests on a started Ubuntu, add these desktops to it, such as: zorin-18-core wildos-0.1"
+        description: "Instead of all tests on a started Ubuntu, add these desktops to it, such as: zorin-18-core gnome"
         type: string
         required: false
         default: ""

@@ -13,10 +13,13 @@
 //!                          keeps it in that folder, a new or an empty one, on any drive
 //! dsl desktop <id>         the desktops that can be added to a distribution, and those it has. They share
 //!                          its kernel, and each app has a window of its own as before
-//! dsl desktop <id> add [--location <folder>] <name>
-//!                          adds one, and says first whether the programs that are installed are in it. One
-//!                          that they are not in is a system of its own, which `dsl shell -d`, `dsl start`
-//!                          and the other commands know as `<id>+<name>`
+//! dsl desktop <id> add [--with-system] [--location <folder>] <name>
+//!                          adds one. The programs that are installed are in every one. One that brings files of
+//!                          its own is known to `dsl start`, `dsl stop` and `dsl shell -d` as `<id>+<name>`. One
+//!                          that is for a distribution that is not installed asks whether that is to come first,
+//!                          and `--with-system` says yes
+//! dsl desktop <id> update <name>
+//!                          updates the packages that one with files of its own brought
 //! dsl desktop <id> remove <name>
 //!                          takes it away. The distribution and its other desktops stay as they are
 //! dsl remove <id>          removes a distribution, its desktops and its disks, the default one too. As for a
@@ -301,7 +304,7 @@ fn list(state: &Path) -> Result<(), String> {
     }
     for id in installed.ids() {
         if desktop_of(id).is_some() {
-            println!("* {id:<16} {}", distros::display_name(id));
+            println!("* {id:<16} {}, a desktop", distros::display_name(id));
         } else if !distros::OFFERED.iter().any(|offered| offered.id == id) {
             println!("* {id:<16} yours");
         }

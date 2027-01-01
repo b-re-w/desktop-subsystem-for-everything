@@ -103,10 +103,12 @@ pub fn shell(state: &Path, asked: &ShellWords<'_>) -> Result<i32, String> {
     let user = asked.user.map(user_name).transpose()?.unwrap_or_default();
     // Before DSL is started: a folder that is not there opens nothing.
     let folder = start_folder(state, &id, asked.cd)?;
+    // A desktop has the users of its distribution.
+    let whose = kernel_of(&id);
     if asked.command.is_none() && shell_client::here(Vec::new()).pty {
-        first_user::set_up(state, &id)?;
+        first_user::set_up(state, whose)?;
     } else {
-        first_user::wait(state, &id)?;
+        first_user::wait(state, whose)?;
     }
     let command = asked.command.map(command_line::line).unwrap_or_default();
     let paths = Paths::new(state);
