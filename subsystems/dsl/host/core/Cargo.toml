@@ -1,7 +1,7 @@
 [package]
 name = "dsl-host-core"
 version = "0.1.0"
-description = "DSL's host side: its distributions, its one kernel process, and the service that runs them"
+description = "DSL's host side: its distributions, the kernel process of each, and the service that runs them"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
@@ -51,6 +51,8 @@ dsx-files = { path = "../../../../dsx/files" }
 dsx-hal = { path = "../../../../dsx/hal" }
 dsx-process = { path = "../../../../dsx/process" }
 dsx-protocol = { path = "../../../../dsx/protocol" }
+# Whether another user's DSL runs, which an update shuts down too.
+dsx-setup = { path = "../../../../dsx/setup" }
 dsx-transport = { path = "../../../../dsx/protocol/transport" }
 # The keys that the lists of DSL's releases are signed with. The tests make their own.
 ed25519-dalek = "2"
@@ -89,6 +91,8 @@ objc2 = "0.6"
 dsl-host-cuda = { path = "../cuda" }
 
 [target.'cfg(windows)'.dependencies]
+# The renderer of what the apps draw with the GPU, which the window manager starts.
+dsx-renderer = { path = "../../../../dsx/hal/graphics/program" }
 # The places only one program is told of: the window manager's, and that of the apps' pages.
 getrandom = "0.2"
 # Files that take room only for what is written to them, and files one process at a time holds.
@@ -115,3 +119,14 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+# What the screen shows of a window is read once the desktop is drawn.
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Graphics_Dwm"] }
+
+# A desktop without a screen, as the tests play it.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+wayland-protocols = { version = "0.32", features = ["server"] }
+wayland-server = "0.31"
+# The kernel's side of a connection that shares memory.
+dsx-kernel = { path = "../../../../dsx/kernel" }

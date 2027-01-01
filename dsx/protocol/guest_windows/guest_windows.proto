@@ -190,7 +190,8 @@ message WindowUpdated {
 }
 
 message Popup {
-  // The popup's top left corner from its parent's, in the parent's pixels.
+  // The top left corner of the popup's picture from that of its parent's, in the parent's pixels.
+  // The picture has the shadow its app draws around it.
   int32 left = 1;
   int32 top = 2;
   // Whether it takes pointer input.
@@ -206,6 +207,10 @@ message Popup {
   // What the host may do to keep it on the monitor, as xdg_positioner numbers it: 1 and 2 slide
   // it across and down, 4 and 8 turn it to the other side.
   uint32 adjust = 9;
+  // The part of its picture that is the popup, in the picture's pixels, for a host that places it:
+  // that part is beside the parent and stays on the monitor. Around it is the shadow its app draws.
+  // Without it the whole picture is the popup.
+  dsa.control.v1.Rect body = 10;
 }
 
 enum Edge {
@@ -351,13 +356,18 @@ message WindowConfigure {
   // For a popup a host placed itself (Monitors.host_places_popups), it is from the parent's.
   int32 left = 11;
   int32 top = 12;
-  // The renderer's display the window's frames go to. The host hands them out, because every
+  // What the window's frames are known by, on every host. The host hands them out, because every
   // distribution's compositor draws through the one renderer. Never 0.
   uint32 display_id = 13;
   // Something else changed: the size stays what it is, or what it becomes as the app follows a
   // configure before this one. The host does not know which of the two it is, and a size it
   // names again would take back one the app chose since.
   bool keeps_size = 14;
+  // The renderer's own number for the window's display, where the frames that the GPU drew go
+  // through a renderer beside those that are read from the apps' memory (MemoryLoans). It has
+  // only so many of them, so a number is another window's once this one is gone. 0 for a window
+  // that has none.
+  uint32 renderer_display = 15;
 }
 
 // A key of the host's keyboard. `code` is the key's place on the keyboard, as Linux numbers it
@@ -443,6 +453,11 @@ message ClipFile {
   // Where the reader finds the file itself, when both sides see it (a shared folder); empty
   // when its content must be read.
   string path = 4;
+  // It is a folder: what is read of it is a stream of all that is in it (dsx_files::folder_stream).
+  bool folder = 5;
+  // Of a guest's file that is one of the host's: where, by the name the guest's kernel mounts the
+  // host's folder by (drives:c/a.txt), which the host makes its own path of.
+  string place = 6;
 }
 
 // The receiver of an offer reads one format of it, or one of its files, a piece at a time: it

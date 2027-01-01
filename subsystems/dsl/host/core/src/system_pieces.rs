@@ -660,12 +660,17 @@ impl Bytes for Made {
     }
 }
 
-/// How much of the host's disk an install needs that comes this way.
-pub fn room(way: &Way) -> u64 {
+/// How many bytes an install gets that comes this way.
+pub fn download(way: &Way) -> u64 {
     let first = way
         .first()
         .map_or(way.list.first.len(), |first| first.len());
-    first as u64 * PIECE + BESIDE
+    first as u64 * PIECE
+}
+
+/// How much of the host's disk it needs.
+pub fn room(way: &Way) -> u64 {
+    download(way) + BESIDE
 }
 
 /// Makes the folder `system`, or goes on with one that an install which was cut off left, and gets what a
@@ -1128,11 +1133,16 @@ fn add_first(system: &Path, by: &Bringing, pieces: &BTreeSet<u64>) -> io::Result
 
 /// How the host says whether this computer has a connection.
 pub(crate) fn reconnects() -> io::Result<Reconnects> {
+    Ok(dsx_api::web::reconnects(&host_user()?))
+}
+
+/// The user's identifier on the host, by whose settings the host is asked. Unix's hosts ask by the session.
+pub fn host_user() -> io::Result<String> {
     #[cfg(windows)]
     let user = dsx_base::user::current_user_sid()?;
     #[cfg(not(windows))]
     let user = String::new();
-    Ok(dsx_api::web::reconnects(&user))
+    Ok(user)
 }
 
 #[cfg(test)]

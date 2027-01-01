@@ -414,6 +414,20 @@ pub fn ask_end() {
 /// The interrupt that asks the kernel what the guest's memory is. Its first processor takes it.
 const IRQ_CENSUS: u64 = 16384;
 
+/// The interrupt that has a kernel made to be measured say what every task waits for.
+#[cfg(feature = "counts")]
+const IRQ_TASKS: u64 = 8388608;
+
+/// Has the kernel of this process say in its log what every task of the guest is at, for a guest that does
+/// not go on. A kernel that is not made to be measured says nothing. Any thread may call it.
+#[cfg(feature = "counts")]
+pub fn ask_tasks() {
+    let time = INPUT_TIME.lock().unwrap_or_else(|held| held.into_inner());
+    if let Some(time) = time.as_ref() {
+        time.raise(0, IRQ_TASKS);
+    }
+}
+
 /// What the kernel of this process says of the guest's memory.
 static CENSUS: Census = Census::new();
 
@@ -2576,6 +2590,12 @@ fn file_resize(open: u64, size: u64) -> i64 {
 }
 
 kernel_abi! {
+fn file_sector(open: u64) -> i64 {
+    with_folders(|folders| folders.sector(open))
+}
+}
+
+kernel_abi! {
 fn file_sync(open: u64) -> i64 {
     let started = std::time::Instant::now();
     let synced = with_folders(|folders| folders.sync(open).map(|()| 0));
@@ -2683,6 +2703,61 @@ fn file_is_spelled(folder: u64, path: *const u8, length: u64) -> i64 {
         // SAFETY: the kernel passes bytes it keeps until this returns.
         let path = unsafe { given(path, length) };
         folders.is_spelled(folder as usize, path).map(u64::from)
+    })
+}
+}
+
+kernel_abi! {
+fn file_links(folder: u64, drives: *const u8, length: u64) -> i64 {
+    with_folders(|folders| {
+        // SAFETY: the kernel passes bytes it keeps until this returns.
+        let drives = unsafe { given(drives, length) };
+        folders.show_links(folder as usize, drives).map(|()| 0)
+    })
+}
+}
+
+kernel_abi! {
+fn file_link_read(folder: u64, path: *const u8, length: u64, text: *mut u8, capacity: u64) -> i64 {
+    with_folders(|folders| {
+        // SAFETY: the kernel passes bytes it keeps until this returns.
+        let path = unsafe { given(path, length) };
+        let found = folders.link_text(folder as usize, path)?;
+        // SAFETY: the kernel passes room of its own that nothing else uses meanwhile.
+        let into = unsafe { room(text, capacity) };
+        let into = into.get_mut(..found.len()).ok_or(dsx_files::errno::ENAMETOOLONG)?;
+        into.copy_from_slice(found.as_bytes());
+        Ok(found.len() as u64)
+    })
+}
+}
+
+kernel_abi! {
+fn file_link_make(
+    folder: u64,
+    path: *const u8,
+    length: u64,
+    text: *const u8,
+    text_length: u64,
+    about: *mut About,
+) -> i64 {
+    with_folders(|folders| {
+        // SAFETY: the kernel passes bytes it keeps until this returns.
+        let (path, text) = unsafe { (given(path, length), given(text, text_length)) };
+        let made = folders.make_link(folder as usize, path, text)?;
+        // SAFETY: the kernel passes a structure of its own to be written.
+        unsafe { *about = made };
+        Ok(0)
+    })
+}
+}
+
+kernel_abi! {
+fn file_link(folder: u64, from: *const u8, from_length: u64, to: *const u8, to_length: u64) -> i64 {
+    with_folders(|folders| {
+        // SAFETY: the kernel passes bytes it keeps until this returns.
+        let (from, to) = unsafe { (given(from, from_length), given(to, to_length)) };
+        folders.link(folder as usize, from, to).map(|()| 0)
     })
 }
 }
@@ -3457,7 +3532,14 @@ fn processor_doing(processor: u64, text: *mut u8, capacity: u64) -> u64 {
     let waits = crate::waits::told(word).map_or_else(String::new, |(process, wait)| {
         format!("it waits for host process {process} to {}, ", wait.says())
     });
-    let mut says = format!("interrupts {waiting:#x} wait; {waits}{doing}");
+    let lock = (locks().and_then(|locks| locks.sleeps_for(index)))
+        .map_or_else(String::new, |lock| lock + ", ");
+    let mut says = format!("interrupts {waiting:#x} wait; {lock}{waits}{doing}");
+    // The kernel has little room, and its console may leave out what it says of this.
+    #[cfg(windows)]
+    if let Some(stands) = crate::interrupt::stands(index) {
+        eprintln!("hosted: processor {index}'s thread: {stands}; {says}");
+    }
     // The kernel shows letters, and as many as it has room for.
     says.retain(|letter| letter.is_ascii());
     says.truncate(capacity as usize);
@@ -4314,6 +4396,31 @@ pub(crate) fn locks() -> Option<&'static Seats> {
     time().map(Shared::locks)
 }
 
+/// The variable of the kernel's process that has programs' threads carry processors, with `on`. Off until that is
+/// measured to bring more than it takes: Android started one to four seconds later with it.
+pub const IDLE_CARRIED: &str = "DSX_IDLE_CARRIED";
+
+/// Whether a program's thread that sleeps in its compartment may sleep in its processor's place: where the
+/// kernel's code there goes on by itself behind the way out, and a thread sleeps on two events at once.
+fn idle_carried() -> bool {
+    cfg!(all(windows, target_arch = "x86_64"))
+        && std::env::var_os(IDLE_CARRIED).is_some_and(|said| said == "on")
+}
+
+/// What the kernel's `processor` sleeps on, for its thread to wait on beside the word of a program's thread that
+/// may carry it (`dsx_syscall::Channel::reply_and_next_beside`). `None` where no thread does.
+pub fn ring_of(processor: usize) -> Option<usize> {
+    time().and_then(|time| time.ring_of(processor))
+}
+
+/// The thread of `processor` went on with what a program's thread had left in its place, and that one may wait for
+/// its ring for as long as `waits` says so (`dsx_syscall::Channel::leaves_beside`). The next has another ring.
+pub fn leaves_near(processor: usize, waits: crate::time::Waits) {
+    if let Some(time) = time() {
+        time.leaves_near(processor, waits);
+    }
+}
+
 /// Ends the host process `process`, whose thread holds a lock of the kernel's and does not come out of
 /// the kernel's code, though the host was asked to run it for twice [`crate::time::LONG`].
 pub(crate) fn end_holder(process: u32) {
@@ -4523,6 +4630,8 @@ macro_rules! on_the_hosts_stack {
             "push rcx",
             "push r8",
             "push r9",
+            // Where the kernel's frame is.
+            "mov rdi, rbp",
             "call {entered}",
             "pop r9",
             "pop r8",
@@ -4567,6 +4676,8 @@ macro_rules! on_the_hosts_stack {
             "stp x2, x3, [sp, #16]",
             "stp x4, x5, [sp, #32]",
             "stp x6, x7, [sp, #48]",
+            // Where the kernel's frame is.
+            "mov x0, x29",
             "bl {entered}",
             "mov x9, x0",
             "ldp x2, x3, [sp, #16]",
@@ -4974,6 +5085,10 @@ fn run_from(
         view,
         shown,
     )?;
+    // SAFETY: as above. The set that runs is behind the pieces that the programs have from the file already
+    // ([`Image::first_moved`]).
+    let whole = unsafe { std::slice::from_raw_parts_mut(memory.address(0), span) };
+    image.uses_branches(whole, spaces.branches())?;
     drop(image);
     drop(source);
     // The pieces of the file may be run already.
@@ -5025,7 +5140,7 @@ fn run_from(
             }
             false => None,
         };
-        Time::new(pending, asks)
+        Time::carried(pending, asks, idle_carried())
     });
     let started = started.and_then(|time| {
         Watch::new(
@@ -5056,7 +5171,7 @@ fn run_from(
             return Err(StartError::Memory(why));
         }
     };
-    if let Some(rings) = time.shared().rings() {
+    if let Some(rings) = time.shared().rings_given() {
         if spaces.kernel_rings(&rings) {
             time.shared().rung_inside();
         }
@@ -5114,6 +5229,7 @@ fn run_from(
         empties_for_all: Pool::EMPTIES_FOR_ALL.into(),
         kernel_undefined: cfg!(windows).into(),
         memory_waits: cfg!(windows).into(),
+        carries: time.shared().ring_of_timer(),
     };
     let pages_of_files = Shown::new(memory.clone());
     SHOWN.store(
