@@ -602,10 +602,11 @@ pub fn repeated(_channel: &Channel, _thread: &Thread<'_>, _exit: &Exit) {
     }
 }
 
-/// Says once what there is of a page that the calling thread touches again and again at one instruction.
+/// Says, for the first few, what there is of a page that the calling thread touches again and again at one instruction.
 #[cfg(all(feature = "settle-dump", target_arch = "x86_64"))]
 fn again(thread: &Thread<'_>, exit: &Exit) {
     const OFTEN: u32 = 100;
+    static SAID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     thread_local! {
         static LAST: std::cell::Cell<([u64; 2], u32)> = const { std::cell::Cell::new(([0; 2], 0)) };
     }
@@ -615,7 +616,7 @@ fn again(thread: &Thread<'_>, exit: &Exit) {
     let (last, times) = LAST.get();
     let times = if now == last { times + 1 } else { 1 };
     LAST.set((now, times));
-    if times == OFTEN {
+    if times == OFTEN && SAID.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 3 {
         let [address, at] = now;
         eprintln!(
             "the code at {at:#x} touched {address:#x} {times} times in a row, and left now with {exit:?}: {}",

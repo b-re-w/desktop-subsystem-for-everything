@@ -303,8 +303,11 @@ hosted_space_follow(pmap_t pmap, vm_map_offset_t start, vm_map_offset_t end)
 	struct run run = { 0 };
 	vm_map_offset_t va = MAX(trunc_page_64(start), hosted_table->user_start);
 
-	/* The last page of all addresses is where the kernel ends when it means all of them. */
-	end = MIN(end, hosted_table->user_end);
+	/*
+	 * The last page of all addresses is where the kernel ends when it means all of them. A page is shown
+	 * as a whole, also where `end` is in the middle of it.
+	 */
+	end = round_page_64(MIN(end, hosted_table->user_end));
 	if (pmap->pm_space == 0 || va >= end) {
 		return;
 	}
