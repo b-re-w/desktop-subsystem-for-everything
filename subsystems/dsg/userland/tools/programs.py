@@ -99,8 +99,9 @@ exec "${{command[@]}}" -ffile-prefix-map={self.b.work}= "$@"
         path.chmod(0o755)
         return path
 
-    def configured(self, library, folder, options, variables, goals):
-        """Configures and makes a project in a copy of its own. Whether that went well."""
+    def configured(self, library, folder, options, variables, goals, settles=None):
+        """Configures and makes a project in a copy of its own, in which `settles` may change what was
+        configured. Whether that went well."""
         into = self.b.obj / library
         shutil.rmtree(into, ignore_errors=True)
         shutil.copytree(folder, into, symlinks=True)
@@ -116,6 +117,8 @@ exec "${{command[@]}}" -ffile-prefix-map={self.b.work}= "$@"
             log = into / "config.log"
             self.b.log(library, log.read_text(errors="replace") if log.exists() else "")
             return None
+        if settles:
+            settles(into)
         for goal in goals:
             if not self.b.run(library, f"make {' '.join(goal)}", ["make", f"-j{self.b.jobs}", *goal],
                               cwd=into, env=environment):
@@ -249,6 +252,25 @@ exec "${{command[@]}}" -ffile-prefix-map={self.b.work}= "$@"
         for name, target in NAMES.items():
             self.link_to(name, target)
 
+    @staticmethod
+    def zsh_modules(folder):
+        """Has the modules that macOS's zsh loads from files be in the shell, which its INSTALL leaves to
+        this file for a shell without loading. Those that need something else stay out (zsh/pcre), and so
+        does the one that asks a new user questions."""
+        listed = folder / "config.modules"
+        lines = listed.read_text().splitlines()
+        for number, line in enumerate(lines):
+            words = dict(word.split("=", 1) for word in line.split(" ")[:5] if "=" in word)
+            if line.startswith("#") or words.get("link") != "no" or words["name"] in (
+                    "zsh/newuser", "zsh/example"):
+                continue
+            own = (folder / words["modfile"]).read_text().splitlines()
+            if "link=dynamic" in own:
+                load = "yes" if "load=yes" in own else "no"
+                lines[number] = line.replace(" link=no ", " link=static ", 1).replace(
+                    " load=no", f" load={load}", 1)
+        listed.write_text("\n".join(lines) + "\n")
+
     def zsh(self):
         if "ncurses" not in self.libraries:
             self.b.fail("zsh", "ncurses", "error: there is no ncurses to build it with")
@@ -266,7 +288,7 @@ exec "${{command[@]}}" -ffile-prefix-map={self.b.work}= "$@"
         ], {
             "CPPFLAGS": f"-DUSE_GETCWD -I{self.headers}",
             "LDFLAGS": f"-L{self.root}/usr/lib",
-        }, [[], ["install.bin", "install.fns", f"DESTDIR={staged}"]])
+        }, [[], ["install.bin", "install.fns", f"DESTDIR={staged}"]], self.zsh_modules)
         if folder is None:
             return
         (self.root / "bin").mkdir(exist_ok=True)

@@ -75,6 +75,11 @@ pub(crate) fn on_stack(
     ]
 }
 
+/// How many words below the registers on the kernel stack the way in and the way back may write to: a kernel
+/// may have a small stack for them alone.
+#[cfg(test)]
+pub(crate) const BELOW: u64 = said(KERNELS_DOOR, "HOSTED_DOOR_BELOW");
+
 /// Where the kernel's code notes how far it is with its work, from [`Door::stack`].
 pub(crate) const NOTE: u64 = note(said(KERNELS_DOOR, "HOSTED_DOOR_STACK"));
 

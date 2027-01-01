@@ -38,7 +38,14 @@ NEEDED = {
     f"{SYSTEM}/libunwind.dylib": "__Unwind_RaiseException _unw_step",
     "/usr/lib/libobjc.A.dylib":
         "_objc_msgSend _objc_retain _objc_release __objc_init _OBJC_CLASS_$_NSObject",
-    "/usr/lib/libc++abi.dylib": "___cxa_throw __Znwm",
+    # dyld looks for each of these as it starts a program that has C++ of its own, and ends it without one.
+    "/usr/lib/libc++abi.dylib":
+        "___cxa_throw __Znwm __ZnwmRKSt9nothrow_t __Znam __ZnamRKSt9nothrow_t __ZdlPv "
+        "__ZdlPvRKSt9nothrow_t __ZdlPvm __ZdaPv __ZdaPvRKSt9nothrow_t __ZdaPvm __ZnwmSt11align_val_t "
+        "__ZnwmSt11align_val_tRKSt9nothrow_t __ZnamSt11align_val_t __ZnamSt11align_val_tRKSt9nothrow_t "
+        "__ZdlPvSt11align_val_t __ZdlPvSt11align_val_tRKSt9nothrow_t __ZdlPvmSt11align_val_t "
+        "__ZdaPvSt11align_val_t __ZdaPvSt11align_val_tRKSt9nothrow_t __ZdaPvmSt11align_val_t "
+        "__ZnwmSt19__type_descriptor_t __ZnamSt19__type_descriptor_t",
 }
 
 
@@ -75,6 +82,12 @@ class Check:
                 self.exported[install] = found
         return self.exported[install]
 
+    def anybody(self, wanted, name):
+        """Whether a library exports `wanted`, or the file called `name` itself."""
+        if any(wanted in self.exports(install) for install in self.files):
+            return True
+        return name not in self.files and wanted in self.names(self.root / name, "-gUj")
+
     def common(self, name, file, data):
         if not macho.signed(data):
             self.say(name, "its signature is not of its pages")
@@ -93,6 +106,8 @@ class Check:
                 self.say(name, f"names {library} {needed.count(library)} times, which dyld refuses")
         for wanted, number in file.imports():
             # 0 is the file itself, and the last few say that any library or the program may have it.
+            if number == 0xFD and not self.anybody(wanted, name):
+                self.say(name, f"looks for {wanted} everywhere, and nobody has it")
             if number == 0 or number > 0xF0:
                 continue
             library = needed[number - 1] if number <= len(needed) else f"library {number} of {len(needed)}"

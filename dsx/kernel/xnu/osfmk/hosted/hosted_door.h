@@ -71,7 +71,7 @@ _Static_assert(offsetof(struct hosted_door, turn) == HOSTED_DOOR_TURN,
  * as this kernel's threads give theirs away while they wait: `stack` says which one it has now.
  */
 struct hosted_thread {
-	uint64_t small_stack[10];       /* what the way in pushes below the registers */
+	uint64_t small_stack[HOSTED_DOOR_BELOW];        /* what the way in pushes below the registers */
 	struct hosted_registers registers;
 	uint64_t stack;                 /* where the kernel's code begins on the thread's kernel stack */
 	void *processor;                /* the cpu_data_t of the processor that runs it */

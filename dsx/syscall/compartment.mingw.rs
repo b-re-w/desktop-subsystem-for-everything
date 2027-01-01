@@ -2798,6 +2798,31 @@ mod tests {
         code
     }
 
+    /// The kernel may have a small stack for the way in, with something else right below it.
+    #[test]
+    fn x_fr33_the_way_in_and_back_stay_in_the_room_that_the_kernel_keeps_for_them() {
+        use crate::door::{BELOW, REGISTERS_LEN};
+        let lowest = |data: &Pages| {
+            let written = (0..STACK / 8).find(|at| word(data, *at as usize * 8) != 0);
+            (STACK - REGISTERS_LEN) / 8 - written.expect("the registers were there")
+        };
+        // ret
+        with_door(&[0xC3], CALLS, |_, thread, _, data| {
+            assert_eq!(thread.run().unwrap(), RETURNED);
+            let took = lowest(data);
+            assert!(took <= BELOW, "a call wrote to {took} words");
+        });
+        with_door(&notes_the_touch(), TOUCHES, |_, thread, _, data| {
+            let mut frame = thread.frame().unwrap();
+            frame[0] = TOUCHED_AT + 8;
+            thread.set_frame(&frame).unwrap();
+            thread.hears_touches(true);
+            assert_eq!(thread.run().unwrap(), Exit::Touched);
+            let took = lowest(data);
+            assert!(took <= BELOW, "a touch wrote to {took} words");
+        });
+    }
+
     /// mov [rax], rbx; ud2
     const TOUCHES: &[u8] = &[0x48, 0x89, 0x18, 0x0F, 0x0B];
     const TOUCHED_AT: u64 = 0x50_0000;

@@ -170,7 +170,8 @@ class Libraries:
             abort_message fallback_malloc private_typeinfo stdlib_new_delete cxa_exception
             cxa_personality""".split()
         self.cxxabi_objects = self.b.compile(
-            "c++abi", [Unit(root / f"libcxxabi/src/{name}.cpp", []) for name in names],
+            "c++abi", [Unit(root / f"libcxxabi/src/{name}.cpp", []) for name in names]
+            + [Unit(self.b.here / "lib/typed_new.cpp", [])],
             [*self.CXX, "-funwind-tables", "-D_LIBCXXABI_BUILDING_LIBRARY",
              *includes(root, "libcxxabi/include libcxx/src libc")])
         self.b.dylib("c++abi", self.cxxabi_objects, self.b.first, "/usr/lib/libc++abi.dylib",

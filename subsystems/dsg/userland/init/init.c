@@ -115,7 +115,7 @@ int main(void)
 	char *environment[] = { "PATH=" _PATH_STDPATH, "HOME=/var/root", NULL };
 	const char *path, *data;
 	pid_t child, ended;
-	int console, status, error;
+	int console, status, error, quiet = 0;
 
 	console = open(_PATH_CONSOLE, O_RDWR | O_NOCTTY);
 	if (console >= 0) {
@@ -129,6 +129,8 @@ int main(void)
 		}
 	}
 	say("started as process %d", getpid());
+	// There is no cache of libraries here, which the kernel says on the console for every program.
+	(void)sysctlbyname("vm.shared_region_trace_level", NULL, NULL, &quiet, sizeof(quiet));
 
 	data = asked("dsg.data");
 	// What the user would write then would be gone with the next start.

@@ -34,6 +34,12 @@
 #define HOSTED_DOOR_STACK	(2048 + 8)
 /* The same on ARM64, whose stack pointer is at a multiple of 16. */
 #define HOSTED_DOOR_STACK_ARM64	2048
+/*
+ * How many words below the registers the way in and the way back may write to on a PC, before the kernel's
+ * first function has its own. To fill what the processor remembers of branches takes a call in a call for
+ * each round, and that is most of them.
+ */
+#define HOSTED_DOOR_BELOW	32
 
 /*
  * What the host keeps of the thread, for its way in and out, begins at GS while the kernel's code runs in
