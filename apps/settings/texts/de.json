@@ -53,6 +53,8 @@
   "Gpu_Title": "GPU",
   "Gpu_Text": "CUDA-Programme dieser Distribution arbeiten mit der CUDA-Laufzeit von NVIDIA für Windows. Braucht ein Programm eine Version, die auf diesem Computer fehlt, wird sie einmal von PyPI heruntergeladen, wo NVIDIA sie veröffentlicht. Ist dies ausgeschaltet, verwenden Programme die Laufzeit, die sie mitbringen. Die Änderung gilt ab dem nächsten Start dieser Distribution.",
   "Option_cuda-runtime": "CUDA-Laufzeit von Windows verwenden",
+  "Option_root-with-hello": "Windows Hello statt des Kennworts verwenden (sudo und Apps, die root benötigen)",
+  "Option_root-with-uac": "Zustimmung eines Administrators (UAC) statt des Kennworts verwenden (sudo und Apps, die root benötigen)",
   "Features_Title": "Funktionen",
   "Features_Text": "Die Pakete, die zu dieser Distribution gehören. Ein Paket kommt auf diesen Computer, wenn ein Programm es zum ersten Mal verwendet, und wird wieder entfernt, wenn es so viele Tage niemand verwendet hat. Was Sie hinzufügen, bleibt, bis Sie es entfernen.",
   "Features_Search": "Alle Funktionen durchsuchen",

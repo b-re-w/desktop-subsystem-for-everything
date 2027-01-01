@@ -236,6 +236,29 @@ public class SettingsModelTests
     }
 
     [Fact]
+    public async Task l_fr29_what_counts_for_the_password_is_chosen_on_the_users_page()
+    {
+        var (model, program) = Opened();
+        program.Say(false, new
+        {
+            id = "ubuntu", name = "UBUNTU", sandbox = false, @default = true, state = "running", problem = "",
+            options = new[]
+            {
+                new { name = "root-with-hello", @switch = true, value = "off", chosen = false },
+                new { name = "root-with-uac", @switch = true, value = "off", chosen = false },
+            },
+            shares = Array.Empty<object>(), folders = Array.Empty<string>(), ports = Array.Empty<object>(),
+        });
+        var ubuntu = model.Instances[0];
+        Assert.Empty(ubuntu.GeneralOptions);
+        Assert.Equal(2, ubuntu.UserOptions.Count);
+        Assert.Contains("Windows Hello", ubuntu.UserOptions[0].Title);
+        Assert.Contains("UAC", ubuntu.UserOptions[1].Title);
+        await ubuntu.UserOptions[1].SetOnAsync(true);
+        Assert.Equal(new[] { "option ubuntu root-with-uac on" }, program.Asked);
+    }
+
+    [Fact]
     public async Task x_fr37_how_much_is_to_come_is_shown_before_all_is_used_offline()
     {
         var (model, program) = Opened();

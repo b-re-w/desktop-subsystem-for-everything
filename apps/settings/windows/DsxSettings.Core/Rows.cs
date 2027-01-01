@@ -157,12 +157,12 @@ public sealed class InstanceRow : Row<Instance>
     protected override void Updated()
     {
         Options.Show(Value.Options, option => option.Name, option => new OptionRow(this, _text, option));
-        Pick(UserOptions, name => name == "default-user");
+        Pick(UserOptions, name => name is "default-user" or "root-with-hello" or "root-with-uac");
         Pick(NetworkOptions, name => name is "host-name" or "hosts-file" or "resolv-conf" or "proxy");
         Pick(GpuOptions, name => name == "cuda-runtime");
         Pick(GeneralOptions, name =>
             name is not ("default-user" or "host-name" or "hosts-file" or "resolv-conf" or "proxy"
-                or "cuda-runtime"));
+                or "cuda-runtime" or "root-with-hello" or "root-with-uac"));
         Ports.Show(Value.Ports, port => port.Word, port => new PortRow(this, _text, port));
         Shares.Show(Value.Shares, share => share.Name, share => new ShareRow(this, _text, share));
         Folders.Show(Value.Folders, folder => folder, folder => new FolderRow(this, folder));

@@ -53,6 +53,8 @@
   "Gpu_Title": "GPU",
   "Gpu_Text": "此發行版的 CUDA 程式使用 NVIDIA 的 Windows 版 CUDA 執行階段。如果這台電腦沒有程式所需的版本，會從 NVIDIA 發布它的 PyPI 下載一次。關閉後，程式使用自帶的執行階段。變更會從此發行版下次啟動時生效。",
   "Option_cuda-runtime": "使用 Windows 的 CUDA 執行階段",
+  "Option_root-with-hello": "以 Windows Hello 取代密碼（sudo 和需要 root 權限的應用程式）",
+  "Option_root-with-uac": "以系統管理員核准 (UAC) 取代密碼（sudo 和需要 root 權限的應用程式）",
   "Features_Title": "功能",
   "Features_Text": "此發行版內含的套件。程式第一次使用時會下載到這部電腦，超過設定天數沒有人使用後會再次移除。您自己新增的功能會一直保留，直到您移除它。",
   "Features_Search": "搜尋所有功能",

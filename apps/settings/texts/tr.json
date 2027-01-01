@@ -53,6 +53,8 @@
   "Gpu_Title": "GPU",
   "Gpu_Text": "Bu dağıtımın CUDA programları, NVIDIA'nın Windows için CUDA çalışma zamanıyla çalışır. Bir programın gerektirdiği sürüm bu bilgisayarda yoksa NVIDIA'nın yayımladığı yer olan PyPI'den bir kez indirilir. Kapalıyken programlar kendileriyle gelen çalışma zamanını kullanır. Değişiklik, bu dağıtımın bir sonraki başlatılışından itibaren geçerli olur.",
   "Option_cuda-runtime": "Windows'un CUDA çalışma zamanını kullan",
+  "Option_root-with-hello": "Parola yerine Windows Hello kullan (sudo ve root gerektiren uygulamalar)",
+  "Option_root-with-uac": "Parola yerine yönetici onayı (UAC) kullan (sudo ve root gerektiren uygulamalar)",
   "Features_Title": "Özellikler",
   "Features_Text": "Bu dağıtımla gelen paketler. Bir paket, bir program onu ilk kez kullandığında bu bilgisayara gelir ve bu kadar gün kullanılmadığında kaldırılır. Sizin ekledikleriniz siz kaldırana kadar kalır.",
   "Features_Search": "Tüm özelliklerde ara",

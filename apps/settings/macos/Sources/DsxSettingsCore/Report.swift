@@ -312,7 +312,7 @@ extension Instance {
 
     /// The settings of a page, by their names. One that no page names is on the first page, so that a newer
     /// program's is not lost.
-    public var userOptions: [Setting] { options.filter { $0.name == "default-user" } }
+    public var userOptions: [Setting] { options.filter { ["default-user", "root-with-hello", "root-with-uac"].contains($0.name) } }
     public var networkOptions: [Setting] {
         options.filter { ["host-name", "hosts-file", "resolv-conf", "proxy"].contains($0.name) }
     }

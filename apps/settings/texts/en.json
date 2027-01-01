@@ -53,6 +53,8 @@
   "Gpu_Title": "GPU",
   "Gpu_Text": "CUDA programs of this distribution work with NVIDIA's CUDA runtime for Windows. When a program needs a version that this computer does not have, it is downloaded once from PyPI, where NVIDIA publishes it. When this is off, programs keep the runtime that they come with. A change applies from the next start of this distribution.",
   "Option_cuda-runtime": "Use the CUDA runtime of Windows",
+  "Option_root-with-hello": "Let Windows Hello stand in for your password (sudo and apps that need root)",
+  "Option_root-with-uac": "Let an administrator's approval (UAC) stand in for your password (sudo and apps that need root)",
   "Features_Title": "Features",
   "Features_Text": "The packages that this distribution comes with. One comes to this computer when a program first uses it, and goes again once nobody has used it for so many days. One that you add stays until you remove it.",
   "Features_Search": "Search all features",

@@ -53,6 +53,8 @@
   "Gpu_Title": "GPU",
   "Gpu_Text": "このディストリビューションの CUDA プログラムは、NVIDIA の Windows 用 CUDA ランタイムで動作します。プログラムに必要なバージョンがこのコンピューターにない場合は、NVIDIA が公開している PyPI から一度だけダウンロードします。オフにすると、プログラムに付属のランタイムがそのまま使われます。変更は、このディストリビューションを次に起動したときから適用されます。",
   "Option_cuda-runtime": "Windows の CUDA ランタイムを使う",
+  "Option_root-with-hello": "パスワードの代わりに Windows Hello で承認 (sudo と root 権限が必要なアプリ)",
+  "Option_root-with-uac": "パスワードの代わりに管理者の承認 (UAC) を使用 (sudo と root 権限が必要なアプリ)",
   "Features_Title": "機能",
   "Features_Text": "このディストリビューションに含まれるパッケージです。プログラムが初めて使うときにこのコンピューターに取り込まれ、決めた日数のあいだ誰も使わないと外れます。自分で追加した機能は、自分で外すまで残ります。",
   "Features_Search": "すべての機能を検索",

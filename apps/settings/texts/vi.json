@@ -53,6 +53,8 @@
   "Gpu_Title": "GPU",
   "Gpu_Text": "Các chương trình CUDA của bản phân phối này chạy bằng CUDA runtime của NVIDIA dành cho Windows. Nếu chương trình cần phiên bản mà máy tính này chưa có, phiên bản đó được tải xuống một lần từ PyPI, nơi NVIDIA phát hành. Khi tắt, chương trình dùng runtime đi kèm. Thay đổi có hiệu lực từ lần khởi động tiếp theo của bản phân phối này.",
   "Option_cuda-runtime": "Dùng CUDA runtime của Windows",
+  "Option_root-with-hello": "Dùng Windows Hello thay cho mật khẩu (sudo và ứng dụng cần quyền root)",
+  "Option_root-with-uac": "Dùng phê duyệt của quản trị viên (UAC) thay cho mật khẩu (sudo và ứng dụng cần quyền root)",
   "Features_Title": "Tính năng",
   "Features_Text": "Các gói đi kèm bản phân phối này. Mỗi gói được tải về máy tính khi có chương trình dùng lần đầu và được gỡ khi không ai dùng trong số ngày đó. Gói bạn tự thêm sẽ ở lại cho đến khi bạn gỡ.",
   "Features_Search": "Tìm trong tất cả tính năng",

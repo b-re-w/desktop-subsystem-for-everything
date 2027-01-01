@@ -248,6 +248,12 @@ final class InstallTests: XCTestCase {
         XCTAssertEqual(instance.networkOptions.map(\.name), ["host-name"])
     }
 
+    func test_l_fr29_what_counts_for_the_password_is_a_setting_of_the_user() async {
+        let system = Self.system("a").replacingOccurrences(of: "boot-command", with: "root-with-hello")
+        let model = await self.model(FakeSubsystem([Self.report([system])]))
+        XCTAssertEqual(model.items[0].instance.userOptions.map(\.name), ["default-user", "root-with-hello"])
+    }
+
     func test_l_fr8_the_cuda_runtime_is_a_setting_of_the_gpu() async {
         let system = Self.system("a").replacingOccurrences(of: "boot-command", with: "cuda-runtime")
         let model = await self.model(FakeSubsystem([Self.report([system])]))
