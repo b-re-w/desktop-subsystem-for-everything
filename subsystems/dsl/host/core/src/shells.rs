@@ -17,9 +17,7 @@ use std::time::Duration;
 use dsl_base_protocol::types::OpenShell;
 use dsl_base_protocol::{decode, encode, Body, SHELL_LINK};
 use dsx_process::link_listener::{Carries, LinkListener};
-use dsx_process::terminal::NOT_STARTED;
-use dsx_protocol::host_api;
-use dsx_protocol::host_api::types::{envelope, ShellExited};
+use dsx_process::shell_client;
 use dsx_transport::accept_wait::{serve_each, Hold};
 use dsx_transport::{Connection, FrameSender, Listener, Stop, TransportError};
 
@@ -160,61 +158,15 @@ impl Shells {
 
 /// Passes what the terminal's program and the shell say to each other until one of them leaves.
 pub fn pass(client: Box<dyn Connection>, shell: Box<dyn Connection>) -> Result<(), TransportError> {
-    let unshared = || TransportError::Unsupported("sending while receiving".into());
-    let mut to_client = client.try_clone_sender().ok_or_else(unshared)?;
-    let mut to_shell = shell.try_clone_sender().ok_or_else(unshared)?;
-    let (client_leaves, shell_ends) = (client.closer()?, shell.closer()?);
-    let (mut client, mut shell) = (client, shell);
-    let input = std::thread::Builder::new()
-        .name("dsl-shell-in".into())
-        .spawn(move || {
-            pass_on(&mut *client, &mut *to_shell);
-            // The terminal is gone, which the guest hangs the shell up for.
-            shell_ends.close();
-        })
-        .map_err(TransportError::from)?;
-    if pass_on(&mut *shell, &mut *to_client) {
-        // It ended without a word when its distribution did. After the shell's own end nobody
-        // reads this.
-        let end = envelope::Body::ShellExited(ShellExited {
-            exit_code: NOT_STARTED,
-            error: "the distribution shut down".into(),
-        });
-        let end = host_api::encode(&host_api::types::Envelope { body: Some(end) });
-        if to_client.send(&end).is_err() {
-            client_leaves.close();
-        }
-    } else {
-        client_leaves.close();
-    }
-    // The program leaves once it has read the shell's end.
-    let _ = input.join();
-    Ok(())
-}
-
-/// Passes each frame on. True once `from` has no more, and false when `to` takes none.
-fn pass_on(from: &mut dyn Connection, to: &mut dyn FrameSender) -> bool {
-    loop {
-        match from.recv(None) {
-            Ok(frame) => {
-                if to.send(&frame).is_err() {
-                    return false;
-                }
-            }
-            Err(TransportError::Timeout) => {}
-            Err(TransportError::Closed) => return true,
-            Err(why) => {
-                eprintln!("dsl-hostd: a shell's connection was lost: {why}");
-                return true;
-            }
-        }
-    }
+    shell_client::pass(client, shell, "the distribution shut down")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use dsl_base_protocol::types::ShellOpened;
+    use dsx_protocol::host_api;
+    use dsx_protocol::host_api::types::envelope;
     use dsx_transport::memory::{connection_pair, pair};
     use dsx_transport::Connector;
 

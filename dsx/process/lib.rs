@@ -103,6 +103,8 @@ pub mod answers;
 #[cfg(any(windows, test))]
 mod aside;
 pub mod awake;
+#[cfg(any(windows, target_os = "linux"))]
+pub mod background;
 #[cfg(windows)]
 #[path = "beside.mingw.rs"]
 mod beside;

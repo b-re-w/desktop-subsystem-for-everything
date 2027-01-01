@@ -21,15 +21,19 @@ use crate::session::Status;
 use crate::{channels, layout, updating};
 use dsx_files::lock::Lock;
 
-#[cfg(target_os = "linux")]
-#[path = "launch.linux.rs"]
-mod launch;
+#[cfg(not(target_os = "macos"))]
+use dsx_process::background::Launch;
+
 #[cfg(target_os = "macos")]
 #[path = "launch.macos.rs"]
 mod launch;
-#[cfg(windows)]
-#[path = "launch.mingw.rs"]
-mod launch;
+/// The core's: the host keeps nothing of a service that ended.
+#[cfg(not(target_os = "macos"))]
+mod launch {
+    pub use dsx_process::background::launch;
+
+    pub fn over() {}
+}
 
 /// How long the service that runs may take for an exchange that waits for nothing.
 const HANDSHAKE: Duration = Duration::from_secs(5);
@@ -175,11 +179,11 @@ fn ended<T>(result: Result<T, ClientError<Dsl>>) -> Result<Option<T>, String> {
 
 /// How the host starts the service's program: beside its other programs, so that it lives on
 /// when whoever asked for it ends.
+#[cfg(target_os = "macos")]
 struct Launch<'a> {
     program: &'a Path,
     arguments: Vec<String>,
     /// The folder of the user's state, for what the host reads the service's settings from.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     state: &'a Path,
 }
 
@@ -276,7 +280,10 @@ fn start(
         arguments: ["--state", text, "--tell", &told, what[0], what[1]]
             .map(str::to_owned)
             .into(),
+        #[cfg(target_os = "macos")]
         state,
+        #[cfg(not(target_os = "macos"))]
+        description: "DSL",
     })
     .map_err(|why| format!("{} did not start: {why}", program.display()))?;
     let died = || {

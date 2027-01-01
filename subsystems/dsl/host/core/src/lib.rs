@@ -61,7 +61,7 @@
 //! - [`wsl`]: DSL beside WSL, which it never touches.
 
 pub mod absent;
-pub mod blank_disk;
+pub use dsx_files::blank_disk;
 pub mod channels;
 pub mod choosing;
 pub mod command_line;

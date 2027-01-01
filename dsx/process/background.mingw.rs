@@ -1,13 +1,13 @@
 //! Windows: a process of the user's session without a window. A service of Windows' own is the
-//! whole computer's and is set up by an administrator, and DSL is one user's.
+//! whole computer's and is set up by an administrator, and this is one user's.
 //!
-//! It has the user's ordinary rights, also when an administrator's terminal needed DSL first: it
+//! It has the user's ordinary rights, also when an administrator's terminal needed it first: it
 //! acts for the guest, whose programs were given none of an administrator's. They would have them
-//! otherwise, in every shared folder and until DSL ends.
+//! otherwise, in every shared folder and until the service ends.
 //!
-//! It is a child of the desktop, as what the user starts there is, and not of the terminal that needed DSL
-//! first: the task manager would show DSL as a part of that terminal, and ending the terminal with what is
-//! below it would end every distribution.
+//! It is a child of the desktop, as what the user starts there is, and not of the terminal that needed it
+//! first: the task manager would show the service as a part of that terminal, and ending the terminal with
+//! what is below it would end every guest.
 
 use dsx_base::background_process::{spawn, Background};
 use dsx_base::user::ordinary_token;
@@ -37,6 +37,3 @@ fn desktop() -> Option<u32> {
     unsafe { GetWindowThreadProcessId(GetShellWindow(), &mut process) };
     (process != 0).then_some(process)
 }
-
-/// Windows keeps nothing of a process that ended.
-pub fn over() {}

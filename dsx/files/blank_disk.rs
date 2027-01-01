@@ -1,5 +1,4 @@
-//! The file of a file system that the guest makes at its first start: zeros that take no room on the
-//! host.
+//! The file of a disk that the guest writes: zeros that take no room on the host until then.
 
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -69,7 +68,7 @@ mod tests {
 
     #[test]
     fn l_fr2_a_blank_disk_is_never_made_over_a_users() {
-        let path = std::env::temp_dir().join(format!("dsl-blank-{}.img", std::process::id()));
+        let path = std::env::temp_dir().join(format!("dsx-blank-{}.img", std::process::id()));
         make(&path, 1 << 30).unwrap();
         assert_eq!(std::fs::metadata(&path).unwrap().len(), 1 << 30);
         assert_eq!(

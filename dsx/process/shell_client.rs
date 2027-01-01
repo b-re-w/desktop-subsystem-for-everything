@@ -14,7 +14,7 @@ use dsx_protocol::SHELL_INPUT_WINDOW;
 use dsx_transport::{Connection, FrameSender, TransportError};
 
 use crate::console::{self, TerminalInput};
-use crate::terminal::ShellSpec;
+use crate::terminal::{ShellSpec, NOT_STARTED};
 
 /// A shell that runs `command`, or an interactive one, as the terminal this program is in: it has
 /// a terminal of its own when this program's input and output are one.
@@ -277,6 +277,65 @@ pub fn run(connection: Box<dyn Connection>, pty: bool) -> Result<i32, String> {
     match error {
         Some(why) => Err(why),
         None => Ok(code),
+    }
+}
+
+/// Passes what comes on the connection of a command line (`client`) to its shell's in the guest and back
+/// as it is, until either ends. It keeps nothing in between: a terminal that takes no more holds up its
+/// own shell. `lost` is what the command line is told when the shell ended without a word.
+pub fn pass(
+    client: Box<dyn Connection>,
+    shell: Box<dyn Connection>,
+    lost: &str,
+) -> Result<(), TransportError> {
+    let unshared = || TransportError::Unsupported("sending while receiving".into());
+    let mut to_client = client.try_clone_sender().ok_or_else(unshared)?;
+    let mut to_shell = shell.try_clone_sender().ok_or_else(unshared)?;
+    let (client_leaves, shell_ends) = (client.closer()?, shell.closer()?);
+    let (mut client, mut shell) = (client, shell);
+    let input = std::thread::Builder::new()
+        .name("dsx-shell-in".into())
+        .spawn(move || {
+            pass_on(&mut *client, &mut *to_shell);
+            // The terminal is gone, which the guest hangs the shell up for.
+            shell_ends.close();
+        })
+        .map_err(TransportError::from)?;
+    if pass_on(&mut *shell, &mut *to_client) {
+        // It ended without a word when its guest did. After the shell's own end nobody
+        // reads this.
+        let end = Body::ShellExited(types::ShellExited {
+            exit_code: NOT_STARTED,
+            error: lost.into(),
+        });
+        let end = encode(&Envelope { body: Some(end) });
+        if to_client.send(&end).is_err() {
+            client_leaves.close();
+        }
+    } else {
+        client_leaves.close();
+    }
+    // The program leaves once it has read the shell's end.
+    let _ = input.join();
+    Ok(())
+}
+
+/// Passes each frame on. True once `from` has no more, and false when `to` takes none.
+fn pass_on(from: &mut dyn Connection, to: &mut dyn FrameSender) -> bool {
+    loop {
+        match from.recv(None) {
+            Ok(frame) => {
+                if to.send(&frame).is_err() {
+                    return false;
+                }
+            }
+            Err(TransportError::Timeout) => {}
+            Err(TransportError::Closed) => return true,
+            Err(why) => {
+                eprintln!("a shell's connection was lost: {why}");
+                return true;
+            }
+        }
     }
 }
 

@@ -40,12 +40,12 @@ pub fn launch(launch: &Launch<'_>) -> Result<(), String> {
         "--user",
         "--quiet",
         "--collect",
-        "--description=DSL",
         "--service-type=exec",
         // The service shuts the guest down itself; what is left after that is ended.
         "--property=KillMode=mixed",
         "--property=TimeoutStopSec=100",
     ]);
+    command.arg(format!("--description={}", launch.description));
     for name in SESSION {
         if let Ok(value) = std::env::var(name) {
             command.arg(format!("--setenv={name}={value}"));
@@ -84,6 +84,3 @@ fn apart(launch: &Launch<'_>) -> Result<(), String> {
     };
     command.spawn().map(drop).map_err(|why| why.to_string())
 }
-
-/// `--collect` has the manager forget it.
-pub fn over() {}

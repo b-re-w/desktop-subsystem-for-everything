@@ -1,6 +1,7 @@
 //! Files: where the host keeps its own, safe access to a folder a user can change, and the
 //! user's folders shared with the guest.
 //!
+//! - [`blank_disk`]: the file of a disk before the guest writes to it, which takes no room.
 //! - [`bytes`]: bytes that are read from any place on, wherever they are.
 //! - [`pieces`] (Windows, Linux and macOS): a file whose content comes a piece at a time, once it is
 //!   asked for, and goes again.
@@ -32,6 +33,7 @@
 //!   file can take on some hosts.
 //! - `user_rights` (Windows): what a user may do to a file, who need not be signed in.
 
+pub mod blank_disk;
 pub mod bytes;
 pub mod disk_image;
 pub mod errno;

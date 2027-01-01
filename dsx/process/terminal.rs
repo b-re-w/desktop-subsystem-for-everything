@@ -188,9 +188,10 @@ pub fn profile(
 }
 
 /// Quotes one argument for a command line split as the C runtime splits it: quotes around one
-/// with a space, a tab or a quote, and the backslashes before a quote doubled.
+/// with a space, a tab or a quote, and the backslashes before a quote doubled. One with a `%` has them
+/// too: the terminal puts a variable's value there, which may have a space.
 pub fn quote_argument(argument: &str) -> String {
-    if !argument.is_empty() && !argument.contains([' ', '\t', '"']) {
+    if !argument.is_empty() && !argument.contains([' ', '\t', '"', '%']) {
         return argument.to_string();
     }
     let mut quoted = String::from("\"");
@@ -548,6 +549,7 @@ mod tests {
     fn fr46_arguments_are_quoted_as_the_c_runtime_splits_them() {
         assert_eq!(quote_argument("plain"), "plain");
         assert_eq!(quote_argument(""), "\"\"");
+        assert_eq!(quote_argument(r"%ProgramFiles%\a.exe"), r#""%ProgramFiles%\a.exe""#);
         assert_eq!(quote_argument(r#"a "b""#), r#""a \"b\"""#);
         assert_eq!(quote_argument(r"C:\a b\"), r#""C:\a b\\""#);
     }

@@ -44,12 +44,6 @@ pub fn kernel_with(program: &Kernel<'_>, test_words: &str) -> ! {
     run(program, std::env::args_os().skip(1).collect(), test_words)
 }
 
-/// [`kernel`] with `arguments` in the place of those the program was started with: for a subsystem whose
-/// kernel a user starts by hand, with what is installed beside its program.
-pub fn kernel_given(program: &Kernel<'_>, arguments: Vec<OsString>) -> ! {
-    run(program, arguments, "")
-}
-
 fn run(program: &Kernel<'_>, arguments: Vec<OsString>, test_words: &str) -> ! {
     #[cfg(any(
         all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
