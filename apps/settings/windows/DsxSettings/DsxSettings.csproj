@@ -15,7 +15,7 @@
     <RootNamespace>Dsx.Settings</RootNamespace>
     <AssemblyName>DsxSettings</AssemblyName>
     <AssemblyTitle>DSX Settings</AssemblyTitle>
-    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationManifest>..\..\common\window.mingw\app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\logo.ico</ApplicationIcon>
     <!-- A 64-bit process on the machine's own processor: x64 unless the build names ARM64. An
          AnyCPU .NET Framework executable would run as emulated x64 on ARM64 Windows. -->
