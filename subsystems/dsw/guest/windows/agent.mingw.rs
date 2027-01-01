@@ -16,8 +16,9 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 
 use dsw_guest_windows::pipe::{hear, tell};
 use dsw_guest_windows::seen::{told_of, Handle, Kind, Look, Seen};
+use dsw_guest_windows::typed::change;
 use dsx_guest_windows::types::envelope::Body;
-use dsx_guest_windows::types::{WindowCall, WindowCursor};
+use dsx_guest_windows::types::{GuestSays, WindowCall, WindowCursor};
 use dsx_guest_windows::{decode, encode};
 use windows_sys::Win32::Foundation::{HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM, RECT};
 use windows_sys::Win32::Graphics::Dwm::{
@@ -52,6 +53,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use crate::described::described;
 use crate::led::{self, Led};
 use crate::pictures::Pictures;
+use crate::text::Text;
 
 /// Says to this thread that there is something to look at, once for all that came until then.
 const LOOK: u32 = WM_APP;
@@ -63,6 +65,8 @@ const WANTED: u32 = WM_APP + 3;
 /// Says that the host said something of the windows, and that all is heard that it said at once.
 const HEARD: u32 = WM_APP + 4;
 const SETTLE: u32 = WM_APP + 5;
+/// Says that there may be news of the text in an app.
+const TYPED: u32 = WM_APP + 6;
 
 /// Has the thread `to` come to what is said, with a window or a number.
 fn post(to: u32, what: u32, of: usize) {
@@ -378,6 +382,18 @@ impl Agent {
         }
     }
 
+    /// What is new of the text in the apps.
+    fn of_text(&self, text: &Text) -> Vec<Body> {
+        text.news(
+            |window| self.seen.has(window),
+            |window| {
+                let id = self.seen.id(window)?;
+                let [left, top, ..] = place(window as HWND, false);
+                Some((id, (left, top)))
+            },
+        )
+    }
+
     /// Says what the apps in `news` are called before anything else of them.
     fn describe(&mut self, news: Vec<Body>) -> Vec<Body> {
         let mut all = Vec::with_capacity(news.len());
@@ -543,8 +559,14 @@ fn ours() -> std::io::Result<OwnedHandle> {
     }
 }
 
+/// Has this thread look for news of the text.
+fn typed() {
+    // SAFETY: a question about this thread.
+    post(unsafe { GetCurrentThreadId() }, TYPED, 0);
+}
+
 /// Does what the host said of the windows.
-fn follow(said: &Receiver<Body>, agent: &Agent, led: &mut Led) {
+fn follow(said: &Receiver<Body>, agent: &Agent, led: &mut Led, text: &Text) {
     for body in said.try_iter() {
         match body {
             Body::WindowConfigure(now) => {
@@ -558,7 +580,13 @@ fn follow(said: &Receiver<Body>, agent: &Agent, led: &mut Led) {
                 }
             }
             Body::Monitors(monitors) => led.monitors(monitors),
-            _ => {}
+            body => {
+                let change = change(&body);
+                let change = change.and_then(|(id, change)| Some((agent.seen.handle(id)?, change)));
+                if let Some((window, change)) = change {
+                    text.put(window, change);
+                }
+            }
         }
     }
 }
@@ -605,6 +633,16 @@ pub fn run() {
         ..Agent::default()
     };
     let mut led = Led::new();
+    let text = Text::new(typed);
+    // Every app of this session uses the service from here on, whichever input method the user chose there before.
+    let uses = dswtext::register::use_it(dswtext::register::language());
+    if let Err(why) = uses {
+        let what = format!("the host's input method does not reach the apps: {why}");
+        let what = what.replace(char::is_control, " ");
+        if !say(&mut into, vec![Body::GuestSays(GuestSays { what })]) {
+            return;
+        }
+    }
     let (says, said) = channel();
     // SAFETY: a question about this thread.
     let own = unsafe { GetCurrentThreadId() };
@@ -634,6 +672,7 @@ pub fn run() {
             let mut news = agent.describe(news);
             led.keep(|window| agent.seen.has(window));
             news.extend(pictures.of(agent.seen.with_pictures().collect()));
+            news.extend(agent.of_text(&text));
             if !say(&mut into, news) {
                 return;
             }
@@ -655,12 +694,13 @@ pub fn run() {
                     READ => pictures.read(of as i32),
                     WANTED => pictures.wanted(of as i32),
                     HEARD => {
-                        follow(&said, &agent, &mut led);
+                        follow(&said, &agent, &mut led, &text);
                         if led.is_to_settle() {
                             post(own, SETTLE, 0);
                         }
                         continue;
                     }
+                    TYPED => agent.of_text(&text),
                     SETTLE => {
                         led.settle();
                         continue;

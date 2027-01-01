@@ -21,7 +21,7 @@ use crate::parts::beside::WINNERS;
 use crate::parts::made::Made;
 use crate::parts::places::{Is, Place};
 use crate::rights::{of_text, Rights};
-use crate::{AGENT, INPUT, PROBE, SCREEN, SERVICE};
+use crate::{AGENT, INPUT, PROBE, SCREEN, SERVICE, TEXT, TEXT_32};
 
 /// The file of the system's settings, below the top of the disk, with which the kernel begins.
 pub const SYSTEM: &str = r"Windows\System32\config\SYSTEM";
@@ -103,6 +103,8 @@ impl Source for New {
             let both = Sha256::new()
                 .chain_update(SERVICE)
                 .chain_update(AGENT)
+                .chain_update(TEXT)
+                .chain_update(TEXT_32)
                 .chain_update(PROBE);
             let sum = both.finalize();
             let sum = sum.iter().take(8).map(|byte| format!("{byte:02x}"));
@@ -131,6 +133,11 @@ impl Source for New {
         if has_service() {
             for (path, program) in [(news::PATH, SERVICE), (news::AGENT_PATH, AGENT)] {
                 files.push((format!(r"Windows\{path}"), program.to_vec()));
+            }
+            for (path, library) in [(news::TEXT_PATH, TEXT), (news::TEXT_32_PATH, TEXT_32)] {
+                if !library.is_empty() {
+                    files.push((format!(r"Windows\{path}"), library.to_vec()));
+                }
             }
             if !PROBE.is_empty() {
                 let path = format!(r"Windows\{}", news::PROBE_PATH);
@@ -179,6 +186,9 @@ fn settings(files: &dyn Files, says: Says<'_>) -> Result<Vec<(String, Vec<u8>)>,
         has_screen: !SCREEN.is_empty(),
         has_input: !INPUT.is_empty(),
         has_service: has_service(),
+        // The service is what tells Windows of it.
+        has_text: has_service() && !TEXT.is_empty(),
+        has_text_32: has_service() && !TEXT_32.is_empty(),
     };
     for (path, name, is_empty) in SETTINGS {
         let file = match files.file(name) {

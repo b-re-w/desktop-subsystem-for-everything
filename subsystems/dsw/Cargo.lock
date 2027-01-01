@@ -430,12 +430,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "dsw-guest-text"
+version = "0.1.0"
+dependencies = [
+ "windows",
+ "windows-core",
+]
+
+[[package]]
 name = "dsw-guest-windows"
 version = "0.1.0"
 dependencies = [
  "dsw-exe-resources",
  "dsw-guest-link",
  "dsw-guest-picture",
+ "dsw-guest-text",
  "dsx-base",
  "dsx-guest-windows",
  "dsx-protocol",

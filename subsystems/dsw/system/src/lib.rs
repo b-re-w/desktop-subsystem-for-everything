@@ -63,6 +63,10 @@ pub const INPUT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dswinput.sys"
 pub const SERVICE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dswservice.exe"));
 pub const AGENT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dswagent.exe"));
 
+/// What puts the text of the host's input method into its apps, and the same for apps of 32 bits.
+pub const TEXT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dswtext.dll"));
+pub const TEXT_32: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dswtext32.dll"));
+
 /// What the service of a guest that is looked into starts once. Nothing that is shipped has it.
 #[cfg(feature = "leave-out")]
 pub const PROBE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dswprobe.exe"));
@@ -70,11 +74,13 @@ pub const PROBE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dswprobe.exe"
 pub const PROBE: &[u8] = &[];
 
 /// What this library has in itself for a guest, each by the name of its file.
-pub const HELD: [(&str, &[u8]); 4] = [
+pub const HELD: [(&str, &[u8]); 6] = [
     ("dswscreen.sys", SCREEN),
     ("dswinput.sys", INPUT),
     ("dswservice.exe", SERVICE),
     ("dswagent.exe", AGENT),
+    ("dswtext.dll", TEXT),
+    ("dswtext32.dll", TEXT_32),
 ];
 
 /// Which file `bytes` are: the name, how long it is and its sum (SHA-256), or that the program was built without it.

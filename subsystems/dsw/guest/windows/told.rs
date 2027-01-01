@@ -20,6 +20,8 @@ struct Window {
     parent: i32,
     is_minimized: bool,
     is_maximized: bool,
+    /// What the host has of the text in it.
+    editor: Option<Body>,
 }
 
 impl Window {
@@ -93,6 +95,25 @@ impl Told {
         }
     }
 
+    /// As [`Told::hear`], for what is said of the text in the windows.
+    fn hear_of_text(&mut self, session: u32, mut body: Body) -> Result<Vec<Body>, String> {
+        checked::typed(&body)?;
+        let of = self.sessions.entry(session).or_default();
+        let id = match &mut body {
+            Body::ImeEditor(told) => &mut told.task_id,
+            Body::ImeCursor(told) => &mut told.task_id,
+            Body::TextDone(told) => &mut told.window_id,
+            _ => return Err("an agent says nothing of that kind".to_owned()),
+        };
+        let window = of.windows.get_mut(id);
+        let window = window.ok_or_else(|| format!("there is no window {id}"))?;
+        *id = window.id;
+        if matches!(body, Body::ImeEditor(_)) {
+            window.editor = Some(body.clone());
+        }
+        Ok(vec![body])
+    }
+
     /// What the host says of a window, with the session whose agent has it, in that one's numbers. `None` for a window
     /// that is gone meanwhile, and for what no agent does anything for.
     pub fn for_agent(&self, body: Body) -> Option<(u32, Body)> {
@@ -120,6 +141,21 @@ impl Told {
                 now.window_id = own;
                 Some((session, Body::WindowConfigure(now)))
             }
+            Body::ImeComposition(mut told) => {
+                let (session, own) = own(told.task_id)?;
+                told.task_id = own;
+                Some((session, Body::ImeComposition(told)))
+            }
+            Body::ImeCommit(mut told) => {
+                let (session, own) = own(told.task_id)?;
+                told.task_id = own;
+                Some((session, Body::ImeCommit(told)))
+            }
+            Body::ImeDeleteSurrounding(mut told) => {
+                let (session, own) = own(told.task_id)?;
+                told.task_id = own;
+                Some((session, Body::ImeDeleteSurrounding(told)))
+            }
             Body::CloseWindow(mut asked) => {
                 let (session, own) = own(asked.task_id)?;
                 asked.task_id = own;
@@ -145,6 +181,12 @@ impl Told {
             Body::LentBuffer(_) | Body::LentBufferGone(_) | Body::MemoryFrame(_)
         ) {
             return self.hear_of_picture(session, body).map(|body| vec![body]);
+        }
+        if matches!(
+            body,
+            Body::ImeEditor(_) | Body::ImeCursor(_) | Body::TextDone(_)
+        ) {
+            return self.hear_of_text(session, body);
         }
         checked::news(&body)?;
         let of = self.sessions.entry(session).or_default();
@@ -182,6 +224,7 @@ impl Told {
                     parent,
                     is_minimized: false,
                     is_maximized: false,
+                    editor: None,
                 });
                 kept.parent = parent;
                 kept.said = told.clone();
@@ -278,6 +321,7 @@ impl Told {
                         done.push(**own);
                         all.push(Body::WindowUpdated(window.said.clone()));
                         all.extend(window.calls());
+                        all.extend(window.editor.clone());
                     }
                     !is_next
                 });
@@ -376,6 +420,39 @@ mod tests {
         assert!(told.hear(2, window(9999, 0)).is_err());
         told.last = i32::MAX;
         assert!(told.hear(1, window(2, 0)).is_err());
+    }
+
+    #[test]
+    fn w_fr6_text_goes_to_the_window_it_is_for_and_what_is_there_comes_back() {
+        use dsx_guest_windows::types::TextDone;
+        use dsx_protocol::control::{ImeCommit, ImeEditor};
+        let mut told = Told::default();
+        told.hear(1, window(1, 0)).unwrap();
+        told.hear(2, window(1, 0)).unwrap();
+        let types = |task_id| {
+            let text = "한".to_owned();
+            Body::ImeCommit(ImeCommit { task_id, text })
+        };
+        assert_eq!(told.for_agent(types(2)), Some((2, types(1))));
+        assert_eq!(told.for_agent(types(9)), None);
+        let has = |task_id| {
+            Body::ImeEditor(ImeEditor {
+                task_id,
+                kind: 2,
+                ..ImeEditor::default()
+            })
+        };
+        assert_eq!(told.hear(2, has(1)), Ok(vec![has(2)]));
+        let done = |window_id| {
+            Body::TextDone(TextDone {
+                window_id,
+                count: 1,
+            })
+        };
+        assert_eq!(told.hear(2, done(1)), Ok(vec![done(2)]));
+        assert!(told.hear(2, done(5)).is_err() && told.hear(2, has(5)).is_err());
+        // A window manager that begins anew hears of the text as well.
+        assert_eq!(told.all(), [window(1, 0), window(2, 0), has(2)]);
     }
 
     #[test]

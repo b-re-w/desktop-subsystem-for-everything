@@ -104,6 +104,9 @@ mod threads;
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 mod trace;
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+#[cfg_attr(not(windows), allow(dead_code))]
+mod turns;
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 mod used;
 
 use std::path::PathBuf;

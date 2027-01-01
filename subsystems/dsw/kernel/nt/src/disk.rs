@@ -165,6 +165,9 @@ pub struct OnDisk {
     pub has_screen: bool,
     pub has_input: bool,
     pub has_service: bool,
+    /// The text service, for apps of this kind of processor and for those of 32 bits.
+    pub has_text: bool,
+    pub has_text_32: bool,
 }
 
 /// The settings `file` of a new system for a guest that starts from our disk. Its other drivers
@@ -204,6 +207,11 @@ pub fn programs_for_a_start(file: &[u8], own: OnDisk) -> Result<Vec<u8>, String>
     key.number("AdminDisable", COMPRESSES);
     if own.has_service {
         crate::news::add_to_programs(&mut more);
+    }
+    for (has, for_32) in [(own.has_text, false), (own.has_text_32, true)] {
+        if has {
+            crate::news::add_text(&mut more, for_32);
+        }
     }
     settings::with(file, &more)
 }

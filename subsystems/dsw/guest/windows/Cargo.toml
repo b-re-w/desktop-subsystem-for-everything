@@ -28,6 +28,8 @@ path = "agent.rs"
 test = false
 
 [dependencies]
+# What the text service in an app and the agent say to each other, and how Windows is told of that service.
+dsw-guest-text = { path = "../text" }
 dsx-guest-windows = { path = "../../../../dsx/protocol/guest_windows" }
 dsx-protocol = { path = "../../../../dsx/protocol" }
 
@@ -46,7 +48,9 @@ windows-sys = { version = "0.61", features = [
     "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_Storage_Packaging_Appx",
+    "Win32_Globalization",
     "Win32_System_Console",
+    "Win32_System_DataExchange",
     "Win32_System_Environment",
     "Win32_System_EventLog",
     "Win32_System_JobObjects",

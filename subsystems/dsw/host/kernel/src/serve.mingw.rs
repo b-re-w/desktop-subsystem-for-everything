@@ -31,6 +31,7 @@ use crate::input;
 use crate::news::{told, Guest};
 use crate::panes::{Panes, SCREEN};
 use crate::seat::Seat;
+use crate::turns::{of_text, Step, Turns};
 
 /// How long the window manager has to begin.
 const BEGINS: Duration = Duration::from_secs(30);
@@ -380,6 +381,7 @@ struct Shown<'a> {
     input: &'a Arc<Input>,
     glass: Arc<Glass>,
     seat: Arc<Mutex<Seat>>,
+    hands: Arc<Hands>,
     out: Arc<Mutex<Out>>,
     /// The window manager did not begin, and is not tried again with this connection.
     has_failed: bool,
@@ -405,6 +407,7 @@ impl<'a> Shown<'a> {
         input: &'a Arc<Input>,
     ) -> Shown<'a> {
         let glass = Arc::clone(&serving.glass);
+        let seat = Arc::<Mutex<Seat>>::default();
         let out = Arc::new(Mutex::new(Out {
             panes: Panes::new(glass.size()),
             manager: None,
@@ -429,7 +432,15 @@ impl<'a> Shown<'a> {
             memory,
             input,
             glass,
-            seat: Arc::default(),
+            hands: Arc::new(Hands {
+                turns: Mutex::default(),
+                link: Arc::clone(link),
+                with,
+                seat: Arc::clone(&seat),
+                input: Arc::clone(input),
+                screen: serving.glass.size(),
+            }),
+            seat,
             out,
             has_failed: false,
         }
@@ -484,6 +495,14 @@ impl<'a> Shown<'a> {
                     }
                 }
             }
+            Body::ImeEditor(_) | Body::ImeCursor(_) => {
+                checked::typed(&body)?;
+                locked(&self.out).say([body]);
+            }
+            Body::TextDone(told) => {
+                checked::typed(&body)?;
+                self.hands.done(told.window_id, told.count);
+            }
             Body::GuestSays(_) => {
                 checked::news(&body)?;
                 println!("the guest: {}", told(&body));
@@ -495,6 +514,9 @@ impl<'a> Shown<'a> {
                     for event in seat.hear(&body) {
                         input::pointer(self.input, &event, self.glass.size());
                     }
+                }
+                if let Body::WindowRemoved(gone) = &body {
+                    self.hands.gone(gone.task_id);
                 }
                 let is_first = matches!(body, Body::WindowUpdated(_))
                     && locked(&self.out).manager.is_none()
@@ -540,11 +562,7 @@ impl<'a> Shown<'a> {
         let closer = manager.closer().map_err(|why| why.to_string())?;
         let is_over = Arc::new(AtomicBool::new(false));
         let (link, with, ends) = (Arc::clone(self.link), self.with, Arc::clone(&is_over));
-        let (seat, input, screen) = (
-            Arc::clone(&self.seat),
-            Arc::clone(self.input),
-            self.glass.size(),
-        );
+        let hands = Arc::clone(&self.hands);
         let out = Arc::clone(&self.out);
         let thread = std::thread::Builder::new().name("dsw-window-manager".to_owned());
         let waits = thread.spawn(move || {
@@ -552,6 +570,9 @@ impl<'a> Shown<'a> {
                 match heard {
                     FromManager::Said(Body::MemoryFrameTaken(taken)) => {
                         locked(&out).taken(&taken, &link, with);
+                    }
+                    FromManager::Said(body) if of_text(&body).is_some() => {
+                        hands.comes(of_text(&body).unwrap_or(0), Step::Text(body));
                     }
                     FromManager::Said(body) => {
                         if let Body::RequestFrame(asked) = &body {
@@ -563,7 +584,7 @@ impl<'a> Shown<'a> {
                             break;
                         }
                     }
-                    FromManager::Did(event) => does(&event, &seat, &input, screen),
+                    FromManager::Did(event) => hands.comes(event.task_id(), Step::Did(event)),
                 }
             }
             if !ends.load(Ordering::SeqCst) {
@@ -578,6 +599,49 @@ impl<'a> Shown<'a> {
             closer,
             is_over,
         })
+    }
+}
+
+/// Gives the guest what the user typed and did, in the order in which that was done.
+struct Hands {
+    turns: Mutex<Turns>,
+    link: Arc<Link>,
+    with: u64,
+    seat: Arc<Mutex<Seat>>,
+    input: Arc<Input>,
+    screen: (u32, u32),
+}
+
+impl Hands {
+    fn comes(&self, window: i32, step: Step) {
+        // Held until the guest has it all, so that two threads do not turn the order around.
+        let mut turns = locked(&self.turns);
+        let go = turns.comes(window, step);
+        self.go(go);
+    }
+
+    fn done(&self, window: i32, count: u32) {
+        let mut turns = locked(&self.turns);
+        let go = turns.done(window, count);
+        self.go(go);
+    }
+
+    fn gone(&self, window: i32) {
+        let mut turns = locked(&self.turns);
+        let go = turns.gone(window);
+        self.go(go);
+    }
+
+    fn go(&self, all: Vec<Step>) {
+        for step in all {
+            match step {
+                // A guest that is gone is heard of where it is listened to.
+                Step::Text(body) => {
+                    let _ = self.link.send(self.with, encode(body));
+                }
+                Step::Did(event) => does(&event, &self.seat, &self.input, self.screen),
+            }
+        }
     }
 }
 

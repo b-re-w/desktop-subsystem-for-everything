@@ -4,6 +4,7 @@
 //!
 //! Also the two programs that tell of the guest's windows (`guest/windows/build.ps1`), whose paths are in
 //! `DSW_SERVICE_PROGRAM` and `DSW_AGENT_PROGRAM`. Without them the guest starts all the same, and tells of none.
+//! `DSW_TEXT_LIBRARY` and `DSW_TEXT_LIBRARY_32` name what puts the host's text into the apps there (`guest/text`).
 //! `DSW_PROBE_PROGRAM` is what the service starts in a guest that is looked into, and only a build with `leave-out` has it.
 
 fn main() {
@@ -14,6 +15,8 @@ fn main() {
         ("DSW_INPUT_DRIVER", "dswinput.sys"),
         ("DSW_SERVICE_PROGRAM", "dswservice.exe"),
         ("DSW_AGENT_PROGRAM", "dswagent.exe"),
+        ("DSW_TEXT_LIBRARY", "dswtext.dll"),
+        ("DSW_TEXT_LIBRARY_32", "dswtext32.dll"),
         ("DSW_PROBE_PROGRAM", "dswprobe.exe"),
     ] {
         println!("cargo:rerun-if-env-changed={named}");

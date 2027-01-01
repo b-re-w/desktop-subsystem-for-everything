@@ -13,6 +13,9 @@ mod led;
 #[cfg(windows)]
 #[path = "pictures.mingw.rs"]
 mod pictures;
+#[cfg(windows)]
+#[path = "text.mingw.rs"]
+mod text;
 
 fn main() {
     #[cfg(windows)]

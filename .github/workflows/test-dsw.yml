@@ -47,6 +47,7 @@ jobs:
       - name: Build the programs that tell of its windows
         shell: pwsh
         run: |
+          rustup target add i686-pc-windows-msvc
           ./subsystems/dsw/guest/windows/build.ps1 -Out .scratch/driver
           Get-ChildItem .scratch/driver -Filter *.exe | ForEach-Object {
             "$($_.Name): $($_.Length) bytes, $($_.VersionInfo.FileDescription)"
@@ -80,7 +81,7 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.target }},i686-pc-windows-msvc
           components: rustfmt, clippy
 
       - name: Show the host
@@ -117,7 +118,7 @@ jobs:
           # build.ps1 compared what is in it for a guest with what was built. Here these two are to be there at all.
           if ('${{ matrix.target }}' -like 'x86_64*') {
             $held = .scratch/dsw/dsw-kernel.exe --holds
-            foreach ($file in 'dswservice.exe', 'dswagent.exe') {
+            foreach ($file in 'dswservice.exe', 'dswagent.exe', 'dswtext.dll', 'dswtext32.dll') {
               if (-not ($held -match "^$([regex]::Escape($file)) \d+ ")) { throw "dsw-kernel.exe has no $file for a guest" }
             }
           }

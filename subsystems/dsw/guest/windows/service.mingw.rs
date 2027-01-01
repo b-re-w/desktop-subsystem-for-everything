@@ -34,6 +34,7 @@ use windows_sys::Win32::Foundation::{
     DuplicateHandle, DUPLICATE_SAME_ACCESS, ERROR_CALL_NOT_IMPLEMENTED, ERROR_NO_TOKEN, HANDLE,
     NO_ERROR,
 };
+use windows_sys::Win32::Globalization::{GetSystemDefaultLangID, GetSystemDefaultUILanguage};
 use windows_sys::Win32::Security::{
     AdjustTokenPrivileges, LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES,
     TOKEN_PRIVILEGES,
@@ -946,6 +947,14 @@ fn is(status: SERVICE_STATUS_HANDLE, state: u32) {
     unsafe { SetServiceStatus(status, &now) };
 }
 
+/// The languages that somebody types in here by default.
+fn languages() -> Vec<u16> {
+    // SAFETY: only questions.
+    let mut all = unsafe { vec![GetSystemDefaultLangID(), GetSystemDefaultUILanguage()] };
+    all.dedup();
+    all
+}
+
 unsafe extern "system" fn begins(_: u32, _: *mut PWSTR) {
     // SAFETY: a name that ends with a zero, and a function of this program.
     let status = unsafe { RegisterServiceCtrlHandlerExW(NAME, Some(told), null()) };
@@ -954,6 +963,12 @@ unsafe extern "system" fn begins(_: u32, _: *mut PWSTR) {
     }
     // No start of the system waits for the host's answer.
     is(status, SERVICE_RUNNING);
+    // Before anybody logs on, so that the first app has it.
+    if let Err(why) = dswtext::register::add(&languages()) {
+        log(&format!(
+            "The host's input method does not reach the apps: {why}"
+        ));
+    }
     // The first start has done this already, unless the user chose the name later, or another one.
     match settle() {
         Ok(false) => {}

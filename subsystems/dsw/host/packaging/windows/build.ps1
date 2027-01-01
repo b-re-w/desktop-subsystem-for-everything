@@ -30,7 +30,8 @@ $own = @{}
 if ($processor -eq 'X64' -and -not $env:DSW_SERVICE_PROGRAM -and -not $env:DSW_AGENT_PROGRAM) {
     $guest = Join-Path $dsw 'target/guest/out'
     & "$dsw/guest/windows/build.ps1" -Out $guest
-    $own = @{ DSW_SERVICE_PROGRAM = "$guest/dswservice.exe"; DSW_AGENT_PROGRAM = "$guest/dswagent.exe" }
+    $own = @{ DSW_SERVICE_PROGRAM = "$guest/dswservice.exe"; DSW_AGENT_PROGRAM = "$guest/dswagent.exe"; DSW_TEXT_LIBRARY = "$guest/dswtext.dll" }
+    if (Test-Path "$guest/dswtext32.dll") { $own.DSW_TEXT_LIBRARY_32 = "$guest/dswtext32.dll" }
 }
 
 # A computer may have no C runtime of its own.
@@ -50,6 +51,8 @@ try {
         'dswinput.sys' = $env:DSW_INPUT_DRIVER
         'dswservice.exe' = $env:DSW_SERVICE_PROGRAM
         'dswagent.exe' = $env:DSW_AGENT_PROGRAM
+        'dswtext.dll' = $env:DSW_TEXT_LIBRARY
+        'dswtext32.dll' = $env:DSW_TEXT_LIBRARY_32
     }
     $wanted = foreach ($part in $parts.GetEnumerator()) {
         if ($part.Value) {

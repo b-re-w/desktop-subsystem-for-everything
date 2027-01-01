@@ -7,6 +7,9 @@ const SERVICE: &str = "dswservice";
 /// The files of the two below the folder of the system.
 pub const PATH: &str = r"System32\dswservice.exe";
 pub const AGENT_PATH: &str = r"System32\dswagent.exe";
+/// The text service that the service tells Windows of, for apps of this kind of processor and for those of 32 bits.
+pub const TEXT_PATH: &str = r"System32\dswtext.dll";
+pub const TEXT_32_PATH: &str = r"SysWOW64\dswtext.dll";
 /// What the service of a guest that is looked into starts once.
 pub const PROBE_PATH: &str = r"System32\dswprobe.exe";
 
@@ -18,6 +21,21 @@ const LOGS_ON: &str = r"Microsoft\Windows NT\CurrentVersion\Winlogon";
 /// which does nothing there but stay: Windows takes the end of it for a desktop that is gone.
 pub fn add_to_programs(all: &mut Settings) {
     all.key(LOGS_ON).text("Shell", "dswagent.exe shell");
+}
+
+/// Says where the text service is that Windows knows by this name: for apps of 32 bits at another place of the settings,
+/// which has a name of its own for them.
+pub fn add_text(all: &mut Settings, for_32: bool) {
+    const SERVICE: &str = "{3D7C4A0E-51B6-4C1F-8F5A-92E0C6D1B7F3}";
+    let (below, path) = match for_32 {
+        true => (r"Classes\WOW6432Node\CLSID", TEXT_32_PATH),
+        false => (r"Classes\CLSID", TEXT_PATH),
+    };
+    all.key(&format!(r"{below}\{SERVICE}")).text("", "DSW");
+    let file = all.key(&format!(r"{below}\{SERVICE}\InprocServer32"));
+    let path = crate::settings::wide(&format!(r"%SystemRoot%\{path}"));
+    file.set("", EXPANDING_TEXT, path);
+    file.text("ThreadingModel", "Apartment");
 }
 
 /// What it may do beside what everybody may: ask for the rights of whoever is logged on, start a program with them,
@@ -60,6 +78,29 @@ mod tests {
     use crate::disk::{for_a_start, OnDisk};
     use crate::hive::Hive;
     use crate::made;
+
+    #[test]
+    fn w_fr6_windows_finds_the_text_service_for_apps_of_both_kinds() {
+        let own = OnDisk {
+            has_text: true,
+            has_text_32: true,
+            ..OnDisk::default()
+        };
+        let file = crate::disk::programs_for_a_start(&made::system(), own).unwrap();
+        crate::whole::check(&file).unwrap();
+        let hive = Hive::read(&file).unwrap();
+        for (below, folder) in [("", "System32"), (r"WOW6432Node\", "SysWOW64")] {
+            let key = format!(
+                r"Classes\{below}CLSID\{{3D7C4A0E-51B6-4C1F-8F5A-92E0C6D1B7F3}}\InprocServer32"
+            );
+            let key = hive.key(&key).unwrap();
+            assert_eq!(key.text("ThreadingModel").as_deref(), Some("Apartment"));
+            let at = format!(r"%SystemRoot%\{folder}\dswtext.dll");
+            assert_eq!(key.text("").as_deref(), Some(&*at));
+        }
+        let file = crate::disk::programs_for_a_start(&made::system(), OnDisk::default()).unwrap();
+        assert!(Hive::read(&file).unwrap().key(r"Classes\CLSID").is_none());
+    }
 
     #[test]
     fn w_fr5_the_desktop_is_not_begun_where_the_service_shows_each_window() {

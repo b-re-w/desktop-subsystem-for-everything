@@ -468,6 +468,9 @@ fn is_for_guest(body: &Body) -> bool {
             | Body::Monitors(_)
             | Body::RequestFrame(_)
             | Body::MemoryFrameTaken(_)
+            | Body::ImeComposition(_)
+            | Body::ImeCommit(_)
+            | Body::ImeDeleteSurrounding(_)
     )
 }
 
@@ -606,6 +609,11 @@ impl Manager {
     /// The guest hears the user's keyboard and pointer as its own, by its input driver, so these go to the kernel's process
     /// with the guest's own number of the window.
     fn input(&mut self, mut event: InputEvent) {
+        if matches!(event, InputEvent::Ime(_)) {
+            // Text goes into the app itself, and the kernel's process keeps it and the keys in their order.
+            let done = self.tasks.input(event);
+            return self.carry_out(done);
+        }
         let number = event.task_id();
         let Some((_, id, band)) = self.tasks.place(number) else {
             return;
@@ -618,8 +626,7 @@ impl Manager {
             InputEvent::Capture(CaptureInput::Pointer(pointer)) => pointer.task_id = id,
             InputEvent::Capture(CaptureInput::Release { task_id })
             | InputEvent::Seat(SeatInput::Key { task_id, .. }) => *task_id = id,
-            // The guest has the layout that its user chose there, and no editor of its own is known to the host's input
-            // method yet, so none of that one's text comes.
+            // The guest has the layout that its user chose there.
             _ => return,
         }
         self.kernel.does(&event);
