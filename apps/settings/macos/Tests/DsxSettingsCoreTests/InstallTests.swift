@@ -20,7 +20,7 @@ final class InstallTests: XCTestCase {
         "options":[{"name":"default-user","switch":false,"value":"\(user)"},{"name":"boot-command","switch":false,"value":""},\
         {"name":"host-name","switch":false,"value":"\(id)"}],\
         "shares":[{"name":"drives","on":\(!sandbox)},{"name":"Documents","on":\(!sandbox)}],"folders":[],"ports":[],\
-        "desktops":[{"id":"wildos-0.1","name":"Wild OS","recommended":false,"added":false,"keeps_programs":false,\
+        "desktops":[{"id":"wildos-0.1","name":"Wild OS","recommended":false,"added":false,"own_files":true,"needs":"Debian 13",\
         "state":"","problem":"","notice":{"en":"A beta.","ko":"b"}}],\
         "location":"/distros/\(id)","limit":53687091200,"guided":\(guided)}
         """
@@ -111,7 +111,7 @@ final class InstallTests: XCTestCase {
         XCTAssertTrue(model.coming.isEmpty)
         XCTAssertEqual(Array(subsystem.asked.dropFirst()), [
             ["share", "ubuntu", "drives", "off"], ["set-up-user", "ubuntu", "ana"],
-            ["desktop", "ubuntu", "add", "wildos-0.1"], ["guided", "ubuntu"], ["open-terminal", "ubuntu"],
+            ["desktop", "ubuntu", "add", "--with-system", "wildos-0.1"], ["guided", "ubuntu"], ["open-terminal", "ubuntu"],
         ])
         // The password is in none of the words.
         XCTAssertEqual(subsystem.typed, ["secret word"])

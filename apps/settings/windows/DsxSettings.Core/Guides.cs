@@ -161,7 +161,7 @@ public sealed class Guides
                 .Select(desktop => ((Desktop?)desktop,
                     new GuideChoice(desktop.Name, string.Join("\n", new[]
                     {
-                        Get(desktop.KeepsPrograms ? "Desktop_Same" : "Desktop_Apart"), desktop.NoticeIn(guides._text.Language),
+                        desktop.About(guides._text), desktop.NoticeIn(guides._text.Language),
                     }.Where(line => line is not null))))));
 
             // As the system's program says it begins: all of it, and of a sandbox nothing.
@@ -252,7 +252,7 @@ public sealed class Guides
             }
             if (_desktops.FirstOrDefault(one => one.Choice.IsChosen).Desktop is { } desktop)
             {
-                Add(_guides.Format("Task_Desktop", desktop.Name), () => program.DoAsync("desktop", id, "add", desktop.Id));
+                Add(_guides.Format("Task_Desktop", desktop.Name), () => program.DoAsync(new[] { "desktop", id }.Concat(desktop.AddWords).ToArray()));
             }
             if (_all.IsChosen != (_first.Features?.Offline.On == true))
             {

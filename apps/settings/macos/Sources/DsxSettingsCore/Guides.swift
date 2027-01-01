@@ -181,7 +181,7 @@ private final class Questions {
             add(texts.fill("Task_User", user), [["set-up-user", id, user]], line: password.value)
         }
         if let desktop = desktops.first(where: { $0.1.isChosen })?.0 {
-            add(texts.fill("Task_Desktop", desktop.name), [["desktop", id, "add", desktop.id]])
+            add(texts.fill("Task_Desktop", desktop.name), [first.desktop(desktop, adds: true)])
         }
         if all.isChosen != (first.features?.offline.on == true) {
             add(texts[all.isChosen ? "Bring_All" : "Bring_Use"], [["option", id, "offline", all.isChosen ? "on" : "off"]])

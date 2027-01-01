@@ -138,7 +138,7 @@ public class SettingsModelTests
 
     private static object Desktop(string id, bool keeps, bool added, string state, bool recommended = false) => new
     {
-        id, name = id.ToUpperInvariant(), recommended, added, keeps_programs = keeps, state, problem = "",
+        id, name = id.ToUpperInvariant(), recommended, added, own_files = !keeps, state, problem = "",
     };
 
     [Fact]

@@ -25,7 +25,7 @@ public class InstallTests
         ports = Array.Empty<object>(),
         desktops = new[]
         {
-            new { id = "gnome", name = "GNOME", recommended = false, added = false, keeps_programs = true, state = "", problem = "" },
+            new { id = "gnome", name = "GNOME", recommended = false, added = false, own_files = false, state = "", problem = "" },
         },
         location = @"C:\distros\" + id,
         limit = 50L << 30,
@@ -216,7 +216,7 @@ public class InstallTests
                     new
                     {
                         id = "wildos-0.1", name = "Wild OS 0.1 Beta", recommended = false, added = false,
-                        keeps_programs = false, state = "", problem = "",
+                        own_files = true, needs = "Debian 13", state = "", problem = "",
                         notice = new { en = "A beta.", ko = "\ubca0\ud0c0" },
                     },
                 },
@@ -224,10 +224,11 @@ public class InstallTests
         });
         var instance = model.Instances[0];
         Assert.EndsWith("\n" + says, instance.Desktops[0].Detail);
+        Assert.Contains("Debian 13", instance.Desktops[0].Detail);
         var step = model.FirstGuide(instance)!.Steps[0];
         Assert.EndsWith("\n" + says, step.Choices[1].Text);
         await instance.Desktops[0].AddAsync();
-        Assert.Equal(new[] { "desktop a add wildos-0.1" }, program.Asked);
+        Assert.Equal(new[] { "desktop a add --with-system wildos-0.1" }, program.Asked);
     }
 
     [Fact]

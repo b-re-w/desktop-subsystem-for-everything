@@ -351,7 +351,7 @@ public sealed class DesktopRow : Row<Desktop>
             {
                 lines.Add(Value.Problem);
             }
-            lines.Add(_text.Get(Value.KeepsPrograms ? "Desktop_Same" : "Desktop_Apart"));
+            lines.Add(Value.About(_text));
             if (Value.NoticeIn(_text.Language) is { } notice)
             {
                 lines.Add(notice);
@@ -367,28 +367,28 @@ public sealed class DesktopRow : Row<Desktop>
     public string AddName => AccessibleText.ItemName(_text, _text.Get("Feature_Add"), Title);
     public string RemoveName => AccessibleText.ItemName(_text, RemoveText, Title);
 
-    public Task AddAsync() => ChangeAsync("add");
+    public Task AddAsync() => ChangeAsync(Value.AddWords);
 
     /// <summary>Removes it. One with files of its own says first that they are deleted, and goes with the
     /// next press.</summary>
     public Task RemoveAsync()
     {
-        if (!Value.KeepsPrograms && !_asks)
+        if (Value.OwnFiles && !_asks)
         {
             _asks = true;
             Changed();
             return Task.CompletedTask;
         }
-        return ChangeAsync("remove");
+        return ChangeAsync("remove", Value.Id);
     }
 
-    private async Task ChangeAsync(string what)
+    private async Task ChangeAsync(params string[] words)
     {
         // What comes may take a while: the buttons wait for it.
         _busy = true;
         _asks = false;
         Changed();
-        await _owner.DoAsync("desktop", what, Value.Id);
+        await _owner.DoAsync("desktop", words);
         _busy = false;
         Changed();
     }

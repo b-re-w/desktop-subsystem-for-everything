@@ -56,18 +56,31 @@ public sealed record AttachedDisk(
     public string Where => Places.Count > 0 ? string.Join(", ", Places) : $"/dev/{Name}";
 }
 
-/// <summary>A desktop that a system has or can have. It shares the system's kernel. One that keeps the
-/// system's programs is a part of it, and any other has files and a state of its own.</summary>
+/// <summary>A desktop that a system has or can have. The programs that the user installs
+/// are in each. One that is packages of the system is a part of it, and any other has files and a state of its own.</summary>
 public sealed record Desktop(
     [property: JsonPropertyName("id")] string Id,
     [property: JsonPropertyName("name")] string Name,
     [property: JsonPropertyName("recommended")] bool Recommended,
     [property: JsonPropertyName("added")] bool Added,
-    [property: JsonPropertyName("keeps_programs")] bool KeepsPrograms,
+    [property: JsonPropertyName("own_files")] bool OwnFiles,
     [property: JsonPropertyName("state")] string State,
     [property: JsonPropertyName("problem")] string Problem,
-    [property: JsonPropertyName("notice")] IReadOnlyDictionary<string, string>? Notice = null)
+    [property: JsonPropertyName("notice")] IReadOnlyDictionary<string, string>? Notice = null,
+    [property: JsonPropertyName("needs")] string? Needs = null)
 {
+    /// <summary>Whose programs it has, and the system that is installed first for it, when that is not there.</summary>
+    public string About(ITextSource text)
+    {
+        var about = text.Get(OwnFiles ? "Desktop_Apart" : "Desktop_Same");
+        return string.IsNullOrEmpty(Needs)
+            ? about
+            : about + "\n" + string.Format(CultureInfo.CurrentCulture, text.Get("Desktop_Needs"), Needs);
+    }
+
+    /// <summary>The words that add it, after the name of the system. The user read which one is installed first.</summary>
+    public string[] AddWords => string.IsNullOrEmpty(Needs) ? new[] { "add", Id } : new[] { "add", "--with-system", Id };
+
     /// <summary>What has to be known of it before it is added, as the subsystem's program says it in the
     /// app's language, or in English; null when there is nothing.</summary>
     public string? NoticeIn(string language) =>

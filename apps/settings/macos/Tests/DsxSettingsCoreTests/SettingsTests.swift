@@ -24,8 +24,8 @@ final class SettingsTests: XCTestCase {
         "taken":false,"changeable":true},\
         {"port":8000,"udp":true,"program":"","listening":false,"open":false,"host_port":9000,\
         "taken":true,"changeable":true}],\
-        "desktops":[{"id":"zorin-18-core","name":"Zorin OS 18 Core","recommended":true,"added":true,"keeps_programs":false,"state":"stopped","problem":""},\
-        {"id":"gnome","name":"GNOME","recommended":false,"added":false,"keeps_programs":true,"state":"","problem":""}],\
+        "desktops":[{"id":"zorin-18-core","name":"Zorin OS 18 Core","recommended":true,"added":true,"own_files":true,"state":"stopped","problem":""},\
+        {"id":"gnome","name":"GNOME","recommended":false,"added":false,"own_files":false,"state":"","problem":""}],\
         "features":{"always":2097152,"shared":4096,\
         "options":[{"name":"unused-features","switch":true,"value":"on"},{"name":"days-once","switch":false,"value":"7"}],\
         "features":[{"name":"bash","state":"always","chosen":false,"size":0,"frees":0,"comes":0,"last_used":null},\

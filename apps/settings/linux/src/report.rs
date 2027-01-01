@@ -161,15 +161,18 @@ impl AttachedDisk {
     }
 }
 
-/// A desktop of a system, whose kernel it shares. One that keeps the system's programs is a part of it, and
-/// any other has files and a state of its own.
+/// A desktop of a system, whose kernel it shares. The programs that the user installs are in each. One that is
+/// packages of the system is a part of it, and any other has files and a state of its own.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Desktop {
     pub id: String,
     pub name: String,
     pub recommended: bool,
     pub added: bool,
-    pub keeps_programs: bool,
+    pub own_files: bool,
+    /// The system that is installed first for it, when that is not there; empty otherwise.
+    #[serde(default)]
+    pub needs: String,
     /// Empty for one that is a part of its system or is not added.
     pub state: String,
     pub problem: String,
@@ -182,10 +185,13 @@ impl Desktop {
     /// Whose programs it has, and what the subsystem's program says of it in the app's language, or in
     /// English.
     pub fn about(&self, texts: &Texts) -> String {
-        let own = texts.get(match self.keeps_programs {
-            true => "Desktop_Same",
-            false => "Desktop_Apart",
+        let mut own = texts.get(match self.own_files {
+            false => "Desktop_Same",
+            true => "Desktop_Apart",
         });
+        if !self.needs.is_empty() {
+            own = format!("{own}\n{}", texts.fill("Desktop_Needs", &[&self.needs]));
+        }
         let notice = self.notice.as_ref();
         let notice = notice.and_then(|all| all.get(texts.language()).or_else(|| all.get("en")));
         match notice {
@@ -214,7 +220,7 @@ impl Desktop {
 
     /// Whether its files are deleted with it, which the user is told before.
     pub fn deletes_files(&self) -> bool {
-        self.added && !self.keeps_programs
+        self.added && self.own_files
     }
 }
 
@@ -407,8 +413,12 @@ impl Instance {
         ])
     }
 
-    /// The words that add a desktop, or remove it.
+    /// The words that add a desktop, or remove it. The user read which system is installed first for it.
     pub fn desktop(&self, id: &str, adds: bool) -> Vec<String> {
+        let mut all = self.desktops.iter();
+        if adds && all.any(|one| one.id == id && !one.needs.is_empty()) {
+            return words(&["desktop", &self.id, "add", "--with-system", id]);
+        }
         words(&["desktop", &self.id, if adds { "add" } else { "remove" }, id])
     }
 

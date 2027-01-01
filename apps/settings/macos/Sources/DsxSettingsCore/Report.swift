@@ -131,14 +131,16 @@ public struct AttachedDisk: Decodable, Equatable, Sendable {
     public var detach: [String] { ["unmount", disk] }
 }
 
-/// A desktop of a system, whose kernel it shares. One that keeps the system's programs is a part of it, and
-/// any other has files and a state of its own.
+/// A desktop of a system, whose kernel it shares. The programs that the user installs are in
+/// each. One that is packages of the system is a part of it, and any other has files and a state of its own.
 public struct Desktop: Decodable, Equatable, Sendable {
     public var id: String
     public var name: String
     public var recommended: Bool
     public var added: Bool
-    public var keepsPrograms: Bool
+    public var ownFiles: Bool
+    /// The system that is installed first for it, when that is not there.
+    public var needs: String?
     /// Empty for one that is a part of its system or is not added.
     public var state: String
     public var problem: String
@@ -146,8 +148,8 @@ public struct Desktop: Decodable, Equatable, Sendable {
     public var notice: [String: String]?
 
     enum CodingKeys: String, CodingKey {
-        case id, name, recommended, added, state, problem, notice
-        case keepsPrograms = "keeps_programs"
+        case id, name, recommended, added, state, problem, notice, needs
+        case ownFiles = "own_files"
     }
 
     /// How it is, and whether the programs that are installed in the system are in it: that is known
@@ -167,13 +169,14 @@ public struct Desktop: Decodable, Equatable, Sendable {
     /// Whose programs it has, and what the subsystem's program says of it in the app's language, or in
     /// English.
     public func about(_ texts: Texts) -> String {
-        let own = texts[keepsPrograms ? "Desktop_Same" : "Desktop_Apart"]
+        var own = texts[ownFiles ? "Desktop_Apart" : "Desktop_Same"]
+        if let needs, !needs.isEmpty { own += "\n" + texts.fill("Desktop_Needs", needs) }
         guard let notice = notice?[texts.language] ?? notice?["en"] else { return own }
         return own + "\n" + notice
     }
 
     /// Whether its files are deleted with it, which the user is told before.
-    public var deletesFiles: Bool { added && !keepsPrograms }
+    public var deletesFiles: Bool { added && ownFiles }
 }
 
 /// What a system comes with, piece by piece: its features, and how they go.
@@ -371,9 +374,12 @@ extension Instance {
         ["features", id, adds ? "add" : "remove", name]
     }
 
-    /// The words that add a desktop, or remove it.
+    /// The words that add a desktop, or remove it. The user read which system is installed first for it.
     public func desktop(_ desktop: Desktop, adds: Bool) -> [String] {
-        ["desktop", id, adds ? "add" : "remove", desktop.id]
+        if adds, let needs = desktop.needs, !needs.isEmpty {
+            return ["desktop", id, "add", "--with-system", desktop.id]
+        }
+        return ["desktop", id, adds ? "add" : "remove", desktop.id]
     }
 
     /// The words that remove every feature that came by itself.

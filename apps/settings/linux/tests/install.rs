@@ -13,7 +13,7 @@ fn system(id: &str, user: &str, sandbox: bool) -> String {
         "options":[{{"name":"default-user","switch":false,"value":"{user}"}},{{"name":"boot-command","switch":false,"value":""}},
                    {{"name":"host-name","switch":false,"value":"{id}"}}],
         "shares":[{{"name":"drives","on":{on}}},{{"name":"Documents","on":{on}}}],"folders":[],"ports":[],
-        "desktops":[{{"id":"wildos-0.1","name":"Wild OS","recommended":false,"added":false,"keeps_programs":false,
+        "desktops":[{{"id":"wildos-0.1","name":"Wild OS","recommended":false,"added":false,"own_files":true,"needs":"Debian 13",
                       "state":"","problem":"","notice":{{"en":"A beta.","ko":"b"}}}}],
         "location":"/distros/{id}","limit":53687091200,"guided":false}}"#
     )
@@ -124,7 +124,7 @@ fn x_fr20_dsls_guide_does_what_was_chosen_in_the_order_it_needs() {
     let expected = [
         "share ubuntu drives off",
         "set-up-user ubuntu ana",
-        "desktop ubuntu add wildos-0.1",
+        "desktop ubuntu add --with-system wildos-0.1",
         "option ubuntu offline on",
         "guided ubuntu",
         "open-terminal ubuntu",
