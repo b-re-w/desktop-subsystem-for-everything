@@ -81,5 +81,27 @@ class Dylinker(unittest.TestCase):
             macho.as_dylinker(program(room=400))
 
 
+class Doubles(unittest.TestCase):
+    def libraries(self, *kinds):
+        """A file that needs two libraries, the first as each of `kinds` says."""
+        def needs(kind, name):
+            return command(kind, struct.pack("<4I", 24, 0, 0, 0) + name + b"\0")
+        file = macho.File(program())
+        added = [needs(kind, b"/usr/lib/one") for kind in kinds] + [needs(macho.LC_LOAD_DYLIB, b"/usr/lib/two")]
+        return bytes(macho.with_commands(
+            file.data, [raw for _, raw in file.commands] + added, file.type, file.flags))
+
+    def test_a_library_that_is_passed_on_is_named_once(self):
+        made = macho.without_doubles(self.libraries(macho.LC_LOAD_DYLIB, macho.LC_REEXPORT_DYLIB))
+        file = macho.File(made)
+        self.assertEqual(file.named(*macho.DEPENDENCIES), ["/usr/lib/one", "/usr/lib/two"])
+        self.assertEqual(file.named(macho.LC_REEXPORT_DYLIB), ["/usr/lib/one"])
+        self.assertTrue(macho.signed(made))
+
+    def test_a_file_without_such_a_library_stays_as_it_is(self):
+        data = self.libraries(macho.LC_LOAD_DYLIB)
+        self.assertIs(macho.without_doubles(data), data)
+
+
 if __name__ == "__main__":
     unittest.main()

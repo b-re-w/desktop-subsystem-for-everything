@@ -10,6 +10,8 @@ import shlex
 import shutil
 import subprocess
 
+import macho
+
 # What the compiler and the linker write in front of what is wrong.
 WRONG = re.compile(r"(?:fatal )?error:|undefined symbol|duplicate symbol")
 
@@ -160,7 +162,14 @@ class Builder:
             "-Wl,-w", "-Wl,-adhoc_codesign", "-Wl,-fixup_chains", "-Wl,--error-limit=0",
             *arguments, f"-Wl,-filelist,{listed}", "-o", output,
         ]
-        return self.run(library, f"link {output.name}", command)
+        if not self.run(library, f"link {output.name}", command):
+            return False
+        # lld names a library that is passed on twice.
+        made = output.read_bytes()
+        once = macho.without_doubles(made)
+        if once is not made:
+            output.write_bytes(once)
+        return True
 
     def dylib(self, library, objects, tree, install, arguments, version="1", compatibility="1"):
         return self.link(

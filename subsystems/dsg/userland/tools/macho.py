@@ -4,6 +4,10 @@
 Apple's linker writes a file of dyld's kind (MH_DYLINKER), and lld does not. The two differ in the
 file's type and in how the start is said: the kernel starts dyld from a thread's registers, and a
 program at an offset (LC_MAIN) that dyld reads. Everything else a linked program has already.
+
+Of a library that is passed on lld writes two commands, one that it is needed and one that it is passed
+on, and counts it once where a name says which library it is of. dyld refuses a file that names a library
+twice, so the first of the two goes (without_doubles()).
 """
 
 import dataclasses
@@ -18,7 +22,7 @@ MH_PIE = 0x200000
 LC_SYMTAB, LC_UNIXTHREAD, LC_LOAD_DYLIB, LC_ID_DYLIB = 0x2, 0x5, 0xC, 0xD
 LC_LOAD_DYLINKER, LC_ID_DYLINKER, LC_SEGMENT_64, LC_CODE_SIGNATURE = 0xE, 0xF, 0x19, 0x1D
 LC_LOAD_WEAK_DYLIB, LC_REEXPORT_DYLIB, LC_LOAD_UPWARD_DYLIB = 0x80000018, 0x8000001F, 0x80000023
-LC_RPATH, LC_MAIN, LC_BUILD_VERSION = 0x8000001C, 0x80000028, 0x32
+LC_UUID, LC_RPATH, LC_MAIN, LC_BUILD_VERSION = 0x1B, 0x8000001C, 0x80000028, 0x32
 LC_DYLD_CHAINED_FIXUPS = 0x80000034
 DEPENDENCIES = (LC_LOAD_DYLIB, LC_LOAD_WEAK_DYLIB, LC_REEXPORT_DYLIB, LC_LOAD_UPWARD_DYLIB)
 
@@ -91,6 +95,18 @@ class File:
         return [text(raw[struct.unpack_from("<I", raw, 8)[0]:])
                 for command, raw in self.commands if command in kinds]
 
+    def imports(self):
+        """(name, which of the libraries it is of, from 1 on) for each name that dyld is to find."""
+        raw = self.one(LC_DYLD_CHAINED_FIXUPS)
+        if raw is None:
+            return []
+        start = struct.unpack_from("<I", raw, 8)[0]
+        _, _, imports, symbols, count, kind, packed = struct.unpack_from("<7I", self.data, start)
+        if count and (kind != 1 or packed):
+            raise ValueError(f"imports of form {kind}, packed as {packed}")
+        words = struct.unpack_from(f"<{count}I", self.data, start + imports)
+        return [(text(self.data[start + symbols + (word >> 9):][:4096]), word & 0xFF) for word in words]
+
     def one(self, kind):
         found = [raw for command, raw in self.commands if command == kind]
         return found[0] if len(found) == 1 else None
@@ -141,6 +157,47 @@ def signed(data):
         data[where:where + len(digest)] == digest for where, digest in page_hashes(data, directory))
 
 
+def room_for_commands(file):
+    return min(section.offset for section in file.sections if section.offset)
+
+
+def with_commands(data, commands, kind, flags):
+    """The file with other load commands, its type and its flags, and the signature of that."""
+    room = room_for_commands(File(data))
+    written = b"".join(commands)
+    if HEADER.size + len(written) > room:
+        raise ValueError("no room for the load commands: link with a larger -headerpad")
+    result = bytearray(data)
+    magic, processor, part, _, _, _, _, reserved = HEADER.unpack_from(data)
+    HEADER.pack_into(result, 0, magic, processor, part, kind, len(commands), len(written), flags, reserved)
+    result[HEADER.size:room] = written.ljust(room - HEADER.size, b"\0")
+    return result
+
+
+def sign_pages(data, directory):
+    for where, digest in list(page_hashes(data, directory)):
+        data[where:where + len(digest)] = digest
+
+
+def without_doubles(data):
+    """The file with one command for a library that it needs and passes on."""
+    file = File(data)
+    passed_on = set(file.named(LC_REEXPORT_DYLIB))
+
+    def name(raw):
+        return text(raw[struct.unpack_from("<I", raw, 8)[0]:])
+
+    commands = [raw for command, raw in file.commands
+                if command != LC_LOAD_DYLIB or name(raw) not in passed_on]
+    if len(commands) == len(file.commands):
+        return data
+    result = with_commands(data, commands, file.type, file.flags)
+    directory = signature(result)
+    if directory is not None:
+        sign_pages(result, directory)
+    return bytes(result)
+
+
 def as_dylinker(data):
     """The dynamic linker's file of a program that lld linked."""
     program = File(data)
@@ -149,7 +206,6 @@ def as_dylinker(data):
     if program.named(*DEPENDENCIES):
         raise ValueError("the dynamic linker cannot need a library")
     start = next(segment for segment in program.segments if segment.name == "__TEXT")
-    room = min(section.offset for section in program.sections if section.offset)
 
     commands = []
     entry = None
@@ -166,15 +222,7 @@ def as_dylinker(data):
         commands.append(raw)
     if entry is None:
         raise ValueError("the program has no start")
-    written = b"".join(commands)
-    if HEADER.size + len(written) > room:
-        raise ValueError("no room for the load commands: link with a larger -headerpad")
-
-    result = bytearray(data)
-    magic, processor, kind, _, count, _, flags, reserved = HEADER.unpack_from(data)
-    HEADER.pack_into(result, 0, magic, processor, kind, MH_DYLINKER, count, len(written),
-                     flags & ~MH_PIE, reserved)
-    result[HEADER.size:room] = written.ljust(room - HEADER.size, b"\0")
+    result = with_commands(data, commands, MH_DYLINKER, program.flags & ~MH_PIE)
 
     directory = signature(result)
     if directory is None:
@@ -182,8 +230,7 @@ def as_dylinker(data):
     # The linker says of a program that it is the main one.
     if struct.unpack_from(">I", result, directory + 8)[0] >= 0x20400:
         struct.pack_into(">Q", result, directory + 80, 0)
-    for where, digest in list(page_hashes(result, directory)):
-        result[where:where + len(digest)] = digest
+    sign_pages(result, directory)
     return bytes(result)
 
 

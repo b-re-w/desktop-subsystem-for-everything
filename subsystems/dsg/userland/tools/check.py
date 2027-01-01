@@ -80,12 +80,24 @@ class Check:
             self.say(name, "its signature is not of its pages")
         if file.named(macho.LC_RPATH):
             self.say(name, "has a search path of the computer that built it")
+        if file.one(macho.LC_UUID) is None:
+            self.say(name, "has no number of its own (LC_UUID), without which dyld takes no library")
         build = file.one(macho.LC_BUILD_VERSION)
         if build is None or int.from_bytes(build[8:12], "little") != 1:
             self.say(name, "is not for macOS")
-        for library in file.named(*macho.DEPENDENCIES):
+        needed = file.named(*macho.DEPENDENCIES)
+        for library in sorted(set(needed)):
             if library not in self.files:
                 self.say(name, f"needs {library}, which was not built")
+            if needed.count(library) > 1:
+                self.say(name, f"names {library} {needed.count(library)} times, which dyld refuses")
+        for wanted, number in file.imports():
+            # 0 is the file itself, and the last few say that any library or the program may have it.
+            if number == 0 or number > 0xF0:
+                continue
+            library = needed[number - 1] if number <= len(needed) else f"library {number} of {len(needed)}"
+            if wanted not in self.exports(library):
+                self.say(name, f"looks for {wanted} in {library}, which does not have it")
         starts = [section.name for section in file.initializers()]
         if starts and name not in MAY_START and file.type != macho.MH_EXECUTE:
             self.say(name, f"runs something of its own when it is loaded ({', '.join(starts)})")
