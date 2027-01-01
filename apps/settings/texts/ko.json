@@ -184,6 +184,8 @@
   "Guide_Again": "초기 설정 다시 하기",
   "Guide_AgainText": "이 배포판의 추천 설정을 단계별로 다시 살펴봅니다.",
   "Guide_AgainDsx": "DSX를 소개하고 시스템을 단계별로 설치합니다.",
+  "Guide_Steps": "단계",
+  "Guide_Current": "지금 단계",
   "Guide_Later": "나중에 하기",
   "Guide_Back": "이전",
   "Guide_Next": "다음",

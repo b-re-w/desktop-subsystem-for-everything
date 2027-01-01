@@ -184,6 +184,8 @@
   "Guide_Again": "重新進行初始設定",
   "Guide_AgainText": "逐步檢視此發行版的建議設定。",
   "Guide_AgainDsx": "介紹 DSX，並逐步安裝系統。",
+  "Guide_Steps": "步驟",
+  "Guide_Current": "目前步驟",
   "Guide_Later": "稍後再說",
   "Guide_Back": "上一步",
   "Guide_Next": "下一步",

@@ -184,6 +184,8 @@
   "Guide_Again": "Go through the first settings again",
   "Guide_AgainText": "Shows the recommended settings of this distribution step by step.",
   "Guide_AgainDsx": "Shows what DSX is and installs a system step by step.",
+  "Guide_Steps": "Steps",
+  "Guide_Current": "Current step",
   "Guide_Later": "Later",
   "Guide_Back": "Back",
   "Guide_Next": "Next",

@@ -184,6 +184,8 @@
   "Guide_Again": "初期設定をもう一度行う",
   "Guide_AgainText": "このディストリビューションのおすすめの設定を順番に確認します。",
   "Guide_AgainDsx": "DSX を紹介し、システムを順番にインストールします。",
+  "Guide_Steps": "手順",
+  "Guide_Current": "現在の手順",
   "Guide_Later": "後で",
   "Guide_Back": "戻る",
   "Guide_Next": "次へ",

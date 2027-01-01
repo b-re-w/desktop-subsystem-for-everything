@@ -184,6 +184,8 @@
   "Guide_Again": "Repetir los primeros ajustes",
   "Guide_AgainText": "Muestra paso a paso los ajustes recomendados de esta distribución.",
   "Guide_AgainDsx": "Presenta DSX e instala un sistema paso a paso.",
+  "Guide_Steps": "Pasos",
+  "Guide_Current": "Paso actual",
   "Guide_Later": "Más tarde",
   "Guide_Back": "Atrás",
   "Guide_Next": "Siguiente",

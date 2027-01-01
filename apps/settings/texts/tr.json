@@ -184,6 +184,8 @@
   "Guide_Again": "İlk ayarları yeniden yap",
   "Guide_AgainText": "Bu dağıtımın önerilen ayarlarını adım adım gösterir.",
   "Guide_AgainDsx": "DSX'i tanıtır ve adım adım bir sistem yükler.",
+  "Guide_Steps": "Adımlar",
+  "Guide_Current": "Geçerli adım",
   "Guide_Later": "Daha sonra",
   "Guide_Back": "Geri",
   "Guide_Next": "İleri",
