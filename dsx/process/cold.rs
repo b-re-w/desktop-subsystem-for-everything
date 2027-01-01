@@ -13,13 +13,17 @@
 //!
 //! - The guest has to rest. While it still goes on with something, as Android does between turning its
 //!   screen off and dozing, nothing goes ([`Quiet`]).
-//! - The user must not see, hear or wait for the process ([`may_go`]).
+//! - The user must not see, hear or wait for the process ([`may_go`]). Those that carry the sound of all
+//!   others keep what they have from the first sound that plays or is recorded until the last one's stream
+//!   is let go, which the guest does some seconds after it fell silent. A sound that begins as one of them
+//!   is at it ends it there.
 //! - Where the guest says nothing of its processes, the process must not have run since the rest before.
 //! - An app that the user opens ends it at once, wherever it is.
 
 #[cfg(doc)]
 use crate::orders::Quiet;
 use crate::priority::State;
+use dsx_syscall::channel::Rests;
 use std::collections::BTreeSet;
 use std::fmt;
 
@@ -34,13 +38,35 @@ pub(crate) enum Known {
 }
 
 /// Whether the memory of such a process may go. While the guest `sounds`, that of no app does, whichever of
-/// them is heard, and in a guest that does not tell them apart that of no process.
-pub(crate) fn may_go(known: Known, sounds: bool) -> bool {
+/// them is heard, and in a guest that does not tell them apart that of no process. That of what carries the
+/// sound does not while a stream is `in_use`, which one that is heard is too, and one that records.
+pub(crate) fn may_go(known: Known, sounds: bool, in_use: bool) -> bool {
     match known {
+        Known::Said(State::Sound) => !in_use,
         Known::Said(State::Front | State::Noticed) => false,
         Known::Said(State::Unseen) => true,
         Known::Said(State::Background | State::Away | State::Cached) => !sounds,
         Known::Ran(ran) => !ran && !sounds,
+    }
+}
+
+/// What a process that is `said` to be that to the user gives up by itself after each wake, until the user works
+/// with it. What it touched goes too where all of its memory may go now, whatever is heard later. The exception is what
+/// carries the sound: a stream may begin while the guest rests, and what the host put away then is not to be late for
+/// it, and what the user notices although they see no window.
+///
+/// A guest that does not tell its processes apart has servers among them, which somebody may call while nobody looks
+/// at it. One that `serves` keeps everything for as long as while the user works. In a guest that does tell them
+/// apart the processes serve each other, and who rests is known.
+pub(crate) fn rests(said: Option<State>, serves: bool, sounds: bool) -> Rests {
+    match said {
+        None if serves => Rests::Not,
+        None if sounds => Rests::Compartment,
+        None => Rests::Memory,
+        Some(State::Noticed) => Rests::Not,
+        Some(State::Sound) => Rests::Compartment,
+        Some(state) if may_go(Known::Said(state), sounds, sounds) => Rests::Memory,
+        Some(_) => Rests::Compartment,
     }
 }
 
@@ -106,16 +132,55 @@ mod tests {
 
     #[test]
     fn nfr1_what_the_user_sees_or_hears_keeps_its_memory() {
-        for sounds in [false, true] {
-            assert!(!may_go(Known::Said(State::Front), sounds));
-            assert!(!may_go(Known::Said(State::Noticed), sounds));
-            assert!(may_go(Known::Said(State::Unseen), sounds));
-            assert_eq!(may_go(Known::Said(State::Background), sounds), !sounds);
-            assert_eq!(may_go(Known::Said(State::Cached), sounds), !sounds);
-            assert_eq!(may_go(Known::Said(State::Away), sounds), !sounds);
-            assert!(!may_go(Known::Ran(true), sounds));
-            assert_eq!(may_go(Known::Ran(false), sounds), !sounds);
+        for (sounds, in_use) in [(false, false), (false, true), (true, true)] {
+            let goes = |known| may_go(known, sounds, in_use);
+            assert!(!goes(Known::Said(State::Front)));
+            assert!(!goes(Known::Said(State::Noticed)));
+            assert!(goes(Known::Said(State::Unseen)));
+            assert_eq!(goes(Known::Said(State::Background)), !sounds);
+            assert_eq!(goes(Known::Said(State::Cached)), !sounds);
+            assert_eq!(goes(Known::Said(State::Away)), !sounds);
+            assert!(!goes(Known::Ran(true)));
+            assert_eq!(goes(Known::Ran(false)), !sounds);
         }
+    }
+
+    #[test]
+    fn nfr1_what_carries_the_sound_keeps_its_memory_while_any_plays_or_is_recorded() {
+        let sound = Known::Said(State::Sound);
+        assert!(may_go(sound, false, false));
+        assert!(!may_go(sound, true, true), "music with the screen off");
+        assert!(
+            !may_go(sound, false, true),
+            "a recording, or a stream that is paused"
+        );
+    }
+
+    #[test]
+    fn x_nfr5_what_a_wake_touched_goes_by_itself_but_never_what_carries_the_sound() {
+        for sounds in [false, true] {
+            for state in [State::Sound, State::Front] {
+                let gives = rests(Some(state), false, sounds);
+                assert_eq!(gives, Rests::Compartment, "{state:?}");
+            }
+            assert_eq!(rests(Some(State::Noticed), false, sounds), Rests::Not);
+            // A part of Android's that others call.
+            assert_eq!(rests(Some(State::Unseen), true, sounds), Rests::Memory);
+        }
+        for state in [State::Background, State::Away, State::Cached] {
+            let gives = |sounds| rests(Some(state), false, sounds);
+            assert_eq!(gives(false), Rests::Memory, "{state:?}");
+            assert_eq!(gives(true), Rests::Compartment, "{state:?}");
+        }
+    }
+
+    #[test]
+    fn x_nfr5_a_server_is_as_ready_while_nobody_looks_as_while_somebody_does() {
+        for sounds in [false, true] {
+            assert_eq!(rests(None, true, sounds), Rests::Not);
+        }
+        assert_eq!(rests(None, false, false), Rests::Memory);
+        assert_eq!(rests(None, false, true), Rests::Compartment);
     }
 
     #[test]

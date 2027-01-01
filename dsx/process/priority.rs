@@ -24,8 +24,8 @@ pub(crate) use host::{give_thread, give_worker, makes_usual_threads};
 #[cfg(windows)]
 pub(crate) use host::{low, Ahead};
 
-/// How fast the guest as a whole is to work.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// How fast the guest as a whole is to work, the fastest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub enum Speed {
     /// The user waits for something: the processors run at once as fast as they can.
     Full,
@@ -78,8 +78,10 @@ impl Level {
         match (state, speed) {
             (State::Cached, _) => Level::Lowest,
             (State::Background | State::Away, _) | (_, Speed::Frugal) => Level::Low,
-            (State::Front | State::Unseen, Speed::Usual) | (State::Noticed, _) => Level::Usual,
-            (State::Front | State::Unseen, Speed::Full) => Level::Raised,
+            (State::Front | State::Unseen | State::Sound, Speed::Usual) | (State::Noticed, _) => {
+                Level::Usual
+            }
+            (State::Front | State::Unseen | State::Sound, Speed::Full) => Level::Raised,
         }
     }
 

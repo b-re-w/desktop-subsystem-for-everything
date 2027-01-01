@@ -10,12 +10,13 @@ use dsx_memory::file::POOL;
 use dsx_memory::{Access, Change, FileMemory, Pool, PAGE};
 use dsx_process::guests::{Handing, Process};
 use dsx_process::kernel::{Asked, Ends, Guest, Waiting};
-use dsx_syscall::channel::STATE;
+use dsx_syscall::channel::{Rests, STATE};
 use dsx_syscall::x86_64::{FRAME_FS_BASE, FRAME_RFLAGS, FRAME_RIP};
 use dsx_syscall::{Call, Compartment, Frame, Reply, Request};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 const HOST: &str = env!("CARGO_BIN_EXE_dsx-process-host");
 const CODE_AT: u64 = 0x40_0000;
@@ -838,7 +839,7 @@ fn nfr1_a_guest_process_says_which_pages_of_files_it_holds_and_lets_go_of_them()
     let (guest, _second, _pool) = two_threads();
     let held = || {
         let (pool, files): (Vec<_>, Vec<_>) =
-            (guest.held().unwrap().into_iter()).partition(|one| one.file == POOL);
+            (guest.held(&guest.shown().unwrap()).into_iter()).partition(|one| one.file == POOL);
         // The queue of changes, which it reads, is in the kernel's memory.
         assert!(!pool.is_empty());
         files
@@ -857,14 +858,75 @@ fn nfr1_a_guest_process_says_which_pages_of_files_it_holds_and_lets_go_of_them()
     assert_eq!(now.len(), 1, "{now:?}");
     assert_eq!((now[0].file, now[0].at), (theirs[0], 16 * PAGE));
     assert_ne!(now[0].pages, 0);
+    // What it said it shows is enough from then on: to count again does not wake it.
+    let shown = guest.shown().unwrap();
+    let of_files = || (guest.held(&shown).into_iter()).filter(|one| one.file != POOL);
+    let sleeps = || {
+        let began = std::time::Instant::now();
+        loop {
+            let worked = guest.worked();
+            std::thread::sleep(Duration::from_millis(50));
+            if guest.worked() == worked {
+                return worked;
+            }
+            assert!(began.elapsed() < Duration::from_secs(20), "it goes on");
+        }
+    };
+    let worked = sleeps();
+    assert_eq!(of_files().collect::<Vec<_>>(), now);
+    assert_eq!(guest.worked(), worked);
     // Told so, it holds none once it says that it is through, with its compartment as it was.
-    guest.rest_files().unwrap();
+    guest.rest_files(Rests::Not).unwrap();
+    assert_eq!(of_files().count(), 0);
+    assert_eq!(held(), []);
+    // The same as the guest rests: the compartment goes with that, and is made again as the program goes on.
+    sleeps();
+    guest.rest_files(Rests::Compartment).unwrap();
     assert_eq!(held(), []);
     // The process runs on as ever.
     guest.channel.reply(Reply::Exit(3));
     assert_eq!(guest.wait().unwrap().code(), Some(3));
     drop((files, on_disk));
     let _ = std::fs::remove_file(path);
+}
+
+/// A process of a guest that rests wakes for a moment. What it touched goes as it sleeps again, where it is told so
+/// and the user does not work with it, and the program goes on as ever.
+#[test]
+fn x_nfr5_what_a_wake_touched_goes_as_the_process_sleeps_again() {
+    if !hypervisor() {
+        return;
+    }
+    let left = |rests: Rests, comes_to_look: bool| {
+        let (guest, second, _pool) = two_threads();
+        guest.says_rests(rests);
+        // Longer ago than a process counts as at work.
+        std::thread::sleep(Duration::from_millis(300));
+        guest.rest_files(rests).unwrap();
+        guest.put_away(&|| true).unwrap();
+        if comes_to_look {
+            guest.says_rests(Rests::Not);
+        }
+        second.reply(Reply::Return(0));
+        assert_eq!(number_and_first(second.next()).0, EXIT);
+        // Longer than it waits after a wake, and less than it would otherwise.
+        std::thread::sleep(Duration::from_secs(5));
+        let (left, whole) = guest.put_away(&|| true).unwrap();
+        assert!(whole);
+        guest.channel.reply(Reply::Exit(3));
+        assert_eq!(guest.wait().unwrap().code(), Some(3));
+        left
+    };
+    let keeps = left(Rests::Compartment, false);
+    let goes = left(Rests::Memory, false);
+    let worked_with = left(Rests::Memory, true);
+    println!(
+        "KiB a wake leaves: {} told to keep it, {} to let it go, {} worked with",
+        keeps >> 10,
+        goes >> 10,
+        worked_with >> 10
+    );
+    assert!(goes < keeps && goes < worked_with);
 }
 
 #[test]
