@@ -18,7 +18,7 @@
     <PackageReference Include="System.Text.Json" Version="8.0.5" />
   </ItemGroup>
 
-  <Import Project="..\..\..\..\dsx\settings\window.mingw\Core.props" />
+  <Import Project="..\..\common\window.mingw\Core.props" />
 
   <!-- The texts in every language, one table for each, which the apps of all hosts read. -->
   <ItemGroup>
@@ -26,6 +26,6 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\..\..\dsx\settings\window.mingw\Polyfills\DsxSettings.Polyfills.csproj" />
+    <ProjectReference Include="..\..\common\window.mingw\Polyfills\DsxSettings.Polyfills.csproj" />
   </ItemGroup>
 </Project>
