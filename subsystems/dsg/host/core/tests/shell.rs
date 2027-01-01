@@ -132,6 +132,36 @@ fn dsg() -> Option<Dsg> {
     })
 }
 
+/// What is wrong, all of it: one start of the guest is to say as much as it can.
+#[derive(Default)]
+struct Wrong(Vec<String>);
+
+impl Wrong {
+    fn is<T: PartialEq + std::fmt::Debug>(&mut self, what: &str, found: T, expected: T) {
+        if found != expected {
+            self.0
+                .push(format!("{what}: {found:?}, and not {expected:?}"));
+        }
+    }
+
+    /// Runs `work`, whose panic is one more thing that is wrong.
+    fn part(&mut self, what: &str, work: impl FnOnce(&mut Wrong)) {
+        // For one that waits for what does not come.
+        eprintln!("{what}");
+        let mut inside = Wrong::default();
+        let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&mut inside)));
+        self.0.append(&mut inside.0);
+        if let Err(why) = done {
+            let why = (why.downcast_ref::<String>().cloned())
+                .or_else(|| why.downcast_ref::<&str>().map(|why| (*why).to_owned()));
+            self.0.push(format!(
+                "{what}: {}",
+                why.unwrap_or_else(|| "a panic".into())
+            ));
+        }
+    }
+}
+
 /// Everything in one test: a computer may have room for one guest at a time.
 #[test]
 fn g_fr1_a_shell_of_the_guest_works_as_on_a_mac() {
@@ -149,74 +179,144 @@ fn g_fr1_a_shell_of_the_guest_works_as_on_a_mac() {
             std::process::exit(101);
         }
     });
+    let mut wrong = Wrong::default();
 
-    // A command of its own: what it says, apart from its errors, and its code.
-    let began = Instant::now();
-    let said = dsg.run(&["/bin/sh", "-c", "echo out; echo wrong >&2; exit 5"], "");
-    eprintln!(
-        "the first command took {} ms, with the start of the kernel",
-        began.elapsed().as_millis()
-    );
-    let expected = Said {
-        output: "out\n".to_owned(),
-        errors: "wrong\n".to_owned(),
-        code: 5,
+    wrong.part("a command", |wrong| {
+        let began = Instant::now();
+        let said = dsg.run(&["/bin/sh", "-c", "echo out; echo wrong >&2; exit 5"], "");
+        eprintln!(
+            "the first command took {} ms, with the start of the kernel",
+            began.elapsed().as_millis()
+        );
+        let expected = Said {
+            output: "out\n".to_owned(),
+            errors: "wrong\n".to_owned(),
+            code: 5,
+        };
+        wrong.is("a command", said, expected);
+        dsg.ends();
+    });
+    wrong.part("what is written stays", |wrong| {
+        let wrote = dsg.run(&["/bin/sh", "-c", "cat > ~/kept; sync"], "a line\n");
+        wrong.is("writing a file", wrote, Said::default());
+        dsg.ends();
+        let read = dsg.run(&["/bin/sh", "-c", "cat ~/kept"], "");
+        wrong.is(
+            "a file once the kernel ended",
+            read.output,
+            "a line\n".into(),
+        );
+        dsg.ends();
+    });
+    wrong.part("the same user everywhere", |wrong| {
+        const SAYS: &str = "echo \"[$HOME $USER $LOGNAME $SHELL $PATH $PWD]\"";
+        let command = dsg.run(&["/bin/sh", "-c", SAYS], "").output;
+        let mut shell = dsg.open(&[], true);
+        shell.types(&format!("{SAYS}\n"));
+        // The first is what was typed.
+        shell.until("$PWD]");
+        shell.until("[");
+        let rest = command.trim_end().trim_start_matches('[').to_owned();
+        shell.until(&rest);
+        shell.types("exit\n");
+        wrong.is("the code of a shell", shell.code(), 0);
+        wrong.is(
+            "a home of the user's own",
+            command.contains("/var/root root root /bin/zsh"),
+            true,
+        );
+        dsg.ends();
+    });
+    // Another shell stays open beside each, so that they are one start of the kernel.
+    let beside = dsg.open(&["/bin/cat"], false);
+    let terminal = |work: &dyn Fn(&mut Shell)| {
+        let mut shell = dsg.open(&[], true);
+        shell.types("echo is-$((6 * 7))\n");
+        shell.until("is-42");
+        work(&mut shell);
+        shell
     };
-    assert_eq!(said, expected);
-    dsg.ends();
-
-    // What is written stays, also once the kernel ended.
-    let wrote = dsg.run(&["/bin/sh", "-c", "cat > ~/kept; sync"], "a line\n");
-    assert_eq!(wrote, Said::default());
-    dsg.ends();
-    assert_eq!(
-        dsg.run(&["/bin/sh", "-c", "cat ~/kept"], "").output,
-        "a line\n"
-    );
-    dsg.ends();
-
-    // A terminal, with another one beside it.
-    let mut shell = dsg.open(&[], true);
-    shell.types("echo is-$((6 * 7))\n");
-    shell.until("is-42");
-    let began = Instant::now();
-    assert_eq!(dsg.run(&["/bin/echo", "beside"], "").output, "beside\n");
-    eprintln!(
-        "a command beside an open shell took {} ms",
-        began.elapsed().as_millis()
-    );
-    shell.types("stty size\n");
-    shell.until("30 100");
-    shell.input.resize(40, 120).unwrap();
-    shell.types("stty size\n");
-    shell.until("40 120");
+    wrong.part("a command beside an open shell", |wrong| {
+        let began = Instant::now();
+        let said = dsg.run(&["/bin/echo", "beside"], "").output;
+        wrong.is("beside", said, "beside\n".to_owned());
+        eprintln!(
+            "a command beside an open shell took {} ms",
+            began.elapsed().as_millis()
+        );
+    });
+    wrong.part("the terminal's size", |_| {
+        terminal(&|shell| {
+            shell.types("stty size\n");
+            shell.until("30 100");
+            shell.input.resize(40, 120).unwrap();
+            shell.types("stty size\n");
+            shell.until("40 120");
+        });
+    });
     // What is typed for a program that reads it comes back twice: from the terminal, and from the program.
-    shell.types("cat\n");
-    shell.types("first\n");
-    shell.until("first");
-    shell.until("first");
-    shell.types("\x03");
-    shell.types("echo code-$?\n");
-    shell.until("code-130");
-    shell.types("cat\n");
-    shell.types("second\n");
-    shell.until("second");
-    shell.until("second");
-    shell.types("\x1a");
-    shell.until("suspended");
-    shell.types("fg\n");
-    shell.until("continued");
-    shell.types("third\n");
-    shell.until("third");
-    shell.until("third");
-    // The end of what is typed.
-    shell.types("\x04");
-    shell.types("sleep 0.1 & wait; echo waited-$?\n");
-    shell.until("waited-0");
-    shell.types("exit 7\n");
-    assert_eq!(shell.code(), 7);
+    wrong.part("Ctrl+C", |_| {
+        terminal(&|shell| {
+            shell.types("cat\n");
+            shell.types("first\n");
+            shell.until("first");
+            shell.until("first");
+            shell.types("\x03");
+            shell.types("echo code-$?\n");
+            shell.until("code-130");
+        });
+    });
+    wrong.part("Ctrl+Z, fg and Ctrl+D", |_| {
+        terminal(&|shell| {
+            shell.types("cat\n");
+            shell.types("second\n");
+            shell.until("second");
+            shell.until("second");
+            shell.types("\x1a");
+            shell.until("suspended");
+            shell.types("fg\n");
+            shell.until("continued");
+            shell.types("third\n");
+            shell.until("third");
+            shell.until("third");
+            shell.types("\x04");
+            shell.types("echo code-$?\n");
+            shell.until("code-0");
+        });
+    });
+    wrong.part("what runs behind", |wrong| {
+        let shell = terminal(&|shell| {
+            shell.types("sleep 0.1 & wait; echo waited-$?\n");
+            shell.until("waited-0");
+            shell.types("exit 7\n");
+        });
+        wrong.is("exit 7", shell.code(), 7);
+    });
+    wrong.part("the commands of a Mac", |wrong| {
+        const ASKS: &str = "for name in $(cat); do command -v $name > /dev/null || echo $name; done";
+        // Of what macOS has in /bin, /sbin, /usr/bin and /usr/sbin, those that a shell's user calls by name.
+        const WANTED: &str = "[ awk base64 basename bc cat chflags chgrp chmod chown chroot cksum clear \
+            cmp column comm compress cp csplit curl cut date dd df diff dirname du echo ed egrep env \
+            expand expr false fgrep file find fmt fold getconf getopt grep groups gunzip gzip head \
+            hexdump hostname id ifconfig install jot kill killall last less link ln locale login \
+            logname look ls make man md5 mkdir mkfifo mknod mktemp more mount mv nano nc nice nl nohup \
+            nslookup od open paste patch pax perl pgrep ping pkill pr printenv printf ps pwd readlink \
+            realpath reboot renice reset rev rm rmdir rsync scp script sed seq sh shasum shutdown sleep \
+            sort split ssh stat strings stty su sudo sum sw_vers sync sysctl tail tar tee test time top \
+            touch tput tr true tset tsort tty ul umount uname unexpand uniq unlink unvis unzip uptime \
+            users uudecode uuencode vi view vim vis vm_stat w wc what whereis which who whoami whois \
+            xargs xattr xxd yes zcat zip zsh";
+        let missing = dsg.run(&["/bin/sh", "-c", ASKS], WANTED);
+        wrong.is("asking for the commands", missing.code, 0);
+        eprintln!(
+            "not there of a Mac's commands: {}",
+            missing.output.split_whitespace().collect::<Vec<_>>().join(" ")
+        );
+    });
+    drop(beside);
     dsg.ends();
 
     drop(over);
+    assert!(wrong.0.is_empty(), "{}", wrong.0.join("\n"));
     std::fs::remove_dir_all(&dsg.state).unwrap();
 }

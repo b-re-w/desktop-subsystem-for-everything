@@ -152,7 +152,7 @@ jobs:
       - name: Download the installers, the packages and the sources
         uses: actions/download-artifact@v4
         with:
-          pattern: ds{l,w,g}-{windows,linux,macos,kernel-source}-*
+          pattern: ds{l,w,g}-{windows,linux,macos,kernel-source,system-source}-*
           path: .scratch/artifacts
 
       - name: Take the files of the release and give them their names

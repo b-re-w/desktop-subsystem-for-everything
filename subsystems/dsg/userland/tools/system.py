@@ -36,6 +36,15 @@ def folders(wanted, into):
         (into / name).chmod(mode)
 
 
+def own_users(etc):
+    """What root's programs read of the users: the same as everybody's, with a class and two times more,
+    which say nothing here."""
+    lines = (etc / "passwd").read_text().splitlines()
+    users = [line.split(":") for line in lines if line and not line.startswith("#")]
+    (etc / "master.passwd").write_text(
+        "".join(":".join([*user[:4], "", "0", "0", *user[4:]]) + "\n" for user in users))
+
+
 def assemble(here, built, into):
     """The system's folder, made anew."""
     shutil.rmtree(into, ignore_errors=True)
@@ -48,10 +57,12 @@ def assemble(here, built, into):
         target = data / "private/etc" / file.name
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(file.read_bytes().replace(b"\r\n", b"\n"))
+    own_users(data / "private/etc")
     for path in into.rglob("*"):
         # What made it here decides nothing about who may write in the guest.
         if not path.is_symlink():
             path.chmod(0o755 if path.is_dir() or os.access(path, os.X_OK) else 0o644)
+    (data / "private/etc/master.passwd").chmod(0o600)
     into.chmod(0o755)
     folders(FOLDERS, into)
     folders(DATA_FOLDERS, data)

@@ -15,3 +15,10 @@ extern "C"
 extern
 #endif
 vproc_err_t vproc_swap_integer(vproc_t vp, vproc_gsk_t key, int64_t *in, int64_t *out);
+
+/* nohup leaves the terminal's session of launchd with this. There is no launchd, and no such session. */
+static inline vproc_err_t _vprocmgr_detach_from_console(uint64_t flags)
+{
+	(void)flags;
+	return 0;
+}

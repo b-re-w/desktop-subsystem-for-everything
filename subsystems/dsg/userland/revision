@@ -80,9 +80,12 @@ shell_cmds_revision=298787009e5432c5e4c378a077f98267077e3495
 text_cmds_url=https://github.com/apple-oss-distributions/text_cmds
 text_cmds_revision=592aaf8a50aa5810ee8183df20f0ba48bb23aa7e
 # Without jq, which is in the same repository.
-text_cmds_folders=text_cmds.xcodeproj cat col column comm cut ed expand fmt fold grep head join look nl paste rev sed sort split tail tr unexpand uniq wc
+text_cmds_folders=text_cmds.xcodeproj cat col column comm cut ed expand fmt fold grep head join look nl paste rev sed sort split tail tr unexpand uniq wc banner bintrans colrm csplit lam md5 pr rs ul unvis vis
 adv_cmds_url=https://github.com/apple-oss-distributions/adv_cmds
 adv_cmds_revision=6bed8737a34dbb54782a18f47dccf933a9967a12
+system_cmds_url=https://github.com/apple-oss-distributions/system_cmds
+system_cmds_revision=15832a892bdd86cf3e3f2fde9265142f714437c8
+system_cmds_folders=system_cmds.xcodeproj dmesg getconf hostinfo nologin purge sync sysctl vm_stat wait4path
 # It is inside the tools that write their numbers with it (BSD-2-Clause).
 libxo_url=https://github.com/Juniper/libxo
 libxo_revision=9a1dfaf7928f1238cbf9ab7b8588dd02d6c99223

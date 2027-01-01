@@ -133,12 +133,12 @@ a_release_has_every_file_and_no_other() {
 
 # The release takes the artifacts that the names are from, and the build makes each of them.
 every_artifact_is_downloaded() {
-    grep -qF 'pattern: ds{l,w,g}-{windows,linux,macos,kernel-source}-*' "$workflow" || fail "the release downloads other artifacts"
+    grep -qF 'pattern: ds{l,w,g}-{windows,linux,macos,kernel-source,system-source}-*' "$workflow" || fail "the release downloads other artifacts"
     local name
     for name in "$work"/artifacts/*; do
         name="$(basename "$name")"
         case "$name" in
-            ds[lwg]-windows-* | ds[lwg]-linux-* | ds[lwg]-macos-* | ds[lwg]-kernel-source-*) ;;
+            ds[lwg]-windows-* | ds[lwg]-linux-* | ds[lwg]-macos-* | ds[lwg]-kernel-source-* | dsg-system-source-*) ;;
             *) fail "the release does not download $name" ;;
         esac
     done
@@ -161,7 +161,7 @@ the_notes_are_the_changelogs() {
         [[ ! -f "$work/out/$file" || "$notes" == *"$file"* ]] || fail "the notes do not name $file"
     done
     [[ "$notes" != *kernel-source-arm64* ]] || fail "the notes name a file that is not there"
-    for words in "The first." "not signed" "does not update itself" "no app runs yet" dsw-kernel dsg-kernel \
+    for words in "The first." "not signed" "does not update itself" "no app runs yet" dsw-kernel "`dsg` in a new terminal" \
         "Apple Public Source License 2.0" \
         "WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos" "winfsp/tree/v"; do
         [[ "$notes" == *"$words"* ]] || fail "the notes do not say \"$words\""

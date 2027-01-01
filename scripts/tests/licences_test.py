@@ -192,7 +192,7 @@ class Bundles(unittest.TestCase):
             offered = re.findall(r"DSL-v\S+-source-[^\s,]+", self.read(host, "NOTICE.txt"))
             self.assertEqual(len(offered), count, host)
             self.assertLessEqual(set(offered), published, host)
-        for host, count in (("dsw-windows", 0), ("dsg-windows", 1), ("dsg-linux", 2)):
+        for host, count in (("dsw-windows", 0), ("dsg-windows", 2), ("dsg-linux", 3)):
             offered = re.findall(r"DS[WG]-v\S+-source-[^\s,]+", self.read(host, "NOTICE.txt"))
             self.assertEqual(len(offered), count, host)
             self.assertLessEqual(set(offered), published, host)

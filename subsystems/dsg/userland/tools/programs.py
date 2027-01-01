@@ -15,23 +15,34 @@ BISON = "bison"
 # Where each tool is on a Mac, by the project it is from. The files are read from the project.
 TOOLS = {
     "file_cmds": {
-        "bin": "chmod cp dd df ln ls mkdir mv rm rmdir",
-        "usr/bin": "chflags cksum du mkfifo stat touch truncate xattr",
+        "bin": "chmod cp dd df ln ls mkdir mv pax rm rmdir",
+        "sbin": "mknod",
+        "usr/bin": "chflags cksum compress du install ipcrm ipcs mkfifo pathchk stat touch truncate xattr",
         "usr/sbin": "chown",
     },
     "shell_cmds": {
         "bin": "date echo expr hostname kill pwd realpath sleep test",
-        "usr/bin": "basename dirname env false find getopt hexdump id killall mktemp nice printenv "
-                   "printf renice seq tee time true uname whereis which xargs yes",
+        "usr/bin": "apply basename dirname env false find getopt hexdump id jot killall lockf logname mktemp "
+                   "nice nohup printenv printf renice script seq shlock tee time true uname users w "
+                   "what whereis which who xargs yes",
+        "usr/sbin": "chroot",
+        "usr/libexec": "path_helper",
     },
     "text_cmds": {
         "bin": "cat ed",
-        "usr/bin": "col column comm cut expand fmt fold grep head join look nl paste rev sed sort "
-                   "split tail tr unexpand uniq wc",
+        "sbin": "md5",
+        "usr/bin": "banner bintrans col colrm column comm csplit cut expand fmt fold grep head join lam "
+                   "look nl paste pr rev rs sed sort split tail tr ul unexpand uniq unvis vis wc",
     },
     "adv_cmds": {
         "bin": "ps stty",
-        "usr/bin": "locale tty",
+        "usr/bin": "cap_mkdb gencat last locale lsvfs tabs tty whois",
+    },
+    "system_cmds": {
+        "bin": "sync wait4path",
+        "sbin": "dmesg nologin",
+        "usr/bin": "getconf hostinfo vm_stat",
+        "usr/sbin": "purge sysctl",
     },
 }
 # What differs from the others, as the projects' own settings have it.
@@ -46,6 +57,7 @@ DEFINES = {
 NEEDS = {
     "df": "util xo", "wc": "xo", "dd": "util", "du": "util", "ls": "util ncurses",
     "locale": "c++", "truncate": "util", "split": "util", "tail": "util",
+    "script": "util", "w": "util xo", "last": "xo", "users": "c++", "tabs": "ncurses", "ul": "ncurses",
 }
 # Compiled with the public headers alone: a private one has a macro with the name of a word of its own (BSD).
 PUBLIC = {"stty"}
@@ -54,7 +66,13 @@ NAMES = {
     "bin/[": "test", "usr/bin/egrep": "grep", "usr/bin/fgrep": "grep", "usr/bin/od": "hexdump",
     "usr/bin/readlink": "stat", "usr/bin/whoami": "id", "usr/bin/groups": "id",
     "usr/bin/chgrp": "../sbin/chown", "usr/bin/sum": "cksum", "bin/link": "ln", "bin/unlink": "rm",
+    "usr/bin/base64": "bintrans", "usr/bin/uuencode": "bintrans", "usr/bin/uudecode": "bintrans",
+    "usr/bin/uncompress": "compress", "usr/bin/zcat": "compress", "usr/bin/cpio": "../../bin/pax",
+    "usr/bin/tar": "../../bin/pax", "usr/bin/uptime": "w", "sbin/sha1": "md5", "sbin/sha256": "md5",
+    "sbin/sha512": "md5",
 }
+# Written for a program that the project makes a table for with a script of its own.
+TABLES = {"getconf": "fake-gperf.awk"}
 # The terminals that a host's terminal program says it is.
 TERMINALS = """ansi dumb linux screen screen-256color tmux tmux-256color vt100 vt220 xterm
     xterm-256color""".split()
@@ -214,7 +232,15 @@ exec "${{command[@]}}" -ffile-prefix-map={self.b.work}= "$@"
     def tool(self, project, name, where):
         folders, units = set(), []
         for path, flags in self.project(project, name):
-            if path.suffix == ".y":
+            if name in TABLES and not path.exists() and path.with_suffix(".gperf").exists():
+                table = self.made / f"{name}-{path.name}"
+                made = 'awk -f "$1" "$2" > "$3"'
+                if not self.b.run(name, f"the table of {path.name}", [
+                        "sh", "-c", made, "sh", path.with_name(TABLES[name]), path.with_suffix(".gperf"), table]):
+                    return
+                folders.add(path.parent)
+                path = table
+            elif path.suffix == ".y":
                 # bison's, as yacc's, puts the parser where it is told.
                 parser = self.made / f"{name}-{path.stem}.c"
                 if not self.b.run(name, f"the parser of {path.name}", [BISON, "-y", "-o", parser, path]):
