@@ -8,7 +8,7 @@
 
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](https://github.com/thisisthepy/desktop-subsystem-for-everything/blob/main/LICENSE)
 
-**English** · [한국어](docs/locales/README_ko.md)
+**English** · [한국어](docs/locales/README_ko.md) · [日本語](docs/locales/README_ja.md) · [简体中文](docs/locales/README_zh-CN.md) · [繁體中文](docs/locales/README_zh-TW.md) · [Español](docs/locales/README_es.md) · [Français](docs/locales/README_fr.md) · [Deutsch](docs/locales/README_de.md) · [Português (Brasil)](docs/locales/README_pt-BR.md) · [Русский](docs/locales/README_ru.md) · [Italiano](docs/locales/README_it.md) · [Tiếng Việt](docs/locales/README_vi.md) · [Bahasa Indonesia](docs/locales/README_id.md) · [Türkçe](docs/locales/README_tr.md)
 
 </div>
 
@@ -95,10 +95,9 @@ distribution, Ubuntu, is supported from 24.04 LTS on, and Debian and Fedora can 
 version leaves the list when its publisher ends its standard support. A distribution that comes as
 a `.wsl` file is installed with `dsl install --from-file <file>`.
 
-Each installed distribution runs on a kernel process of its own. Desktops are added to a
-distribution and share its kernel: `dsl desktop <distribution>` lists them. GNOME and KDE
-Plasma are packages of the distribution, so your programs stay available. Zorin OS Core and Wild OS (a
-beta) are for x86_64 and have a file system of their own, so programs are installed there again.
+Desktop environments (DEs) are added to an installed distribution: GNOME, KDE Plasma, Zorin OS Core and
+Wild OS (beta). `dsl desktop <distribution>` lists them. They all run on that distribution's kernel, so
+adding one starts no second kernel. Zorin OS Core and Wild OS are for x86_64 PCs.
 
 <p align="center">
   <img src=".github/assets/dsl-support.svg" alt="DSL supports Ubuntu 24.04 LTS and 26.04 LTS, Debian 13 and Fedora Linux 45" width="860">
@@ -167,3 +166,13 @@ and iOS are trademarks of Apple Inc., registered in the U.S. and other countries
 trademark or registered trademark of Cisco in the U.S. and other countries and is used
 under license. Ubuntu is a registered trademark of Canonical Ltd. Android is a trademark
 of Google LLC. DSX is not affiliated with, endorsed by or sponsored by any of them.
+
+## Star history
+
+<a href="https://www.star-history.com/#thisisthepy/desktop-subsystem-for-everything&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=thisisthepy/desktop-subsystem-for-everything&type=Date&theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=thisisthepy/desktop-subsystem-for-everything&type=Date" />
+    <img alt="Star history of thisisthepy/desktop-subsystem-for-everything" src="https://api.star-history.com/svg?repos=thisisthepy/desktop-subsystem-for-everything&type=Date" width="720" />
+  </picture>
+</a>

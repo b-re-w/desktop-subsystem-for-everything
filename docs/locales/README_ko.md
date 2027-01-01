@@ -8,7 +8,7 @@
 
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](https://github.com/thisisthepy/desktop-subsystem-for-everything/blob/main/LICENSE)
 
-[English](../../README.md) · **한국어**
+[English](../../README.md) · **한국어** · [日本語](README_ja.md) · [简体中文](README_zh-CN.md) · [繁體中文](README_zh-TW.md) · [Español](README_es.md) · [Français](README_fr.md) · [Deutsch](README_de.md) · [Português (Brasil)](README_pt-BR.md) · [Русский](README_ru.md) · [Italiano](README_it.md) · [Tiếng Việt](README_vi.md) · [Bahasa Indonesia](README_id.md) · [Türkçe](README_tr.md)
 
 </div>
 
@@ -91,10 +91,9 @@ DSL은 커널을 직접 싣고, 그 위에서 배포판의 사용자 영역을 �
 버전은 목록에서 빠집니다. `.wsl` 파일로 나오는 배포판은 `dsl install --from-file <파일>`로
 설치합니다.
 
-설치한 배포판마다 커널 프로세스가 따로 돕니다. 데스크톱은 배포판에 더하는 것이고 그 커널을
-함께 씁니다. `dsl desktop <배포판>`이 목록을 보여 줍니다. GNOME과 KDE Plasma는 배포판의
-패키지라서 설치한 프로그램을 그대로 쓸 수 있습니다. Zorin OS Core와 Wild OS(베타)는
-x86_64용이고 파일 시스템이 따로라서 프로그램을 거기에 다시 설치합니다.
+설치한 배포판에 데스크톱 환경(DE)을 추가할 수 있습니다. GNOME, KDE Plasma, Zorin OS Core, Wild OS(베타)가
+있고, `dsl desktop <배포판>`이 목록을 보여 줍니다. 모두 그 배포판의 커널을 함께 쓰므로 DE를 추가해도 커널이
+하나 더 켜지지 않습니다. Zorin OS Core와 Wild OS는 x86_64 PC용입니다.
 
 <p align="center">
   <img src="../../.github/assets/dsl-support.svg" alt="DSL은 Ubuntu 24.04 LTS와 26.04 LTS, Debian 13, Fedora Linux 45를 지원합니다" width="860">
@@ -161,3 +160,13 @@ Microsoft 그룹의 상표입니다. Apple, macOS, iOS는 미국과 그 밖의 �
 상표입니다. iOS는 미국과 그 밖의 나라에서 Cisco의 상표 또는 등록 상표이며 라이선스를 받아
 사용합니다. Ubuntu는 Canonical Ltd.의 등록 상표입니다. Android는 Google LLC의 상표입니다.
 DSX는 이들 중 누구와도 제휴하거나 보증, 후원을 받지 않습니다.
+
+## 스타 추이
+
+<a href="https://www.star-history.com/#thisisthepy/desktop-subsystem-for-everything&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=thisisthepy/desktop-subsystem-for-everything&type=Date&theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=thisisthepy/desktop-subsystem-for-everything&type=Date" />
+    <img alt="thisisthepy/desktop-subsystem-for-everything의 스타 추이" src="https://api.star-history.com/svg?repos=thisisthepy/desktop-subsystem-for-everything&type=Date" width="720" />
+  </picture>
+</a>
