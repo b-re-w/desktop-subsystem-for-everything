@@ -20,6 +20,11 @@ libdispatch_revision=701f4d1a24ae9c6863901bbbb22624b7d1b87321
 libpthread_url=https://github.com/apple-oss-distributions/libpthread
 libpthread_revision=1f4f5265b319111142f1bf3a27d4484ef5a98314
 
+# The file system of the root, an extension on a Mac and linked into this kernel (APSL 2.0). The
+# tag is hfs-715.120.4.
+hfs_url=https://github.com/apple-oss-distributions/hfs
+hfs_revision=124b970fd5390f1c2cd6f985478616a04f6eeb1f
+
 # Apple's interface generator with the changes to run elsewhere (APSL 2.0).
 mig_url=https://github.com/markmentovai/bootstrap_cmds
 mig_revision=f337e600741638896fb6056ce87c6479f74b89a3

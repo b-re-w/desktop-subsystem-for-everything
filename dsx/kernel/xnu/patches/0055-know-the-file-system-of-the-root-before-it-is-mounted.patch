@@ -1,0 +1,31 @@
+Know the file system of the root before it is mounted
+Apple publishes HFS Plus as an extension of its own. It is linked into this
+kernel, and registered where a Mac has loaded it from its boot collection.
+
+diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
+index ffe7ce0..9429fea 100644
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -339,6 +339,10 @@ static boolean_t bsdmgroot_bootable(void);
+ 
+ bool bsd_rooted_ramdisk(void);
+ 
++#if CONFIG_HOSTED
++extern void dsx_filesystems_register(void);
++#endif
++
+ #if SYSV_SHM
+ extern void sysv_shm_lock_init(void);
+ #endif
+@@ -882,6 +886,11 @@ bsd_init(void)
+ 	bsd_init_kprintf("calling inittodr\n");
+ 	inittodr(0);
+ 
++#if CONFIG_HOSTED
++	/* On a Mac the file system of the root is an extension that the boot loader brings. */
++	dsx_filesystems_register();
++#endif
++
+ 	/* Mount the root file system. */
+ 	while (TRUE) {
+ 		int err;

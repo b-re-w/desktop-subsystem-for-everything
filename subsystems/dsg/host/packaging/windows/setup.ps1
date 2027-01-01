@@ -63,6 +63,7 @@ $setup = @{
         'licenses\rust-library.html'
         'licenses\xnu.txt'
         'licenses\libpthread.txt'
+        'licenses\hfs.txt'
         'licenses\bearssl.txt'
         'licenses\monocypher.md'
         'licenses\minidarwin.txt'

@@ -23,7 +23,7 @@ work="${DSX_XNU_WORK:?DSX_XNU_WORK names the folder that build.sh fetched into}"
 here="$repo/dsx/kernel/xnu"
 # shellcheck source=../../../dsx/kernel/xnu/revision
 . "$here/revision"
-others=(libpthread libdispatch availability mig iig minidarwin bearssl monocypher)
+others=(libpthread libdispatch hfs availability mig iig minidarwin bearssl monocypher)
 
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
@@ -68,7 +68,7 @@ README
     done
     cat <<README
 
-XNU, its changes, libpthread, availability and mig are under the Apple Public Source License 2.0
+XNU, its changes, libpthread, hfs, availability and mig are under the Apple Public Source License 2.0
 (xnu/APPLE_LICENSE), and each other folder has its own licence in it. To build the kernel on Linux on
 x86_64, with what the first lines of dsx/kernel/xnu/build.sh name:
 

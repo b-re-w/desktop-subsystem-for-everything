@@ -4,7 +4,7 @@
     first_program.py <output>
 
 It is a Mach-O file for x86_64 without libraries: the kernel can run it before there is a loader of
-libraries, as the one file of its root (--first-files).
+libraries, as /sbin/launchd of its root (tools/hfs_image.py, --first-files).
 """
 
 import pathlib

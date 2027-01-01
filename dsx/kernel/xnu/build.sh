@@ -110,6 +110,7 @@ done
 fetch availability "$work/availability"
 fetch libdispatch "$work/libdispatch"
 fetch libpthread "$work/libpthread"
+fetch hfs "$work/hfs"
 fetch mig "$work/mig"
 fetch iig "$work/iig"
 fetch minidarwin "$work/minidarwin"
@@ -329,6 +330,11 @@ threads=("$work"/libpthread/kern/kern_{support,synch}.c "$here/threads/register.
 for file in "${threads[@]}"; do
     DSX_XNU_OBJECTS+=" $obj/pthread/$(basename "$file" .c).o"
 done
+# The conversions between encodings, and HFS Plus without what talks to IOKit (filesystems/register.c).
+hfs=("$work"/hfs/core/*.c "$work"/hfs/hfs_encodings/*.c "$here/filesystems/register.c")
+for file in "${hfs[@]}"; do
+    DSX_XNU_OBJECTS+=" $obj/hfs/$(basename "$file" .c).o"
+done
 
 mkdir -p "$obj"
 variables=(
@@ -424,6 +430,25 @@ for file in "${threads[@]}"; do
     }
 done
 
+# HFS Plus, compiled as the extension that it is on a Mac and linked in.
+mkdir -p "$obj/hfs"
+includes=(-I "$here/filesystems/include" -I "$work/hfs/core")
+for folder in "$obj"/EXPORT_HDRS/{osfmk,bsd,libkern,pexpert,iokit,security} "$src/EXTERNAL_HEADERS" \
+    "$sdk/usr/local/include/kernel"; do
+    includes+=(-I "$folder")
+done
+if ! printf '%s\0' "${hfs[@]}" | xargs -0 -P "$jobs" -I{} sh -c '
+    file="$1" into="$2"; shift 2
+    exec "$@" -c "$file" -o "$into/$(basename "$file" .c).o"' sh {} "$obj/hfs" \
+    "$bin/clang" -mkernel -msoft-float -ffreestanding -nostdlibinc -std=gnu17 -O2 \
+    -fno-strict-aliasing -include "$work/hfs/core/kext-config.h" \
+    -DKERNEL=1 -DKERNEL_PRIVATE=1 -DPRIVATE=1 -DAPPLE=1 -D__LITTLE_ENDIAN__ "${includes[@]}" \
+    > "$out/hfs.log" 2>&1; then
+    grep -E 'error' "$out/hfs.log" | head -80 >&2
+    [[ "${DSX_XNU_KEEP_GOING:-}" == 1 ]] || exit 1
+    failed+=("HFS Plus")
+fi
+
 linked="$obj/RELEASE_X86_64/kernel.unstripped.noctf"
 built=0
 run_make build || built=$?
@@ -431,7 +456,7 @@ for file in undefined.txt map; do
     [[ ! -e "$linked.$file" ]] || cp "$linked.$file" "$out/kernel.$file"
 done
 if ((${#failed[@]})); then
-    echo "these files of libpthread did not compile, and the errors are above: ${failed[*]}" >&2
+    echo "these did not compile, and the errors are above: ${failed[*]}" >&2
     exit 1
 fi
 [[ "$built" == 0 ]] || exit "$built"
@@ -442,6 +467,7 @@ mkdir -p "$out/licences"
 cp "$src/APPLE_LICENSE" "$out/licences/xnu.txt"
 cp "$work/bearssl/LICENSE.txt" "$out/licences/bearssl.txt"
 cp "$src/APPLE_LICENSE" "$out/licences/libpthread.txt"
+cp "$work/hfs/APPLE_LICENSE" "$out/licences/hfs.txt"
 cp "$work/monocypher/LICENCE.md" "$out/licences/monocypher.md"
 cp "$work/minidarwin/LICENSE" "$out/licences/minidarwin.txt"
 echo "$out/kernel"

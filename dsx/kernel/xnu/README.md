@@ -51,9 +51,11 @@ has a page of its own, so the ways that move pages between a process and the ker
 - `threads/`: what makes the kernel's side of the threads of programs, two files of Apple's
   libpthread that are fetched as the kernel is (APSL 2.0), a part of the kernel. A Mac's boot loader
   brings it as an extension.
+- `filesystems/`: HFS Plus, which Apple publishes as an extension (hfs, APSL 2.0), is fetched as the
+  kernel is and linked into it. Here is what its extension asks IOKit for, and what registers it.
 - `tools/`: the linker's front (`link.py`), the step from Mach-O to the image the host loads
-  (`macho_to_elf.py`) and small stand-ins for macOS's tools.
-- `tests/`: a test of `macho_to_elf.py`, one of `crypto/` against other implementations, and a first
+  (`macho_to_elf.py`), what makes a folder the volume of the root (`hfs_image.py`), and small stand-ins for macOS's tools.
+- `tests/`: tests of `macho_to_elf.py` and `hfs_image.py`, one of `crypto/` against other implementations, and a first
   program for the kernel (`first_program.py`).
 
 ## How the machine layer differs from a PC's

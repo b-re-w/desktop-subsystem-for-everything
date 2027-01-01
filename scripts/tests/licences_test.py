@@ -34,7 +34,7 @@ OTHERS = {
     "dsg-linux": ("linux/build-packages.sh", ["--of", "dsg", "--host", "x86_64-unknown-linux-gnu"]),
 }
 # What the build of DSG's kernel puts beside it (dsx/kernel/xnu/build.sh).
-KERNEL = ("xnu.txt", "libpthread.txt", "bearssl.txt", "monocypher.md", "minidarwin.txt")
+KERNEL = ("xnu.txt", "libpthread.txt", "hfs.txt", "bearssl.txt", "monocypher.md", "minidarwin.txt")
 # Every package of .NET that a project of the installer names, and the notice that has its licence.
 DOTNET = {
     "WixToolset.BootstrapperApplicationApi": "wix-ms-rl.txt",

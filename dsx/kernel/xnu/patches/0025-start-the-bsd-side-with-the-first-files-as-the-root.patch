@@ -1,7 +1,6 @@
-Start the BSD side with the first program as the root
+Start the BSD side with the first files as the root
 The host may give the kernel files at the end of its memory. They become
-the memory device md0, and mockfs shows the one program in it as
-/sbin/launchd. A thread goes to its program through the machine layer,
+the memory device md0, whose file system is the root. A thread goes to its program through the machine layer,
 which has no registers to load yet. Before the first program is read the
 kernel writes to pageable memory of its own, and stops there: a fault of
 its own code does not come to it in the host process.
@@ -25,19 +24,6 @@ index 2467b24045cd..640851479ea1 100644
  	/* last page used to read in file headers */
  	imgp->ip_vdata = imgp->ip_strings + (NCARGS + PAGE_SIZE);
  	imgp->ip_strendp = imgp->ip_strings;
-diff --git a/config/MASTER.x86_64 b/config/MASTER.x86_64
-index 6ea83f639651..db0b91bd1e45 100644
---- a/config/MASTER.x86_64
-+++ b/config/MASTER.x86_64
-@@ -25,7 +25,7 @@
- #  BSD_DEV =        [ BSD_BASE config_vnguard ]
- #  BSD_DEBUG =      [ BSD_BASE config_vnguard ]
- #  FILESYS_BASE =   [ devfs fdesc config_dev_kmem config_fse quota namedstreams config_mnt_rootsnap config_rosv_startup config_mount_vm config_mount_prebootrecovery config_basesystemroot config_keypage_wp config_protect fifo config_volfs fs_compression config_imgsrc_access config_triggers config_ext_resolver config_searchfs config_appledouble nullfs config_mnt_suid config_firmlinks config_dataless_files config_union_mounts bindfs config_file_leases]
--#  FILESYS_RELEASE= [ FILESYS_BASE ]
-+#  FILESYS_RELEASE= [ FILESYS_BASE mockfs ]
- #  FILESYS_DEV =    [ FILESYS_BASE config_iocount_trace ]
- #  FILESYS_DEBUG =  [ FILESYS_BASE config_iocount_trace ]
- #  NFS =            [ ]
 diff --git a/osfmk/conf/files.x86_64 b/osfmk/conf/files.x86_64
 index e7e954827c79..4c49b62d696d 100644
 --- a/osfmk/conf/files.x86_64

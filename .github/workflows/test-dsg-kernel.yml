@@ -82,6 +82,9 @@ jobs:
       - name: Check the tool that makes the image
         run: uv run --no-project python dsx/kernel/xnu/tests/macho_to_elf_test.py
 
+      - name: Check the tool that makes the root
+        run: uv run --no-project python dsx/kernel/xnu/tests/hfs_image_test.py
+
       - name: Check the kernel's cryptography
         run: |
           bash dsx/kernel/xnu/build.sh crypto
@@ -104,15 +107,19 @@ jobs:
       - name: Compile and link the kernel
         run: bash dsx/kernel/xnu/build.sh kernel
 
-      - name: Make a first program for the kernel
+      - name: Make a root with a first program for the kernel
         run: |
+          mkdir -p .scratch/xnu/work/first/sbin .scratch/xnu/work/first/dev
           uv run --no-project python dsx/kernel/xnu/tests/first_program.py \
-            .scratch/xnu/work/out/first-program
+            .scratch/xnu/work/first/sbin/launchd
+          chmod -R 755 .scratch/xnu/work/first
+          uv run --no-project python dsx/kernel/xnu/tools/hfs_image.py \
+            .scratch/xnu/work/first .scratch/xnu/work/out/first-program --size 48
 
       # The kernel is made of files of many makers, whose notices go wherever it goes.
       - name: Write the licences of every file of the kernel
         run: |
-          for source in src:xnu libpthread:libpthread; do
+          for source in src:xnu libpthread:libpthread hfs:hfs; do
             uv run --no-project python subsystems/dsg/userland/tools/licences.py \
               ".scratch/xnu/work/${source%:*}" ".scratch/xnu/work/out/licences/${source#*:}.txt"
           done
