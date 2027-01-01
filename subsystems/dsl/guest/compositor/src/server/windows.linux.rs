@@ -787,7 +787,10 @@ impl State {
             Role::X11(x11) => {
                 let x11 = x11.clone();
                 if !x11.is_override_redirect() {
-                    let scale = window.scale;
+                    // The X server has one scale for all monitors, and its apps draw at that one. On a
+                    // monitor of another the window has the same size to the eye, and what the app drew is
+                    // scaled to it.
+                    window.scale = scale;
                     // An X11 window has the size it was last given, by the host or by its app.
                     let size = (window.asked)
                         .filter(|_| !now.keeps_size)

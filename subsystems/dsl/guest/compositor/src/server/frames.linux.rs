@@ -536,7 +536,7 @@ impl State {
         let kept = &mut self.kept;
         let mut seen = see_all(&surface, Point::from((0, 0)) - picture.loc, kept);
         for (surface, (x, y)) in over(&self.overs, &window.role) {
-            let units = 1.0 / window.scale;
+            let units = 1.0 / self.x11.scale.unwrap_or(1.0);
             for mut one in see_all(surface, Point::from((x, y)), kept) {
                 // Its app draws in the X server's pixels, whatever units the window has.
                 one.layer.place = one.layer.place.map(|side| side * units);
