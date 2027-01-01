@@ -2,8 +2,10 @@
 [workspace]
 resolver = "2"
 members = [
+    "host/core",
     "host/kernel",
     "host/packaging/windows/resources",
+    "protocol",
 ]
 
 [workspace.package]

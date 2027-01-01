@@ -1,0 +1,28 @@
+[package]
+name = "dsg-host-core"
+version = "0.1.0"
+description = "DSG's host side: its command, and the service that runs the guest's kernel for it"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "dsg"
+path = "src/bin/dsg.rs"
+
+[[bin]]
+name = "dsg-hostd"
+path = "src/bin/dsg-hostd.rs"
+
+[dependencies]
+# What the guest's first process tells the service.
+dsg-guest-protocol = { path = "../../protocol" }
+dsx-base = { path = "../../../../dsx/base" }
+dsx-files = { path = "../../../../dsx/files" }
+dsx-process = { path = "../../../../dsx/process" }
+dsx-protocol = { path = "../../../../dsx/protocol" }
+dsx-transport = { path = "../../../../dsx/protocol/transport" }
+
+[build-dependencies]
+dsg-exe-resources = { path = "../packaging/windows/resources" }

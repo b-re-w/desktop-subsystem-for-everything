@@ -25,6 +25,25 @@ pub mod names {
 
     use super::Name;
 
+    /// `dsg.exe`: the command.
+    pub const COMMAND: Name = ["DSG"; super::COUNT];
+    /// `dsg-hostd.exe`: the service that runs the kernel for it.
+    pub const SERVICE: Name = [
+        "DSG service",
+        "DSG 서비스",
+        "DSG サービス",
+        "DSG 服务",
+        "DSG 服務",
+        "Servicio de DSG",
+        "Service DSG",
+        "DSG-Dienst",
+        "Serviço do DSG",
+        "Служба DSG",
+        "Servizio DSG",
+        "Dịch vụ DSG",
+        "Layanan DSG",
+        "DSG hizmeti",
+    ];
     /// `dsg-kernel.exe`: the kernel's process.
     pub const KERNEL: Name = [
         "Kernel for DSG",
@@ -80,7 +99,13 @@ mod tests {
 
     #[test]
     fn x_fr13_every_program_says_it_is_dsgs_and_has_no_other_companys_mark() {
-        let all = [names::KERNEL, names::PROCESS, names::NOTICE];
+        let all = [
+            names::COMMAND,
+            names::SERVICE,
+            names::KERNEL,
+            names::PROCESS,
+            names::NOTICE,
+        ];
         for text in all.iter().flatten() {
             assert!(text.contains("DSG"), "{text} does not say whose it is");
             for mark in ["Windows", "Darwin", "Apple", "macOS"] {
