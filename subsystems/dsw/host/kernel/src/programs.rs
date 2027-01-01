@@ -197,6 +197,40 @@ pub fn all(
     Ok(found)
 }
 
+/// How far a start came, by the programs that each step of it has: the lines that say so.
+fn steps(all: &[Program]) -> Vec<String> {
+    const STEPS: [(&str, &str); 8] = [
+        ("services.exe", "the services begin"),
+        ("cmd.exe", "the first start runs its command"),
+        ("dswservice.exe", "the service of DSW"),
+        ("LogonUI.exe", "the screen that asks who logs on"),
+        ("userinit.exe", "somebody is being logged on"),
+        ("sihost.exe", "somebody is logged on"),
+        ("explorer.exe", "the desktop"),
+        (
+            "dswagent.exe",
+            "the agent of DSW, or the shell in its place",
+        ),
+    ];
+    let steps = STEPS.iter().map(|(name, what)| {
+        // None of these names is longer than what the kernel keeps of one.
+        let its = all
+            .iter()
+            .filter(|one| one.ended == GOES_ON && one.name.eq_ignore_ascii_case(name));
+        let its: Vec<String> = its.map(Program::origin).collect();
+        match its.is_empty() {
+            true => format!("  {name} ({what}) is not there"),
+            false => format!("  {name} ({what}) is there: {}", its.join("; ")),
+        }
+    });
+    steps.collect()
+}
+
+/// Says how far the start came.
+pub fn tell_steps(all: &[Program]) {
+    steps(all).iter().for_each(|line| println!("{line}"));
+}
+
 /// The text of at most 15 letters at `at`.
 fn word_bytes(memory: &Pool, tables: u64, at: u64) -> String {
     let mut bytes = [0; 15];
@@ -264,6 +298,30 @@ fn tell_one(one: &Program) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn w_fr8_how_far_a_start_came_is_told_by_the_programs_that_go_on() {
+        let one = |name: &str, number, ended, words: &str| Program {
+            name: name.to_owned(),
+            number,
+            session: Some(1),
+            words: Some(words.to_owned()),
+            ended,
+            ..Program::default()
+        };
+        let all = [
+            one("LogonUI.exe", 7, 0, "LogonUI.exe"),
+            one("dswagent.exe", 8, GOES_ON, "dswagent.exe shell"),
+            one("dswagent.exe", 9, GOES_ON, "dswagent.exe"),
+        ];
+        let told = steps(&all);
+        let of = |name: &str| told.iter().find(|line| line.contains(name)).unwrap();
+        assert!(of("LogonUI.exe").ends_with("is not there"));
+        assert!(of("userinit.exe").ends_with("is not there"));
+        let agents = of("dswagent.exe");
+        assert!(agents.contains("number 8") && agents.contains("dswagent.exe shell"));
+        assert!(agents.contains("number 9"));
+    }
 
     #[test]
     fn w_fr1_a_place_in_a_program_is_told_by_its_file() {

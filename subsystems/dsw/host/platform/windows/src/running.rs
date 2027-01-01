@@ -96,7 +96,7 @@ pub fn open(program: &str, arguments: &[&str]) -> Result<u32, String> {
 /// Ends the guest, if one runs.
 pub fn stop() -> Result<(), String> {
     match Guest::find()? {
-        Some(guest) => guest.stop(),
+        Some(guest) => guest.stop(|why| eprintln!("{why}")),
         None => Err("no guest runs".to_owned()),
     }
 }
