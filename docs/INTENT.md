@@ -162,7 +162,7 @@ VM과 다른 점: 지금은 커널을 뚫어도 VM 안에 갇히지만, 이 구�
 | Linux | DSL | Windows, macOS, Linux, Android, WASM |
 | XNU (Darwin 커널 기반) | DSG (풀네임 없음, 내부 이름 Galápagos) | Windows, macOS, Linux, Android, WASM |
 
-DSL의 WASM과 DSW, DSG의 Android는 2026-12-30 소유자 결정이다. DSG의 WASM은 같은 날 소유자가 시킨 검토에서 가능해 보여 넣었고, DSW의 WASM은 넣지 않았다(R32).
+DSL의 WASM과 DSW, DSG의 Android는 2026-12-30 소유자 결정이다. DSG의 WASM은 같은 날 소유자가 시킨 검토에서 가능해 보여 넣었고, DSW의 WASM은 그때 넣지 않았다가(R32) 2027-01-02에 소유자가 넣었다. 진짜 Windows의 바이너리를 wasm으로 옮길 수 있는지는 아직 모른다.
 
 DSW와 DSG는 약칭만 쓰고 풀네임을 두지 않는다. "Windows"는 Microsoft 상표라 제품 이름에 넣을 수 없고, "Darwin"은 소프트웨어 분야에 다른 회사의 등록 상표가 많기 때문이다. 설명 문장에서는 "runs apps built for Microsoft Windows"처럼 호환을 밝히고 상표 각주를 단다. 로고는 제품마다 따로 만든다.
 
