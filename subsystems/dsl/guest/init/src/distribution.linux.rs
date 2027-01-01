@@ -23,7 +23,6 @@ use std::process::{Command, Stdio};
 use dsl_base_protocol::files::STORES;
 use dsl_base_protocol::settings::{effective, host_name_of, is_desktop, with_name_of, ROOT};
 use dsl_base_protocol::types::{DistributionMemory, Settings, WindowsPrograms};
-use dsl_integration::browser;
 use dsl_integration::door::{Door, DOOR};
 use dsl_integration::root::Root;
 use dsl_integration::session::prepare::make_folders;
@@ -379,7 +378,9 @@ impl Distribution<'_> {
             additions.extend(crate::parts::in_pieces());
         }
         if !self.sandbox {
-            additions.extend(crate::parts::web_links(has_opener(&user, &system)));
+            additions.extend(crate::parts::web_links(crate::parts::has_opener(
+                &user, &system,
+            )));
         }
         additions.extend(crate::cuda::list_anew(&additions, &user, &system));
         additions.extend(crate::cuda::sessions(&additions, &user, &system));
@@ -644,14 +645,6 @@ fn users_of(layers: Layers, settings: &Settings) -> Vec<(User, bool)> {
         all.push((root, false));
     }
     all
-}
-
-/// Whether a system has a program of its own that opens links. One that the user took away stays away.
-pub fn has_opener(user: &Path, system: &Path) -> bool {
-    let place = browser::XDG_OPEN_PLACE.trim_start_matches('/');
-    [user, system]
-        .iter()
-        .any(|files| fs::symlink_metadata(files.join(place)).is_ok())
 }
 
 /// The files of a distribution that does not run.

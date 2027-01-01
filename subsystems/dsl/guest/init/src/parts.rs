@@ -35,12 +35,9 @@ pub fn for_programs(
     sandbox: bool,
 ) -> Vec<Addition> {
     let mut all = additions();
-    #[cfg(target_os = "linux")]
     if !sandbox {
-        all.extend(web_links(crate::distribution::has_opener(user, system)));
+        all.extend(web_links(has_opener(user, system)));
     }
-    #[cfg(not(target_os = "linux"))]
-    let _ = (sandbox, user, system);
     all
 }
 
@@ -81,6 +78,15 @@ pub fn web_links(has_opener: bool) -> impl Iterator<Item = Addition> {
         target: dsl_integration::units::PROGRAM.to_owned(),
     });
     std::iter::once(variable).chain(links)
+}
+
+/// Whether a system has a program of its own that opens links. One that the user took away stays away.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn has_opener(user: &std::path::Path, system: &std::path::Path) -> bool {
+    let place = browser::XDG_OPEN_PLACE.trim_start_matches('/');
+    [user, system]
+        .iter()
+        .any(|files| std::fs::symlink_metadata(files.join(place)).is_ok())
 }
 
 /// The apps' windows on the host, and what else a program finds of its user's session.
