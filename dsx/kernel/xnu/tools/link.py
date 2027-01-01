@@ -34,11 +34,14 @@ HERE = pathlib.Path(__file__).resolve().parent
 # What the linker itself defines.
 MADE_BY_LINKER = ("section$", "segment$", "__mh_", "___dso_handle", "dyld_stub_binder")
 
+# The first of what the kernel writes. A compartment is given the kernel's memory in pieces of 64 KiB, and
+# one with a constant in it only to read: a write beside that would not end there.
+PIECE_ALIGNED = [("__DATA", "__percpu")]
+
 PAGE_ALIGNED = [
     ("__TEXT", "__text"),
     ("__DATA", "__common"),
     ("__DATA", "__bss"),
-    ("__DATA", "__percpu"),
     ("__HIB", "__bootPT"),
     ("__HIB", "__desc"),
     ("__HIB", "__data"),
@@ -168,6 +171,8 @@ def main():
     command += ["-no_fixup_chains", "-no_exported_symbols"]
     for segment, section in PAGE_ALIGNED:
         command += ["-sectalign", segment, section, "0x1000"]
+    for segment, section in PIECE_ALIGNED:
+        command += ["-sectalign", segment, section, "0x10000"]
     for renamed in RENAMED_SECTIONS:
         command += ["-rename_section", *renamed]
     for symbol, name in named:

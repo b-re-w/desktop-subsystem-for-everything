@@ -176,6 +176,18 @@ class Image(unittest.TestCase):
         with self.assertRaisesRegex(macho_to_elf.NotAKernel, "__HIB can be written and run"):
             self.convert(kernel(REBASE, more=[(b"__HIB", 0x3000, 7)]))
 
+    def test_a_constant_and_what_is_written_are_in_pieces_of_their_own(self):
+        def parts(begins):
+            return [
+                macho_to_elf.Segment("__DATA_CONST", 0x10000, 0xF000, 1, bytearray()),
+                macho_to_elf.Segment("__DATA", 0x1F000, 0x5000, 3, bytearray(), begins),
+            ]
+
+        macho_to_elf.check_pieces(parts(0x20000))
+        for shared in (None, 0x1F000):
+            with self.assertRaisesRegex(macho_to_elf.NotAKernel, "__DATA_CONST and __DATA share"):
+                macho_to_elf.check_pieces(parts(shared))
+
     def test_a_kernel_that_needs_another_image_is_refused(self):
         with self.assertRaises(macho_to_elf.NotAKernel):
             self.convert(kernel(REBASE, bind=8))

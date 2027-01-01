@@ -57,6 +57,8 @@ class Segment:
     size: int
     protection: int
     contents: bytearray = field(repr=False)
+    # Where its first section is, which may be aligned to more than the segment.
+    begins: int | None = None
 
 
 def name_at(data, at):
@@ -151,6 +153,8 @@ def read_kernel(data):
                 section_address, length = struct.unpack_from("<2Q", data, section + 32)
                 section_offset, _, _, _, flags = struct.unpack_from("<5I", data, section + 48)
                 header_addresses.append(section + 32)
+                if length:
+                    segment.begins = min(section_address, segment.begins or section_address)
                 if flags & INSTRUCTIONS and not protection & EXECUTE:
                     raise NotAKernel(
                         f"{segment.name},{name_at(data, section)} is code, and its segment cannot be run"
@@ -225,6 +229,25 @@ def check_parts(segments):
                     f"{between.name} is between {segments[first].name} and {segments[last].name}, "
                     f"which are {what}, and is not"
                 )
+
+
+def check_pieces(segments):
+    """Refuses an image with a constant and something to write in one piece of 64 KiB.
+
+    A program's compartment is given the kernel's memory in such pieces, and one that has code or a
+    constant only to read. The kernel's code there would write to the other part of it without end.
+    """
+    for constant in segments:
+        if constant.protection & WRITE or not constant.size:
+            continue
+        first = constant.address // BLOCK
+        last = (constant.address + constant.size - 1) // BLOCK
+        for written in segments:
+            if not written.protection & WRITE or not written.size:
+                continue
+            begins = written.address if written.begins is None else written.begins
+            if begins // BLOCK <= last and first <= (written.address + written.size - 1) // BLOCK:
+                raise NotAKernel(f"{constant.name} and {written.name} share a piece of {BLOCK} bytes")
 
 
 def write_image(segments, places, entry):
@@ -312,6 +335,7 @@ def main():
         data = file.read()
     try:
         segments, places, entry = read_kernel(data)
+        check_pieces(segments)
         image, moved = write_image(segments, places, entry)
     except NotAKernel as why:
         sys.exit(f"{given.kernel}: {why}")

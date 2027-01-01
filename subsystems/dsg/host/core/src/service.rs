@@ -93,7 +93,8 @@ impl Programs {
         (words.map(str::to_owned).into_iter())
             .chain(folders)
             .chain([self.xnu.to_string_lossy().into_owned()])
-            .chain(GUEST_WORDS.map(str::to_owned))
+            // The guest's words are one of the kernel's program.
+            .chain([GUEST_WORDS.join(" ")])
             .collect()
     }
 }
@@ -362,7 +363,7 @@ mod tests {
         for word in ["dsg=place", "programs=here", "state=there"] {
             assert!(words.iter().any(|one| one == word), "{word} in {words:?}");
         }
-        assert!(words.ends_with(&GUEST_WORDS.map(str::to_owned)));
+        assert_eq!(words.last(), Some(&GUEST_WORDS.join(" ")));
         let name = places::data(Path::new("there"));
         let named = format!("state/{}", name.file_name().unwrap().to_string_lossy());
         assert!(GUEST_WORDS.iter().any(|word| word.ends_with(&named)));
