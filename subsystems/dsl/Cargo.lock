@@ -932,7 +932,6 @@ dependencies = [
  "dsx-names",
  "dsx-protocol",
  "dsx-proxy",
- "dsx-setup",
  "dsx-syscall",
  "dsx-transport",
  "libc",
