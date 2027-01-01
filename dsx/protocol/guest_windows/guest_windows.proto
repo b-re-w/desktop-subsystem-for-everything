@@ -57,6 +57,7 @@ message Envelope {
     GuestSays guest_says = 23;
     ProgramOpened program_opened = 24;
     ProgramEnded program_ended = 25;
+    TextDone text_done = 26;
 
     // Host to guest.
     WindowConfigure window_configure = 30;
@@ -253,6 +254,15 @@ message OpenProgram {
   string arguments = 3;
   // The folder it begins in; empty for the user's own.
   string folder = 4;
+}
+
+// Guest to host, where keys and the pointer reach the guest by another way than this connection (an input
+// driver of its own): the app in this window has so much more of the text that it was sent (ImeComposition,
+// ImeCommit and ImeDeleteSurrounding, each one), or will never have it. The host holds back what the user
+// did behind that text until then.
+message TextDone {
+  int32 window_id = 1;
+  uint32 count = 2;
 }
 
 // Guest to host: the program runs, or why it does not.

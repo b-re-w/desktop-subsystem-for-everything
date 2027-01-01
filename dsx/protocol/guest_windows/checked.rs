@@ -143,6 +143,46 @@ pub fn news(body: &Body) -> Result<(), String> {
     }
 }
 
+/// The most text around the selection that an app's editor is told of with, in UTF-16 code units.
+pub const LONGEST_EDITOR: usize = 4096;
+
+/// Whether what the guest says of the text in its windows can be.
+pub fn typed(body: &Body) -> Result<(), String> {
+    match body {
+        Body::ImeEditor(told) => {
+            id(told.task_id)?;
+            let len = told.text.encode_utf16().count();
+            if len > LONGEST_EDITOR {
+                return Err(format!("an editor with {len} letters"));
+            }
+            let (start, end) = (
+                u64::from(told.text_start),
+                u64::from(told.text_start) + len as u64,
+            );
+            let all = [
+                told.selection_start,
+                told.selection_end,
+                told.composition_start,
+                told.composition_end,
+            ];
+            let has_composed = told.composition_start != told.composition_end;
+            let counts = if has_composed { &all[..] } else { &all[..2] };
+            let is_inside = |at: &u32| (start..=end).contains(&u64::from(*at));
+            match counts.iter().all(is_inside) && told.composition_start <= told.composition_end {
+                true => Ok(()),
+                false => Err(format!("an editor of {start} to {end} with {all:?} in it")),
+            }
+        }
+        Body::ImeCursor(told) => {
+            id(told.task_id)?;
+            let at = told.cursor.as_ref().ok_or("a cursor that is nowhere")?;
+            place(at, "a cursor")
+        }
+        Body::TextDone(told) => id(told.window_id),
+        _ => Err("a message that is no news of text".to_owned()),
+    }
+}
+
 /// Whether what the guest's own system says of a program that it was to open can be. Whoever tells of
 /// windows alone says nothing of these.
 pub fn program(body: &Body) -> Result<(), String> {
@@ -408,6 +448,56 @@ mod tests {
             Body::WindowConfigure(Default::default()),
         ] {
             assert!(news(&body).is_err(), "{body:?}");
+        }
+    }
+
+    #[test]
+    fn x_fr9_news_of_text_are_of_what_is_in_it() {
+        use crate::types::TextDone;
+        use dsx_protocol::control::{ImeCursor, ImeEditor};
+        let editor = |change: fn(&mut ImeEditor)| {
+            let mut told = ImeEditor {
+                task_id: 3,
+                text: "한글".to_owned(),
+                text_start: 10,
+                selection_start: 12,
+                selection_end: 11,
+                composition_start: 10,
+                composition_end: 11,
+                ..ImeEditor::default()
+            };
+            change(&mut told);
+            Body::ImeEditor(told)
+        };
+        let done = |window_id| {
+            Body::TextDone(TextDone {
+                window_id,
+                count: 1,
+            })
+        };
+        let cursor = |cursor| Body::ImeCursor(ImeCursor { task_id: 3, cursor });
+        for body in [
+            editor(|_| {}),
+            editor(|it| (it.composition_start, it.composition_end) = (0, 0)),
+            done(3),
+            cursor(Some(rect(5, 5, 6, 20))),
+        ] {
+            assert_eq!(typed(&body), Ok(()), "{body:?}");
+            assert_eq!(decode(&encode(body.clone())).unwrap(), body);
+        }
+        for body in [
+            editor(|it| it.task_id = 0),
+            editor(|it| it.selection_end = 13),
+            editor(|it| it.selection_start = 9),
+            editor(|it| it.composition_start = 9),
+            editor(|it| it.text = "a".repeat(LONGEST_EDITOR + 1)),
+            editor(|it| it.text_start = u32::MAX),
+            done(0),
+            cursor(None),
+            cursor(Some(rect(0, 0, i32::MAX, 1))),
+            Body::GuestSays(GuestSays::default()),
+        ] {
+            assert!(typed(&body).is_err(), "{body:?}");
         }
     }
 
