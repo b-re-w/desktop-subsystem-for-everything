@@ -123,24 +123,53 @@ exec "${{command[@]}}" -ffile-prefix-map={self.b.work}= "$@"
         return into
 
     def ncurses(self):
-        # The programs of its build that run on this computer read the same headers, which say since when
-        # macOS has each function.
+        """As its Xcode project has it: the scripts that make part of its sources, and the library with the
+        functions of both versions that programs for macOS may be linked with."""
+        root = self.src / "ncurses"
+        made = self.made / "ncurses"
+        shutil.rmtree(made, ignore_errors=True)
+        made.mkdir()
+        # Two programs of its build run on this computer, which the project's own way for other systems makes.
+        # The headers say there since when macOS has each function.
         unsaid = self.made / "no_availability.h"
         unsaid.write_text("".join(f"#define __{name}_AVAILABLE(...)\n" for name in ("OSX", "IOS", "TVOS", "WATCHOS")))
-        folder = self.configured("ncurses", self.src / "ncurses/ncurses", [
-            "--enable-widec", "--with-normal", "--without-shared", "--without-debug", "--without-ada",
-            "--without-cxx", "--without-cxx-binding", "--without-manpages", "--without-progs",
-            "--without-tests", "--without-gpm", "--without-dlsym", "--disable-mixed-case",
-            "--disable-db-install", "--disable-stripping", "--with-build-cc=cc", f"--with-build-cppflags=-include {unsaid}",
-            "--with-default-terminfo-dir=/usr/share/terminfo", "--with-terminfo-dirs=/usr/share/terminfo",
-        ], {"BUILD_CC": "cc"}, [["-C", "include"], ["-C", "ncurses"]])
-        if folder is None:
+        host = self.configured("ncurses", root / "ncurses", [
+            "--enable-widec", "--without-ada", "--without-cxx", "--without-cxx-binding", "--without-progs",
+            "--without-tests", "--with-build-cc=cc", f"--with-build-cppflags=-include {unsaid}",
+        ], {"BUILD_CC": "cc"}, [["-C", "include"], ["-C", "ncurses", "make_hash", "make_keys"]])
+        if host is None:
             return
-        self.headers = folder / "include"
+        for name in ("make_hash", "make_keys"):
+            shutil.copy2(host / "ncurses" / name, made / name)
+        # What the scripts ask for Xcode's compiler with.
+        asks = self.made / "xcode"
+        asks.mkdir(exist_ok=True)
+        (asks / "xcrun").write_text(f"#!/bin/sh\necho {self.compiler()}\n")
+        (asks / "xcrun").chmod(0o755)
+        environment = {"PROJECT_DIR": str(root), "BUILT_PRODUCTS_DIR": str(made), "PLATFORM_NAME": "macosx",
+                       "PATH": f"{asks}:{os.environ['PATH']}"}
+        for script in ("bootstrap_headers", "bootstrap_sources", "derived_headers", "derived_sources"):
+            if not self.b.run("ncurses", script, ["sh", root / f"xcodescripts/{script}.sh"], cwd=made,
+                              env=environment):
+                return
+        self.headers = self.made / "ncurses-headers"
+        shutil.rmtree(self.headers, ignore_errors=True)
+        self.headers.mkdir()
+        for path in (made / "curses.h", made / "term.h", *(root / f"ncurses/include/{name}.h" for name in (
+                "ncurses_dll", "unctrl", "nc_tparm", "termcap", "tic", "term_entry"))):
+            shutil.copyfile(path, self.headers / path.name)
+        (self.headers / "ncurses.h").symlink_to("curses.h")
+        # The project names what the scripts made by the name alone.
+        units = [Unit(path if path.exists() else made / path.name, flags)
+                 for path, flags in self.project("ncurses", "libncurses") if path.suffix == ".c"]
+        objects = self.b.compile("ncurses", units, [
+            "-Os", "-std=gnu99", "-DHAVE_CONFIG_H", "-D_XOPEN_SOURCE=600", "-DSIGWINCH=28", "-DNDEBUG",
+            "-D_XOPEN_SOURCE_EXTENDED", "-DNCURSES_OPAQUE=0", "-DNCURSES_WANT_BASEABI", "-D_NCURSES_LIBBUILD",
+            "-I", str(made), "-I", str(root / "ncurses/include"), "-I", str(root / "ncurses/ncurses"),
+            "-I", str(root / "ncurses/progs")])
         install = "/usr/lib/libncurses.5.4.dylib"
-        self.b.dylib("ncurses", [], self.root, install, [
-            "-Wl,-all_load", str(folder / "lib/libncursesw.a"), self.tree, "-Wl,-undefined,error",
-            self.system], "5.4", "5.4")
+        self.b.dylib("ncurses", objects, self.root, install, [
+            self.tree, "-Wl,-undefined,error", self.system], "5.4", "5.4")
         for name in ("libncurses.dylib", "libcurses.dylib", "libtermcap.dylib"):
             self.link_to(f"usr/lib/{name}", "libncurses.5.4.dylib")
         self.libraries["ncurses"] = [str(self.root / install[1:])]

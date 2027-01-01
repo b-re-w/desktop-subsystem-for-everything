@@ -201,6 +201,14 @@ extern void hosted_programs_came(void);
 /* In hosted_program.c: something of the host's ended the processes of programs. In an interrupt. */
 extern void hosted_programs_gone(void);
 
+/*
+ * With dsx_tells=1 on the command line, for whoever brings a program up: each call of a program and its
+ * answer, and every ten seconds where each of the programs' threads is.
+ */
+extern bool hosted_tells;
+extern void hosted_tell_call(x86_saved_state_t *state);
+extern void hosted_tell_answer(const x86_saved_state_t *state);
+
 /* What programs' threads did, for whoever reads the host process's output. */
 extern void hosted_programs_report(void);
 

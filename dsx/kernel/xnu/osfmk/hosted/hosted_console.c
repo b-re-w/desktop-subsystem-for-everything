@@ -79,7 +79,10 @@ STARTUP(THREAD_CALL, STARTUP_RANK_MIDDLE, input_call_make);
 void
 hosted_input_came(void)
 {
-	(void)thread_call_enter(input_call);
+	/* The host may have some before the kernel has threads. It is read as the console is opened. */
+	if (input_call != NULL) {
+		(void)thread_call_enter(input_call);
+	}
 }
 
 void

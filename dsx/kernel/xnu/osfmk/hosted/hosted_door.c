@@ -372,6 +372,10 @@ hosted_registers_to(struct hosted_registers *to, const x86_saved_state_t *state)
 {
 	const x86_saved_state64_t *from = &state->ss_64;
 
+	if (__improbable(hosted_tells)) {
+		hosted_tell_answer(state);
+	}
+
 	*to = (struct hosted_registers){
 		.r15 = from->r15, .r14 = from->r14, .r13 = from->r13, .r12 = from->r12,
 		.rbp = from->rbp, .rbx = from->rbx, .r11 = from->r11, .r10 = from->r10,
@@ -414,6 +418,9 @@ hosted_call(x86_saved_state_t *state)
 
 	registers->isf.trapno = T_SYSCALL;
 	registers->isf.err = registers->rax;
+	if (__improbable(hosted_tells)) {
+		hosted_tell_call(state);
+	}
 	registers->isf.cs = SYSCALL_CS;
 	switch ((number & SYSCALL_CLASS_MASK) >> SYSCALL_CLASS_SHIFT) {
 	case SYSCALL_CLASS_MACH:

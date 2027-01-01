@@ -1,7 +1,7 @@
 Take a file of the host as a disk
 The disks that the command line names are made before the root is looked for, and
 one of them may be the root. IOKit knows none of them: there is no bus that they
-are on.
+are on. There may be no first files then, and no memory device is made of them.
 
 diff --git a/bsd/conf/files.x86_64 b/bsd/conf/files.x86_64
 index 73fb2fb..42cd273 100644
@@ -33,7 +33,7 @@ index 34ffeae..424c371 100644
  	dsx_filesystems_register();
  #endif
 diff --git a/iokit/bsddev/IOKitBSDInit.cpp b/iokit/bsddev/IOKitBSDInit.cpp
-index 2bbd161..f167440 100644
+index 2bbd161..d29a9c4 100644
 --- a/iokit/bsddev/IOKitBSDInit.cpp
 +++ b/iokit/bsddev/IOKitBSDInit.cpp
 @@ -65,6 +65,9 @@ extern "C" {
@@ -46,7 +46,16 @@ index 2bbd161..f167440 100644
  extern void mdevremoveall(void);
  extern int mdevgetrange(int devid, uint64_t *base, uint64_t *size);
  extern void di_root_ramfile(IORegistryEntry * entry);
-@@ -795,6 +798,17 @@ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
+@@ -789,12 +792,26 @@ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
+ 					panic("ramdisk params");
+ 				}
+ #endif /* __LP64__ */
++#if CONFIG_HOSTED
++				if (ramdParms[1] != 0)  /* there may be none, and the entry says so */
++#endif
+ 				(void)mdevadd(-1, ml_static_ptovirt(ramdParms[0]) >> 12, (unsigned int) (ramdParms[1] >> 12), 0);        /* Initialize it and pass back the device number */
+ 			}
+ 			regEntry->release();                                                            /* Toss the entry */
  		}
  	}
  
@@ -79,3 +88,15 @@ index 4db8542..7b755e3 100644
  	}
  #endif
  #ifdef  MACH_BSD
+diff --git a/osfmk/conf/files.x86_64 b/osfmk/conf/files.x86_64
+index a4011e7..7e49d4f 100644
+--- a/osfmk/conf/files.x86_64
++++ b/osfmk/conf/files.x86_64
+@@ -37,6 +37,7 @@ osfmk/hosted/hosted_space.c	optional config_hosted
+ osfmk/hosted/hosted_copy.c	optional config_hosted
+ osfmk/hosted/hosted_processors.c	optional config_hosted
+ osfmk/hosted/hosted_program.c	optional config_hosted
++osfmk/hosted/hosted_tells.c	optional config_hosted
+ osfmk/hosted/hosted_time.c	optional config_hosted
+ 
+ osfmk/x86_64/bcopy.s		standard

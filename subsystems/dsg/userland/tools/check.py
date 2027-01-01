@@ -87,7 +87,7 @@ class Check:
             if library not in self.files:
                 self.say(name, f"needs {library}, which was not built")
         starts = [section.name for section in file.initializers()]
-        if starts and name not in MAY_START:
+        if starts and name not in MAY_START and file.type != macho.MH_EXECUTE:
             self.say(name, f"runs something of its own when it is loaded ({', '.join(starts)})")
 
     def undefined(self, name, file, path):
