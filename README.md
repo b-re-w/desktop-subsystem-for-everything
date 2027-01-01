@@ -97,8 +97,9 @@ a `.wsl` file is installed with `dsl install --from-file <file>`.
 
 Each installed distribution runs on a kernel process of its own. Desktops are added to a
 distribution and share its kernel: `dsl desktop <distribution>` lists them. GNOME and KDE
-Plasma are packages of the distribution, so your programs stay available. Zorin OS Core and Wild OS (a
-beta) are for x86_64 and have a file system of their own, so programs are installed there again.
+Plasma are packages of the distribution, so your programs stay available. Zorin OS Core and Wild OS
+(beta) run on x86_64 PCs only. For now they do not see the programs you installed in the distribution,
+so you install those again there. Sharing them is being worked on.
 
 <p align="center">
   <img src=".github/assets/dsl-support.svg" alt="DSL supports Ubuntu 24.04 LTS and 26.04 LTS, Debian 13 and Fedora Linux 45" width="860">
