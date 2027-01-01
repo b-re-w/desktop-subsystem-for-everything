@@ -86,7 +86,8 @@ pub fn changes(
             true => (now.width as i32, now.height as i32),
             false => size(&is.seen),
         };
-        let at = match is_moved || now.left != 0 || now.top != 0 {
+        let fills = now.maximized || now.full_screen;
+        let at = match fills || is_moved || now.left != 0 || now.top != 0 {
             true => here((now.left, now.top), wanted, monitors, screen),
             // The host did not say where it is yet.
             false => (is.seen[0], is.seen[1]),
@@ -221,7 +222,7 @@ mod tests {
             ..first
         };
         let now = done(&first, &full, &is());
-        assert_eq!(now[0], Do::Maximize);
+        assert_eq!(now[..2], [Do::Maximize, Do::Put([-7, 0, 1927, 1039])]);
         assert_eq!(now.last(), Some(&Do::Front(true)));
         // The app maximized its window itself, and a word of before does not take that back.
         let own = Is {

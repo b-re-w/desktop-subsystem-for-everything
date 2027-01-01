@@ -30,6 +30,9 @@ pub struct Picture {
     size: (u32, u32),
     /// Somebody wants to see it. What nobody does is not kept.
     is_wanted: bool,
+    /// Whoever shows the windows there looks at it too.
+    #[cfg(windows)]
+    glass: Option<std::sync::Arc<crate::glass::Glass>>,
 }
 
 impl Default for Picture {
@@ -59,6 +62,10 @@ impl Screen for Picture {
     }
 
     fn points(&self, left: u32, line: u32, points: &[u8]) {
+        #[cfg(windows)]
+        if let Some(glass) = &self.glass {
+            glass.points(left, line, points);
+        }
         let mut shown = self.shown.borrow_mut();
         let at = (line as usize * shown.width as usize + left as usize) * POINT;
         let is_in_line = left as usize + points.len() / POINT <= shown.width as usize;
@@ -70,6 +77,10 @@ impl Screen for Picture {
     }
 
     fn whole(&self) {
+        #[cfg(windows)]
+        if let Some(glass) = &self.glass {
+            glass.whole();
+        }
         self.shown.borrow_mut().pictures += 1;
     }
 
@@ -91,6 +102,17 @@ impl Picture {
             shown: RefCell::default(),
             size,
             is_wanted,
+            #[cfg(windows)]
+            glass: None,
+        }
+    }
+
+    /// That of a guest whose windows are shown, as `glass` has it.
+    #[cfg(windows)]
+    pub fn behind(glass: &std::sync::Arc<crate::glass::Glass>, is_wanted: bool) -> Picture {
+        Picture {
+            glass: Some(std::sync::Arc::clone(glass)),
+            ..Picture::new(glass.size(), is_wanted)
         }
     }
 

@@ -189,10 +189,7 @@ fn take(
     let mut last = 0;
     while let Ok(with) = link.accept(last, None) {
         last = with;
-        let mut guest = Guest {
-            link: Arc::clone(link),
-            with,
-        };
+        let mut guest = Guest::new(link, with);
         let own = local_hello(concat!("dsw-kernel ", env!("CARGO_PKG_VERSION")), "");
         match host_accept(&mut guest, &own, HELLO) {
             Ok(peer) => says(&format!("{} tells of the guest's windows", peer.build)),

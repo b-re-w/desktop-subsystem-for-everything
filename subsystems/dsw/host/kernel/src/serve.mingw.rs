@@ -5,7 +5,7 @@
 //! want something opened come and go ([`dsw_link::programs`]). The window manager is started with the guest's first window
 //! and let go of with the last, so that nothing of it is there while nothing is shown.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -26,12 +26,16 @@ use dsx_transport::accept_wait::serve_each;
 use dsx_transport::{Closer, Connection, Listener, Stop};
 use dsx_window::input::InputEvent;
 
+use crate::glass::Glass;
 use crate::input;
 use crate::news::{told, Guest};
+use crate::panes::{Panes, SCREEN};
 use crate::seat::Seat;
 
 /// How long the window manager has to begin.
 const BEGINS: Duration = Duration::from_secs(30);
+/// How large the guest's screen is where the host has none that is known.
+const SIZE: (u32, u32) = (1280, 800);
 /// How many programs may wait for the guest or for what they had opened.
 const MOST: usize = 256;
 
@@ -63,6 +67,10 @@ struct State {
 /// The programs of the host's that come. It is there over all starts of the guest.
 pub struct Serving {
     state: Mutex<State>,
+    /// The guest's screen, as long as somebody has a program open there.
+    pub glass: Arc<Glass>,
+    /// The guest has a window.
+    has_windows: AtomicBool,
     stop: Stop,
 }
 
@@ -81,6 +89,8 @@ impl Serving {
         let stop = Stop::new();
         let serving = Arc::new(Serving {
             state: Mutex::default(),
+            glass: Arc::new(Glass::new(screen().unwrap_or(SIZE))),
+            has_windows: AtomicBool::new(false),
             stop: stop.clone(),
         });
         let serves = Arc::downgrade(&serving);
@@ -151,6 +161,7 @@ impl Serving {
         }
         // What it had opened goes on without it.
         self.state().waits.retain(|_, one| one.client != number);
+        self.looks();
     }
 
     fn numbered(&self) -> u32 {
@@ -182,9 +193,19 @@ impl Serving {
         state.waits.insert(number, waits);
         let guest = state.guest.clone();
         drop(state);
+        self.looks();
         // One that is not there yet, or is gone just now, hears of it when it comes.
         if let Some((link, with)) = guest {
             let _ = link.send(with, encode(asks));
+        }
+    }
+
+    /// Keeps the screen's picture while somebody has a program opened, from before its first window is painted, or while a
+    /// window is there.
+    fn looks(&self) {
+        let is_wanted = self.has_windows.load(Ordering::SeqCst) || !self.state().waits.is_empty();
+        if let Err(why) = self.glass.is_wanted(is_wanted) {
+            println!("menus are not shown: {why}");
         }
     }
 
@@ -242,9 +263,9 @@ impl Serving {
         }
     }
 
-    /// Hears the guest of `link`, whose memory is `memory` and whose screen has `screen` points, and has its windows shown,
-    /// until it is over. What the user does in them goes to `input`.
-    pub fn serve(&self, link: &Arc<Link>, memory: &Pool, input: &Arc<Input>, screen: (u32, u32)) {
+    /// Hears the guest of `link`, whose memory is `memory`, and has its windows shown, until it is over. What the user does in
+    /// them goes to `input`.
+    pub fn serve(&self, link: &Arc<Link>, memory: &Pool, input: &Arc<Input>) {
         let mut last = 0;
         while let Ok(with) = link.accept(last, None) {
             last = with;
@@ -260,17 +281,7 @@ impl Serving {
                     continue;
                 }
             }
-            let mut shown = Shown {
-                link,
-                with,
-                memory,
-                input,
-                screen,
-                seat: Arc::default(),
-                windows: HashSet::new(),
-                manager: None,
-                has_failed: false,
-            };
+            let mut shown = Shown::new(self, (link, with), memory, input);
             while let Ok(frame) = guest.recv(None) {
                 let heard = decode(&frame).map_err(|why| why.to_string());
                 let done = heard.and_then(|body| match body {
@@ -286,10 +297,15 @@ impl Serving {
                     println!("the guest says what cannot be: {why}");
                     break;
                 }
+                let has_windows = !locked(&shown.out).panes.is_empty();
+                self.has_windows.store(has_windows, Ordering::SeqCst);
+                self.looks();
             }
             self.state().guest = None;
             drop(shown);
             guest.close();
+            self.has_windows.store(false, Ordering::SeqCst);
+            self.looks();
         }
         self.guest_ended();
     }
@@ -310,94 +326,199 @@ impl Drop for Manager {
     }
 }
 
+/// What goes to the window manager, which several threads have something for.
+struct Out {
+    panes: Panes,
+    manager: Option<Manager>,
+    /// The window manager has the screen's picture.
+    has_screen: bool,
+    glass: Arc<Glass>,
+}
+
+impl Out {
+    /// Says `all` to the window manager. Its end is heard of by the thread that waits for what it says.
+    fn say(&mut self, all: impl IntoIterator<Item = Body>) {
+        let Some(manager) = &mut self.manager else {
+            return;
+        };
+        for body in all {
+            let is_screens = match &body {
+                Body::MemoryFrame(frame) => frame.layers.iter().any(|one| one.image == SCREEN),
+                _ => false,
+            };
+            if is_screens && !self.has_screen {
+                match self.glass.lent() {
+                    Some(Ok((memory, told))) => {
+                        manager.says.lend(&memory);
+                        manager.says.say(Body::LentBuffer(told));
+                    }
+                    Some(Err(why)) => println!("menus are not shown: {why}"),
+                    None => {}
+                }
+                // Once, whatever came of it: a frame of a buffer that is not there is left out.
+                self.has_screen = true;
+            }
+            manager.says.say(body);
+        }
+    }
+
+    /// The guest, by `link`, hears that the window manager read this frame, where it is one of its own.
+    fn taken(&mut self, taken: &MemoryFrameTaken, link: &Link, with: u64) {
+        let (own, next) = self.panes.taken(taken);
+        if let Some(own) = own {
+            let _ = link.send(with, encode(own));
+        }
+        self.say(next);
+    }
+}
+
 /// The windows of the guest while one connection with it lasts.
 struct Shown<'a> {
     link: &'a Arc<Link>,
     with: u64,
     memory: &'a Pool,
     input: &'a Arc<Input>,
-    screen: (u32, u32),
+    glass: Arc<Glass>,
     seat: Arc<Mutex<Seat>>,
-    windows: HashSet<i32>,
-    manager: Option<Manager>,
-    /// It did not begin, and is not tried again with this connection.
+    out: Arc<Mutex<Out>>,
+    /// The window manager did not begin, and is not tried again with this connection.
     has_failed: bool,
 }
 
-fn locked(seat: &Mutex<Seat>) -> MutexGuard<'_, Seat> {
-    seat.lock().unwrap_or_else(PoisonError::into_inner)
+impl Drop for Shown<'_> {
+    fn drop(&mut self) {
+        // Whoever waits for the screen goes.
+        self.glass.waits();
+        locked(&self.out).manager = None;
+    }
 }
 
-impl Shown<'_> {
+fn locked<T>(one: &Mutex<T>) -> MutexGuard<'_, T> {
+    one.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl<'a> Shown<'a> {
+    fn new(
+        serving: &Serving,
+        (link, with): (&'a Arc<Link>, u64),
+        memory: &'a Pool,
+        input: &'a Arc<Input>,
+    ) -> Shown<'a> {
+        let glass = Arc::clone(&serving.glass);
+        let out = Arc::new(Mutex::new(Out {
+            panes: Panes::new(glass.size()),
+            manager: None,
+            has_screen: false,
+            glass: Arc::clone(&glass),
+        }));
+        let (looks, shows, number) = (Arc::clone(&glass), Arc::clone(&out), glass.waits());
+        let thread = std::thread::Builder::new().name("dsw-screen".to_owned());
+        let waits = thread.spawn(move || {
+            while let Some(new) = looks.next(number) {
+                let mut out = locked(&shows);
+                let frames = out.panes.painted(new);
+                out.say(frames);
+            }
+        });
+        if let Err(why) = waits {
+            println!("menus are not shown: {why}");
+        }
+        Shown {
+            link,
+            with,
+            memory,
+            input,
+            glass,
+            seat: Arc::default(),
+            out,
+            has_failed: false,
+        }
+    }
+
     fn hear(&mut self, body: Body) -> Result<(), String> {
-        match &body {
+        match body {
             Body::LentBuffer(lent) => {
                 checked::picture(&body)?;
                 // One that the guest took back meanwhile, as of a window that closed, is none any more.
                 let Some(pages) = self.link.lent_pages(lent.image) else {
                     return Ok(());
                 };
-                if pages.len() as u64 * PAGE != lent.length {
+                if pages.len() as u64 * PAGE != lent.length || lent.image == SCREEN {
                     return Err(format!("the buffer {} is not lent so", lent.image));
                 }
-                let Some(manager) = &mut self.manager else {
-                    return Ok(());
-                };
                 let failed = |why: std::io::Error| format!("lending a picture on: {why}");
                 for page in &pages {
                     self.memory.commit(*page, PAGE).map_err(failed)?;
                 }
-                let lent = Lent::new(self.memory, 0, &pages).map_err(failed)?;
-                manager.says.lend(&lent.to_bytes());
+                let pages = Lent::new(self.memory, 0, &pages).map_err(failed)?;
+                let mut out = locked(&self.out);
+                if let Some(manager) = &mut out.manager {
+                    manager.says.lend(&pages.to_bytes());
+                }
+                out.say([body]);
             }
-            Body::LentBufferGone(_) => checked::picture(&body)?,
-            Body::MemoryFrame(frame) => {
+            Body::LentBufferGone(gone) => {
                 checked::picture(&body)?;
-                if self.manager.is_none() {
+                let mut out = locked(&self.out);
+                out.panes.gone(gone.image);
+                out.say([body]);
+            }
+            Body::MemoryFrame(frame) => {
+                checked::picture(&Body::MemoryFrame(frame.clone()))?;
+                if frame.layers.iter().any(|layer| layer.image == SCREEN) {
+                    return Err("a picture of a buffer that is not lent".to_owned());
+                }
+                let (display_id, number) = (frame.display_id, frame.frame);
+                let mut out = locked(&self.out);
+                let has_manager = out.manager.is_some();
+                match out.panes.captured(frame).filter(|_| has_manager) {
+                    Some(frame) => out.say([frame]),
                     // Nobody reads it, and the guest is not to wait for that.
-                    let taken = MemoryFrameTaken {
-                        display_id: frame.display_id,
-                        frame: frame.frame,
-                    };
-                    let _ = (self.link).send(self.with, encode(Body::MemoryFrameTaken(taken)));
+                    None => {
+                        let taken = MemoryFrameTaken {
+                            display_id,
+                            frame: number,
+                        };
+                        let taken = encode(Body::MemoryFrameTaken(taken));
+                        let _ = self.link.send(self.with, taken);
+                    }
                 }
             }
             Body::GuestSays(_) => {
                 checked::news(&body)?;
                 println!("the guest: {}", told(&body));
-                return Ok(());
             }
-            _ => {
+            body => {
                 checked::news(&body)?;
-                let mut seat = locked(&self.seat);
-                for event in seat.hear(&body) {
-                    input::pointer(self.input, &event, self.screen);
-                }
-            }
-        }
-        if let Body::WindowUpdated(told) = &body {
-            let id = told.window.as_ref().map_or(0, |window| window.task_id);
-            self.windows.insert(id);
-            if self.manager.is_none() && !self.has_failed {
-                match self.begin_manager() {
-                    Ok(manager) => self.manager = Some(manager),
-                    Err(why) => {
-                        println!("the guest's windows are not shown: {why}");
-                        self.has_failed = true;
+                {
+                    let mut seat = locked(&self.seat);
+                    for event in seat.hear(&body) {
+                        input::pointer(self.input, &event, self.glass.size());
                     }
                 }
+                let is_first = matches!(body, Body::WindowUpdated(_))
+                    && locked(&self.out).manager.is_none()
+                    && !self.has_failed;
+                if is_first {
+                    match self.begin_manager() {
+                        Ok(manager) => {
+                            let mut out = locked(&self.out);
+                            (out.manager, out.has_screen) = (Some(manager), false);
+                        }
+                        Err(why) => {
+                            println!("the guest's windows are not shown: {why}");
+                            self.has_failed = true;
+                        }
+                    }
+                }
+                let mut out = locked(&self.out);
+                let frames = out.panes.hear(&body);
+                out.say([body]);
+                out.say(frames);
+                if out.panes.is_empty() {
+                    out.manager = None;
+                }
             }
-        }
-        let gone = match &body {
-            Body::WindowRemoved(gone) => Some(gone.task_id),
-            _ => None,
-        };
-        if let Some(manager) = &mut self.manager {
-            // Its end is heard of by the thread that waits for what it says.
-            manager.says.say(body);
-        }
-        if gone.is_some_and(|gone| self.windows.remove(&gone)) && self.windows.is_empty() {
-            self.manager = None;
         }
         Ok(())
     }
@@ -419,12 +540,25 @@ impl Shown<'_> {
         let closer = manager.closer().map_err(|why| why.to_string())?;
         let is_over = Arc::new(AtomicBool::new(false));
         let (link, with, ends) = (Arc::clone(self.link), self.with, Arc::clone(&is_over));
-        let (seat, input, screen) = (Arc::clone(&self.seat), Arc::clone(self.input), self.screen);
+        let (seat, input, screen) = (
+            Arc::clone(&self.seat),
+            Arc::clone(self.input),
+            self.glass.size(),
+        );
+        let out = Arc::clone(&self.out);
         let thread = std::thread::Builder::new().name("dsw-window-manager".to_owned());
         let waits = thread.spawn(move || {
             while let Ok(heard) = hear(&mut *manager) {
                 match heard {
+                    FromManager::Said(Body::MemoryFrameTaken(taken)) => {
+                        locked(&out).taken(&taken, &link, with);
+                    }
                     FromManager::Said(body) => {
+                        if let Body::RequestFrame(asked) = &body {
+                            let mut out = locked(&out);
+                            let frames = out.panes.wanted(asked.task_id);
+                            out.say(frames);
+                        }
                         if link.send(with, encode(body)).is_err() {
                             break;
                         }
@@ -493,7 +627,7 @@ pub fn tell_starter(how: &Result<(), String>) {
 
 /// How large the guest's screen is: as large as the largest of the host's monitors, which it stands for, whichever of them
 /// a window is on. Every window that fits on one of them fits on it.
-pub fn screen() -> Option<(u32, u32)> {
+fn screen() -> Option<(u32, u32)> {
     let screens = dsx_window::window_monitors::desktop_screens().into_iter();
     let sides = screens.map(|screen| {
         let (left, top, right, bottom) = screen.area;
@@ -513,6 +647,8 @@ mod tests {
     ) {
         let serving = Serving {
             state: Mutex::default(),
+            glass: Arc::new(Glass::new((64, 64))),
+            has_windows: AtomicBool::new(false),
             stop: Stop::new(),
         };
         let (says, heard) = channel();
@@ -530,6 +666,8 @@ mod tests {
         };
         let (first, other) = (asks(7), asks(8));
         assert!(first != 0 && first != other);
+        // The screen is looked at from before the first window on.
+        assert!(serving.glass.lent().is_some());
         let opened = |request_id, error: &str| {
             Body::ProgramOpened(ProgramOpened {
                 request_id,
@@ -565,5 +703,7 @@ mod tests {
         // Nothing comes of an answer that nobody waits for.
         serving.answer(ended(third));
         assert!(heard.try_recv().is_err());
+        serving.looks();
+        assert!(serving.glass.lent().is_none());
     }
 }

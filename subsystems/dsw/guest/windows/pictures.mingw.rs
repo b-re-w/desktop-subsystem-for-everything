@@ -2,7 +2,7 @@
 //! there. A new picture is put there only once the host has read the last one, and until then Windows keeps what is new:
 //! nothing is drawn or copied that nobody would see.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::null;
@@ -139,6 +139,10 @@ pub struct Pictures<F> {
     told_why: bool,
     /// They broke off for the first time, and are to begin anew.
     is_to_begin: bool,
+    /// Windows captures none of these, such as menus. The host has them from the screen then.
+    without: HashSet<Handle>,
+    /// They broke off before.
+    has_broken: bool,
 }
 
 impl<F: Fn(Handle) + Clone + Send + 'static> Pictures<F> {
@@ -150,6 +154,8 @@ impl<F: Fn(Handle) + Clone + Send + 'static> Pictures<F> {
             last_image: 0,
             told_why: false,
             is_to_begin: false,
+            without: HashSet::new(),
+            has_broken: false,
         }
     }
 
@@ -176,8 +182,9 @@ impl<F: Fn(Handle) + Clone + Send + 'static> Pictures<F> {
             }
             stays
         });
+        self.without.retain(|handle| windows.contains_key(handle));
         for (handle, id) in windows {
-            if self.shown.contains_key(&handle) {
+            if self.shown.contains_key(&handle) || self.without.contains(&handle) {
                 continue;
             }
             match self.begin(handle) {
@@ -193,7 +200,10 @@ impl<F: Fn(Handle) + Clone + Send + 'static> Pictures<F> {
                     };
                     self.shown.insert(handle, shown);
                 }
-                Err(why) => self.why(&format!("a window has no picture: {why}"), &mut news),
+                Err(why) => {
+                    self.without.insert(handle);
+                    self.why(&format!("a window has no picture: {why}"), &mut news);
+                }
             }
         }
         if self.shown.is_empty() {
@@ -293,7 +303,7 @@ impl<F: Fn(Handle) + Clone + Send + 'static> Pictures<F> {
                 let buffers = shown.into_values().filter_map(|shown| shown.buffer);
                 news.extend(buffers.map(|buffer| gone(&buffer)));
                 self.drawer = None;
-                self.is_to_begin = !self.told_why;
+                self.is_to_begin = !std::mem::replace(&mut self.has_broken, true);
                 self.why(&format!("a picture broke off: {why}"), &mut news);
             }
         }

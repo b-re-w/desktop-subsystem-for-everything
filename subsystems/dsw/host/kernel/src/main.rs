@@ -65,6 +65,9 @@
 
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 mod devices;
+#[cfg(all(target_arch = "x86_64", windows))]
+#[path = "glass.mingw.rs"]
+mod glass;
 mod got;
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 mod heard;
@@ -77,6 +80,9 @@ mod input;
 mod inside;
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 mod news;
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+#[cfg_attr(not(windows), allow(dead_code))]
+mod panes;
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 mod picture;
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
@@ -307,7 +313,7 @@ impl Disk for NoDisk {
 type Serving = Option<std::sync::Arc<serve::Serving>>;
 /// Nobody has the guest's windows shown on another host yet.
 #[cfg(not(all(target_arch = "x86_64", windows)))]
-type Serving = ();
+type Serving = Option<std::convert::Infallible>;
 
 /// Waits for the programs that want something of the guest, when that is asked for.
 fn serving(asked: &Asked) -> Result<Serving, String> {
@@ -323,7 +329,7 @@ fn serving(asked: &Asked) -> Result<Serving, String> {
     #[cfg(not(all(target_arch = "x86_64", windows)))]
     match asked.serve {
         true => Err("this host does not show the guest's windows yet".to_owned()),
-        false => Ok(()),
+        false => Ok(None),
     }
 }
 
@@ -457,18 +463,6 @@ fn once<D: Disk>(
     )
 }
 
-/// How large the guest's screen is, where its windows are shown.
-#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
-fn size(serving: &Serving) -> Option<(u32, u32)> {
-    #[cfg(windows)]
-    return serving.as_ref().and_then(|_| serve::screen());
-    #[cfg(not(windows))]
-    {
-        let () = serving;
-        None
-    }
-}
-
 /// How often a run with an end says where it stands.
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 const LOOKS: u64 = 10;
@@ -552,10 +546,13 @@ fn run(
     let (says, hears) = std::sync::mpsc::channel();
     // The programs that were there at a look. One that is gone at the end was perhaps what mattered.
     let mut seen = std::collections::HashSet::new();
-    let picture = match size(serving) {
-        Some(size) => picture::Picture::new(size, asked.picture.is_some()),
+    #[cfg(windows)]
+    let picture = match serving {
+        Some(serving) => picture::Picture::behind(&serving.glass, asked.picture.is_some()),
         None => picture::Picture::default(),
     };
+    #[cfg(not(windows))]
+    let (picture, _) = (picture::Picture::default(), serving);
     let mut stands = |ran: &Ran| {
         let Ended::Stopped(_, standing) = &ran.ended else {
             return true;
@@ -661,7 +658,7 @@ fn run(
             threads.spawn(|| {
                 #[cfg(windows)]
                 if let Some(serving) = serving {
-                    return serving.serve(&link, memory, &input, screen);
+                    return serving.serve(&link, memory, &input);
                 }
                 news::hear(&link, memory, &pictures)
             });
