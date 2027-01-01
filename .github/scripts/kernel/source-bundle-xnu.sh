@@ -72,9 +72,9 @@ XNU, its changes, libpthread, hfs, availability and mig are under the Apple Publ
 (xnu/APPLE_LICENSE), and each other folder has its own licence in it. To build the kernel on Linux on
 x86_64, with what the first lines of dsx/kernel/xnu/build.sh name:
 
-    DSX_XNU_TYPES_NOT_KEPT_APART=1 bash dsx/kernel/xnu/build.sh kernel
+    DSX_XNU_LLVM="\$(bash dsx/kernel/xnu/clang/build.sh clang | tail -1)" bash dsx/kernel/xnu/build.sh kernel
 
-It gets the same commits from the addresses above, makes xnu/ of them again, and says where the kernel
+The first of the two makes the compiler, which takes long once. The other gets the same commits from the addresses above, makes xnu/ of them again, and says where the kernel
 is. That goes in the place of the dsg-xnu beside DSG's programs.
 README
 } > "$stage/README"

@@ -58,14 +58,14 @@ jobs:
   kernel:
     name: Build the kernel (x86_64)
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    # The compiler takes most of it, when its cache is empty.
+    timeout-minutes: 240
     env:
       DSX_XNU_WORK: ${{ github.workspace }}/.scratch/xnu/work
       DSX_XNU_KEEP_GOING: ${{ inputs.keep_going && '1' || '' }}
       DSX_XNU_UNDEFINED: ${{ inputs.list_undefined && 'list' || '' }}
-      # Ubuntu's clang cannot describe types to the kernel. This kernel only starts and stops, and
-      # says at its start that it lacks the protection.
-      DSX_XNU_TYPES_NOT_KEPT_APART: "1"
+      # Ubuntu's clang cannot describe types to the kernel, which keeps them apart in its heap.
+      DSX_XNU_LLVM: ${{ github.workspace }}/.scratch/xnu/clang/bin
       CCACHE_DIR: ${{ github.workspace }}/.scratch/xnu/ccache
       CCACHE_COMPILERCHECK: content
     steps:
@@ -79,7 +79,35 @@ jobs:
       - name: Install the tools
         run: |
           bash .github/scripts/ci/apt-update.sh -q
-          sudo apt-get install -y -q clang-20 lld-20 llvm-20 ccache tcsh bison flex m4 unifdef perl gawk
+          sudo apt-get install -y -q clang-20 lld-20 llvm-20 ccache tcsh bison flex m4 unifdef perl gawk cmake ninja-build
+
+      # It is built once for each of its own revisions, which takes longer than all the rest here.
+      - name: Restore the kernel's compiler
+        id: clang
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            .scratch/xnu/clang/bin
+            .scratch/xnu/clang/lib
+            .scratch/xnu/clang/licences
+            .scratch/xnu/clang/made
+          key: dsg-kernel-clang-${{ hashFiles('dsx/kernel/xnu/clang/build.sh', 'dsx/kernel/xnu/revision') }}
+
+      - name: Build the kernel's compiler
+        run: |
+          bash dsx/kernel/xnu/clang/build.sh .scratch/xnu/clang
+          rm -rf .scratch/xnu/clang/work
+
+      - name: Keep the kernel's compiler
+        if: steps.clang.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            .scratch/xnu/clang/bin
+            .scratch/xnu/clang/lib
+            .scratch/xnu/clang/licences
+            .scratch/xnu/clang/made
+          key: ${{ steps.clang.outputs.cache-primary-key }}
 
       - name: Check the tool that makes the image
         run: uv run --no-project python dsx/kernel/xnu/tests/macho_to_elf_test.py
