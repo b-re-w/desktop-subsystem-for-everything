@@ -549,7 +549,10 @@ mod tests {
     fn fr46_arguments_are_quoted_as_the_c_runtime_splits_them() {
         assert_eq!(quote_argument("plain"), "plain");
         assert_eq!(quote_argument(""), "\"\"");
-        assert_eq!(quote_argument(r"%ProgramFiles%\a.exe"), r#""%ProgramFiles%\a.exe""#);
+        assert_eq!(
+            quote_argument(r"%ProgramFiles%\a.exe"),
+            r#""%ProgramFiles%\a.exe""#
+        );
         assert_eq!(quote_argument(r#"a "b""#), r#""a \"b\"""#);
         assert_eq!(quote_argument(r"C:\a b\"), r#""C:\a b\\""#);
     }

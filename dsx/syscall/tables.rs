@@ -268,6 +268,15 @@ impl<F: Format> Tables<F> {
         (entry != 0).then(|| F::leads_to(entry))
     }
 
+    /// What each level's entry for `guest` is, as far as they go.
+    #[cfg(feature = "counts")]
+    pub fn entries(&self, guest: u64) -> Vec<u64> {
+        (self.way(guest).into_iter().zip(COVERS))
+            .filter_map(|(table, covers)| Some(self.entry(table?, guest, covers)))
+            .map(|entry| entry.load(Ordering::SeqCst))
+            .collect()
+    }
+
     /// The last table for `guest`, with every table missing on the way there made. `attach` puts
     /// the memory of new tables at their place in the compartment.
     fn last<E>(

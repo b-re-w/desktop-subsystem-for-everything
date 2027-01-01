@@ -586,6 +586,8 @@ pub fn repeated(_channel: &Channel, _thread: &Thread<'_>, _exit: &Exit) {
     #[cfg(all(feature = "settle-dump", target_arch = "x86_64"))]
     {
         use dsx_syscall::channel::counts::Work;
+        // The kernel's code may leave in the middle of a touch, so any exit counts.
+        again(_thread, _exit);
         if !matches!(_exit, Exit::Memory { write: true, .. } | Exit::Touched) {
             return;
         }
@@ -597,6 +599,28 @@ pub fn repeated(_channel: &Channel, _thread: &Thread<'_>, _exit: &Exit) {
             _channel.did(work, 1);
             _channel.did(bytes, left);
         }
+    }
+}
+
+/// Says once what there is of a page that the calling thread touches again and again at one instruction.
+#[cfg(all(feature = "settle-dump", target_arch = "x86_64"))]
+fn again(thread: &Thread<'_>, exit: &Exit) {
+    const OFTEN: u32 = 100;
+    thread_local! {
+        static LAST: std::cell::Cell<([u64; 2], u32)> = const { std::cell::Cell::new(([0; 2], 0)) };
+    }
+    let Some(now) = thread.touched_last() else {
+        return;
+    };
+    let (last, times) = LAST.get();
+    let times = if now == last { times + 1 } else { 1 };
+    LAST.set((now, times));
+    if times == OFTEN {
+        let [address, at] = now;
+        eprintln!(
+            "the code at {at:#x} touched {address:#x} {times} times in a row, and left now with {exit:?}: {}",
+            thread.touches_again(address)
+        );
     }
 }
 

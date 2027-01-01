@@ -1121,6 +1121,25 @@ impl Thread<'_> {
         )
     }
 
+    /// The address that the thread touched last, and where its code was, by its slot.
+    #[cfg(feature = "counts")]
+    pub fn touched_last(&self) -> Option<[u64; 2]> {
+        // SAFETY: the slot is there as long as the compartment, and the thread's code does not run.
+        let slot = self.slot.map(|slot| unsafe { slot.read_volatile() })?;
+        Some([slot.address, slot.ip])
+    }
+
+    /// All there is to say of a thread that touches `guest` again and again.
+    #[cfg(feature = "counts")]
+    pub fn touches_again(&self, guest: u64) -> String {
+        format!(
+            "{}\n{}\nits last ways, the oldest first:\n{}",
+            self.compartment.host.said_of(guest),
+            self.stuck(),
+            host::trace::said()
+        )
+    }
+
     /// As [`Thread::run`], for a thread whose calls go to the kernel's code in the compartment.
     ///
     /// A stop on the way in or out is told where the thread's own code would go on, by its slot. One

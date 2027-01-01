@@ -823,6 +823,23 @@ impl<H: Hypervisor> Compartment<H> {
         Ok(Some(true))
     }
 
+    /// What the tables say of `guest`, and what is attached where they lead: for a report of a thread that
+    /// touches it again and again.
+    #[cfg(feature = "counts")]
+    #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+    pub(crate) fn said_of(&self, guest: u64) -> String {
+        let ways = self.ways();
+        let (entries, leads) = (ways.tables.entries(guest), ways.tables.leads(guest));
+        let regions = self.regions();
+        let region = leads.and_then(|at| regions.range(..=at).next_back());
+        let region = region.map(|(start, it)| (start, it.len, it.write, it.there, it.sparse));
+        format!(
+            "entries {entries:#x?}, {} hidden, leads to {leads:#x?}, in (start, length, write, there, \
+             sparse) {region:x?}",
+            ways.hidden.len()
+        )
+    }
+
     /// The first bytes of the instruction at `guest`, where they are in one page that is attached.
     #[cfg(feature = "counts")]
     #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
