@@ -53,6 +53,7 @@ use windows_sys::Win32::System::JobObjects::{
 use windows_sys::Win32::System::Memory::{
     MapViewOfFile, UnmapViewOfFile, FILE_MAP_READ, MEMORY_MAPPED_VIEW_ADDRESS,
 };
+use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD};
 use windows_sys::Win32::System::RemoteDesktop::{
     WTSEnumerateSessionsW, WTSFreeMemory, WTSQueryUserToken, WTSSESSION_NOTIFICATION,
     WTS_SESSION_INFOW,
@@ -954,6 +955,12 @@ unsafe extern "system" fn begins(_: u32, _: *mut PWSTR) {
     }
     // No start of the system waits for the host's answer.
     is(status, SERVICE_RUNNING);
+    // Nobody logs on in the first start. What it runs makes the account and has the system start again, and both asking for
+    // that at the same time would be in each other's way.
+    if is_first_start() {
+        is(status, SERVICE_STOPPED);
+        return;
+    }
     // The first start has done this already, unless the user chose the name later, or another one.
     match settle() {
         Ok(false) => {}
@@ -977,7 +984,51 @@ unsafe extern "system" fn begins(_: u32, _: *mut PWSTR) {
     is(status, SERVICE_STOPPED);
 }
 
+/// Whether this is the start in which Windows still makes what each computer has of its own.
+fn is_first_start() -> bool {
+    let (mut number, mut len) = (0u32, size_of::<u32>() as u32);
+    // SAFETY: names that end with a zero, and room for a number of the size said.
+    let read = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            w!(r"SYSTEM\Setup"),
+            w!("SystemSetupInProgress"),
+            RRF_RT_REG_DWORD,
+            null_mut(),
+            (&raw mut number).cast(),
+            &mut len,
+        )
+    };
+    read == NO_ERROR && number != 0
+}
+
+/// Has the system start again at the end of the first start.
+fn start_anew() {
+    /// How long Windows has for it. Nobody is logged on then, and nothing but its own services is there to end.
+    const ENDS: Duration = Duration::from_secs(60);
+    /// The kernel's own number for a start that follows.
+    const REBOOT: u32 = 1;
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtShutdownSystem(action: u32) -> i32;
+    }
+    if let Err(why) = end_system(true) {
+        log(&format!(
+            "Windows does not start again after its first start: {why}"
+        ));
+    } else {
+        std::thread::sleep(ENDS);
+        log("Windows did not start again after its first start, and the kernel is asked to");
+    }
+    // This process ends with the system. Where it goes on, nobody could ever log on in this start.
+    // SAFETY: a number, and the right for it was asked for above.
+    unsafe { NtShutdownSystem(REBOOT) };
+}
+
 pub fn run() {
+    if std::env::args().nth(1).as_deref() == Some("anew") {
+        return start_anew();
+    }
     // What the first start runs before anybody can log on.
     if std::env::args().nth(1).as_deref() == Some("first") {
         match settle() {
