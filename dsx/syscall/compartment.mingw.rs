@@ -2931,6 +2931,39 @@ mod tests {
         );
     }
 
+    /// The same for a page that the thread read before, which the processor then has as one to read: with bytes
+    /// that the host wrote there, and as the host gives a new one.
+    #[test]
+    fn x_fr33_a_write_to_a_page_that_was_read_goes_on_once_the_page_may_be_written() {
+        // mov rcx, [rax]; mov [rax], rbx; ud2
+        const PROGRAM: &[u8] = &[0x48, 0x8B, 0x08, 0x48, 0x89, 0x18, 0x0F, 0x0B];
+        for written in [true, false] {
+            with_door(&notes_the_touch(), PROGRAM, |compartment, thread, _, _| {
+                let mut page = Pages::new(PAGE as usize);
+                if written {
+                    page.bytes_mut()[8] = 7;
+                }
+                let memory = page.bytes_mut().as_mut_ptr();
+                let give = |access| {
+                    // SAFETY: the page is taken away again before it goes.
+                    unsafe { compartment.attach(TOUCHED_AT, memory, PAGE as usize, access) }
+                        .unwrap();
+                };
+                give(Access::READ);
+                let mut before = thread.frame().unwrap();
+                (before[0], before[3], before[17]) = (TOUCHED_AT + 8, 3, 0x4D7);
+                thread.set_frame(&before).unwrap();
+                thread.hears_touches(true);
+                assert_eq!(thread.run().unwrap(), Exit::Touched, "written {written}");
+                give(Access::READ_WRITE);
+                assert_eq!(thread.run().unwrap(), RETURNED, "written {written}");
+                // SAFETY: a byte of the page, which nobody writes to now.
+                assert_eq!(unsafe { memory.add(8).read_volatile() }, 3);
+                compartment.detach(TOUCHED_AT, PAGE as usize).unwrap();
+            });
+        }
+    }
+
     /// Only a touch of a page that is not there and a write go to the kernel's code. The host is told of the others,
     /// and the thread goes on where it was once it has what it touched.
     #[test]

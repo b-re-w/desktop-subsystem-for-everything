@@ -33,6 +33,59 @@ const CODE: u64 = 0;
 const SHARED: u64 = PAGE;
 const COPY: u64 = 2 * PAGE;
 
+/// A kernel that gives a program a new page of zeros for a read has it written at the same place later.
+#[test]
+fn x_fr2_a_page_that_was_read_first_is_written_where_it_is() {
+    let Some(_turn) = hypervisor() else { return };
+    // mov al, [DATA_AT]; inc al; mov [DATA_AT], al; syscall
+    let code = [
+        0x8A, 0x04, 0x25, 0x00, 0x00, 0x60, 0x00, 0xFE, 0xC0, 0x88, 0x04, 0x25, 0x00, 0x00, 0x60,
+        0x00, 0x0F, 0x05,
+    ];
+    let pool = Arc::new(Pool::create(16 * PAGE).unwrap());
+    pool.commit(0, 3 * PAGE).unwrap();
+    pool.write(CODE, &code).unwrap();
+    let code = Change::Map {
+        guest: CODE_AT,
+        pages: 1,
+        at: CODE,
+        access: Access::READ_EXECUTE,
+    };
+    let own = |access| Change::MapOwn {
+        guest: DATA_AT,
+        pages: 1,
+        at: COPY,
+        own: COPY,
+        access,
+    };
+    let pools = |access| Change::Map {
+        guest: DATA_AT,
+        pages: 1,
+        at: SHARED,
+        access,
+    };
+    let cases: [(&str, &dyn Fn(Access) -> Change); 2] =
+        [("its own page", &own), ("a page of the pool", &pools)];
+    let wrong: Vec<String> = (cases.iter())
+        .filter_map(|(what, page)| {
+            let compartment = Compartment::new(SyscallTrap::Target).unwrap();
+            let mut space = AddressSpace::new(pool.clone());
+            (space.apply(&compartment, [code, page(Access::READ)])).unwrap();
+            let mut thread = compartment.thread(CODE_AT, CODE_AT + 0x800).unwrap();
+            let write = Exit::Memory {
+                address: DATA_AT,
+                write: true,
+                execute: false,
+            };
+            assert_eq!(thread.run().unwrap(), write, "{what}");
+            (space.apply(&compartment, [page(Access::READ_WRITE)])).unwrap();
+            let left = thread.run().unwrap();
+            (left != Exit::Syscall).then(|| format!("{what}: {left:?}"))
+        })
+        .collect();
+    assert!(wrong.is_empty(), "the write did not go on: {wrong:?}");
+}
+
 #[test]
 fn fr48_a_write_to_a_shared_page_lands_in_a_private_copy() {
     let Some(_turn) = hypervisor() else { return };
