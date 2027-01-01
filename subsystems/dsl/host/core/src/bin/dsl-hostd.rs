@@ -241,7 +241,9 @@ fn run_all(
     let kernels = Arc::new(Kernels::default());
     let looking = {
         let kernels = Arc::clone(&kernels);
-        Arc::new(Looking::new(move |kernel| kernels.let_go(kernel)))
+        Arc::new(Looking::telling(move |kernel, is_looked_at| {
+            kernels.looked_at(kernel, is_looked_at);
+        }))
     };
     let stop: Arc<dyn Fn() + Send + Sync> = {
         let (session, kernels) = (Arc::clone(&session), Arc::clone(&kernels));
