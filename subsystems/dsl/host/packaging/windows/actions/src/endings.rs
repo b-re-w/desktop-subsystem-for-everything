@@ -7,7 +7,7 @@
 use std::path::Path;
 
 use dsx_process::told_ends::{keep, Kept};
-use dsx_setup::endings;
+use dsx_process::endings;
 
 /// The program each process of a distribution runs as, and the one that is started before its end.
 pub const PROGRAM: &str = "dsl-process.exe";
