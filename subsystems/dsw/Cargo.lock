@@ -698,6 +698,7 @@ dependencies = [
  "block2",
  "dsx-base",
  "dsx-files",
+ "dsx-guest-windows",
  "dsx-hal",
  "dsx-process",
  "dsx-protocol",

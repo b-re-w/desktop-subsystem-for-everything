@@ -5,7 +5,7 @@
 //! renderer, which copies each frame into a texture of the app's window. The renderer numbers the
 //! windows by itself, from a few ([`Tasks::renderer_displays`]): here is which window each is.
 //!
-//! [`Tasks::renderer_displays`]: super::tasks::Tasks::renderer_displays
+//! [`Tasks::renderer_displays`]: dsx_window::guest_tasks::Tasks::renderer_displays
 
 use std::collections::HashMap;
 use std::os::windows::io::OwnedHandle;
@@ -32,9 +32,9 @@ use dsx_transport::{Listener, Stop};
 use dsx_window::compositor::frame_display::{holds_no_secure_layer, task_display};
 use dsx_window::compositor::frames::{DisplaySink, FrameRouter};
 use dsx_window::compositor::hosts::RemoteWindow;
+use dsx_window::guest_tasks::RendererDisplay;
 
 use super::names::{self, RENDERER};
-use super::tasks::RendererDisplay;
 use crate::channels::{self, Caller};
 
 static NAMES: Names = Names { program: "dsl-gfx" };

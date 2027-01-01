@@ -13,9 +13,13 @@
 //! - [`drag`]: files and text an app drags out of its window onto the host.
 //! - [`guest_model`]: what one guest gives the window layer, its name, its display's numbers
 //!   and the facts about its apps.
+//! - [`guest_tasks`]: the windows of guests whose system has windows of its own, as this layer's tasks:
+//!   which is which, where each is, and what the guest hears of what the user does.
 //! - [`ime`]: text input through the host's input method in a task's window.
 //! - [`input`]: what the mouse, a finger or a pen does in a task's window, as the guest task
 //!   receives it.
+//! - [`input_link`]: what the user does in the windows, on its way from the programs that have them to
+//!   the window manager.
 //! - [`keys`]: key input in a task's window, as the guest task receives it.
 //! - [`key_map`]: a user's map of keys, mouse buttons and controller buttons to touches on a
 //!   game's window, its profiles, its file and its editor.
@@ -27,6 +31,7 @@
 //!   on the CPU.
 //! - [`key_map_windows`]: what every host's window code does with the key maps of its task
 //!   windows.
+//! - [`lent_pictures`]: the pictures of such a guest's windows, in memory that the guest lends.
 //! - [`links`]: opens the web links of a guest's programs in the user's default browser.
 //! - [`media`]: what a window's media buttons show of an app's media session, and what they
 //!   ask of it.
@@ -82,8 +87,10 @@ pub mod flyout;
 pub mod foreground;
 pub mod gestures;
 pub mod guest_model;
+pub mod guest_tasks;
 pub mod ime;
 pub mod input;
+pub mod input_link;
 pub mod key_map;
 pub mod key_map_follow;
 pub mod key_map_hud;
@@ -92,6 +99,7 @@ pub mod key_map_overlay;
 pub mod key_map_theme;
 pub mod key_map_windows;
 pub mod keys;
+pub mod lent_pictures;
 pub mod links;
 pub mod media;
 pub mod notice;

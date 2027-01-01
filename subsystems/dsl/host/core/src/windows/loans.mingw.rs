@@ -12,6 +12,7 @@ use dsx_memory::{Borrowed, Lent};
 use dsx_process::link_listener::Carries;
 use dsx_transport::accept_wait::{accept_each, Hold};
 use dsx_transport::Stop;
+use dsx_window::lent_pictures::Pages;
 use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
 use windows_sys::Win32::System::Memory::{
     VirtualQuery, MEMORY_BASIC_INFORMATION, MEM_COMMIT, PAGE_GUARD, PAGE_NOACCESS,
@@ -19,7 +20,6 @@ use windows_sys::Win32::System::Memory::{
 use windows_sys::Win32::System::ProcessStatus::GetMappedFileNameW;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessId, WaitForSingleObject};
 
-use super::memory::Pages;
 use crate::channels::{self, Caller};
 
 /// The processes of the kernels whose connections this program was handed. Each is held open, so

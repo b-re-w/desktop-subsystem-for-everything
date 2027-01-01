@@ -25,12 +25,12 @@ use dsx_window::compositor::log::{note, use_log_names, CompositorLogger};
 use dsx_window::compositor::present::WindowLooks;
 use dsx_window::compositor::window_tasks::WindowTasks;
 use dsx_window::input::InputEvent;
+use dsx_window::input_link;
 use dsx_window::scheduling;
 use dsx_window::ui_automation::TreeLooks;
 use windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
 
 use super::drags::{self, Over};
-use super::input_link;
 use super::names::{self, APP_WINDOW_LOG, WINDOW_NAMES};
 use super::tasks::{GUEST, KEY_MAPS};
 use crate::layout;

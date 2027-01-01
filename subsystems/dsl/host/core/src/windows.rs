@@ -26,12 +26,8 @@ pub mod guests;
 #[path = "windows/handed.mingw.rs"]
 mod handed;
 #[cfg(windows)]
-mod input_link;
-#[cfg(windows)]
 #[path = "windows/loans.mingw.rs"]
 mod loans;
-#[cfg(windows)]
-mod memory;
 #[cfg(windows)]
 #[path = "windows/names.mingw.rs"]
 pub mod names;

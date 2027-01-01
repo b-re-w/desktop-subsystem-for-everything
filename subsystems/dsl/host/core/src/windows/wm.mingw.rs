@@ -45,8 +45,11 @@ use dsx_window::compositor::manager_start::{
 use dsx_window::compositor::memory_frames::MemoryFrame;
 use dsx_window::compositor::resize_queue::{next_batch, DrawnFrames, ResizeQueue};
 use dsx_window::compositor::window_hosts::PACKAGE_ARGUMENT;
+use dsx_window::guest_tasks::{picture_of, told_monitors};
 use dsx_window::input::seat_keys::SeatInput;
 use dsx_window::input::{InputEvent, PointerAction};
+use dsx_window::input_link;
+use dsx_window::lent_pictures::{self, Frame, Pictures};
 use dsx_window::scheduling;
 use dsx_window::tasks::TaskRequest;
 use dsx_window::window_monitors::{desktop_screens, monitors_may_have_changed, MonitorWindows};
@@ -68,9 +71,7 @@ use super::drag::{Drag, Place, Told};
 use super::drags::{answer, Content, PATIENCE};
 use super::guests::{self, Guest, GuestEvent, Hears};
 use super::handed::{taken, windows_open, Calls, Handed, Taken};
-use super::input_link;
 use super::loans::{Kernels, Loan, Loans};
-use super::memory::{self, Frame, Pictures};
 use super::names::{self, MANAGER_LOG, STATE_ARGUMENT, WINDOW_NAMES};
 use super::paths::Paths;
 use super::renderers::{textures_on, Renderers};
@@ -581,7 +582,7 @@ fn say_monitors() {
     HEARING.with(|door| {
         if let Some(door) = &*door.borrow() {
             // The guests place their menus: this host says where every window is.
-            let told = tasks::told_monitors(&desktop_screens(), false);
+            let told = told_monitors(&desktop_screens(), false);
             door.tell(Event::Monitors(told));
         }
     });
@@ -1068,31 +1069,31 @@ impl Manager {
     fn pictures(
         &mut self,
         guest: u32,
-        change: impl FnOnce(&mut Pictures<Loan>) -> Vec<memory::Do<Loan>>,
+        change: impl FnOnce(&mut Pictures<Loan>) -> Vec<lent_pictures::Do<Loan>>,
     ) {
         let Some(peer) = self.peers.get_mut(&guest) else {
             return;
         };
         for one in change(&mut peer.pictures) {
             match one {
-                memory::Do::Taken(image) => {
+                lent_pictures::Do::Taken(image) => {
                     (peer.guest).tell(Body::LentBufferTaken(LentBufferTaken { image }));
                 }
-                memory::Do::Read { display, frame } => {
+                lent_pictures::Do::Read { display, frame } => {
                     let taken = MemoryFrameTaken {
                         display_id: display,
                         frame,
                     };
                     peer.guest.tell(Body::MemoryFrameTaken(taken));
                 }
-                memory::Do::Draw(frame) => {
+                lent_pictures::Do::Draw(frame) => {
                     let window = self.tasks.place(frame.display as i32);
                     let band = window.map_or(0, |(_, _, band)| band);
                     if let Some(drawer) = self.drawers.get(&frame.display) {
                         let _ = drawer.send((frame, band));
                     }
                 }
-                memory::Do::Say(what) => {
+                lent_pictures::Do::Say(what) => {
                     eprintln!("dsl-wm: {}: {what}", peer.guest.distribution);
                 }
             }
@@ -1194,7 +1195,7 @@ impl Manager {
                     let told = drag.cancelled();
                     return self.drag_tells(told);
                 };
-                if let Some(picture) = offer.icon.and_then(tasks::picture_of) {
+                if let Some(picture) = offer.icon.and_then(picture_of) {
                     let look = PointerLook::Image(picture.into());
                     self.word(from, WindowWord::Pointer(look));
                 }

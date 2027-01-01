@@ -11,12 +11,12 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::compositor::frame_damage::DamageRect;
+use crate::compositor::memory_frames::{MemoryLayer, PixelOrder, Turn};
 use dsx_guest_windows::types::{
     LentBuffer, LentBufferGone, MemoryFrame as ToldFrame, MemoryLayer as ToldLayer,
 };
 use dsx_protocol::control::Rect;
-use dsx_window::compositor::frame_damage::DamageRect;
-use dsx_window::compositor::memory_frames::{MemoryLayer, PixelOrder, Turn};
 
 /// The most pixels a window or a buffer has on a side. No GPU has a larger texture.
 const MOST_PIXELS: u32 = 16_384;
