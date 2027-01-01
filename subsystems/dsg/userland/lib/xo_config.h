@@ -8,6 +8,7 @@
 #define LIBXO_TEXT_ONLY 1
 #define HAVE_LANGINFO_H 1
 #define HAVE_CTYPE_H 1
+#define HAVE_DLFCN_H 1
 #define HAVE_ERRNO_H 1
 #define HAVE_STDIO_H 1
 #define HAVE_STDLIB_H 1

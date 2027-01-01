@@ -8,7 +8,7 @@ import re
 import shutil
 
 from builder import Unit
-from libraries import PRIVATE
+from libraries import OWN, PRIVATE
 
 BISON = "bison"
 
@@ -45,8 +45,10 @@ DEFINES = {
 }
 NEEDS = {
     "df": "util xo", "wc": "xo", "dd": "util", "du": "util", "ls": "util ncurses",
-    "truncate": "util", "split": "util", "tail": "util",
+    "locale": "c++", "truncate": "util", "split": "util", "tail": "util",
 }
+# Compiled with the public headers alone: a private one has a macro with the name of a word of its own (BSD).
+PUBLIC = {"stty"}
 # Another name of a tool, which it looks at.
 NAMES = {
     "bin/[": "test", "usr/bin/egrep": "grep", "usr/bin/fgrep": "grep", "usr/bin/od": "hexdump",
@@ -70,7 +72,7 @@ class Programs:
         self.made = builder.obj / "made"
         self.system = str(builder.root / "usr/lib/libSystem.B.dylib")
         self.tree = f"-Wl,-syslibroot,{builder.root}"
-        self.libraries = {}
+        self.libraries = {"c++": [str(builder.root / f"usr/lib/lib{name}.dylib") for name in ("c++.1", "c++abi")]}
 
     def project(self, name, target):
         from pbxproj import Project
@@ -121,11 +123,15 @@ exec "${{command[@]}}" -ffile-prefix-map={self.b.work}= "$@"
         return into
 
     def ncurses(self):
+        # The programs of its build that run on this computer read the same headers, which say since when
+        # macOS has each function.
+        unsaid = self.made / "no_availability.h"
+        unsaid.write_text("".join(f"#define __{name}_AVAILABLE(...)\n" for name in ("OSX", "IOS", "TVOS", "WATCHOS")))
         folder = self.configured("ncurses", self.src / "ncurses/ncurses", [
             "--enable-widec", "--with-normal", "--without-shared", "--without-debug", "--without-ada",
             "--without-cxx", "--without-cxx-binding", "--without-manpages", "--without-progs",
             "--without-tests", "--without-gpm", "--without-dlsym", "--disable-mixed-case",
-            "--disable-db-install", "--disable-stripping", "--with-build-cc=cc",
+            "--disable-db-install", "--disable-stripping", "--with-build-cc=cc", f"--with-build-cppflags=-include {unsaid}",
             "--with-default-terminfo-dir=/usr/share/terminfo", "--with-terminfo-dirs=/usr/share/terminfo",
         ], {"BUILD_CC": "cc"}, [["-C", "include"], ["-C", "ncurses"]])
         if folder is None:
@@ -183,7 +189,7 @@ exec "${{command[@]}}" -ffile-prefix-map={self.b.work}= "$@"
                     return
                 folders.add(path.parent)
                 path = parser
-            elif path.suffix not in (".c", ".m"):
+            elif path.suffix not in (".c", ".cc", ".m"):
                 continue
             folders.add(path.parent)
             units.append(Unit(path, flags))
@@ -197,9 +203,11 @@ exec "${{command[@]}}" -ffile-prefix-map={self.b.work}= "$@"
             if "ncurses" not in self.libraries:
                 return
             includes += ["-I", str(self.headers)]
+        for unit in units:
+            unit.flags += ["-std=gnu++20"] if unit.source.suffix == ".cc" else ["-std=gnu17"]
         objects = self.b.compile(f"tool-{name}", units, [
-            "-Os", "-std=gnu17", "-fno-common", "-D__FBSDID=__RCSID", "-D_DARWIN_USE_64_BIT_INODE",
-            *DEFINES.get(name, []), *includes, *PRIVATE])
+            "-Os", "-fno-common", "-D__FBSDID=__RCSID", "-D_DARWIN_USE_64_BIT_INODE",
+            *DEFINES.get(name, []), *includes, *(OWN if name in PUBLIC else PRIVATE)])
         libraries = [part for need in NEEDS.get(name, "").split() for part in self.libraries.get(need, [])]
         self.b.link(f"tool-{name}", objects, self.root / where / name, [
             self.tree, "-Wl,-dead_strip", "-Wl,-undefined,error", *libraries, self.system])

@@ -41,6 +41,13 @@ def notices(folder):
     return found
 
 
+def refers_to_apples(folder):
+    """Whether files of it say that they are under Apple's licence, whose text their repository may lack."""
+    return any(APPLE in path.read_text(encoding="utf-8", errors="replace")
+               for path in folder.rglob("*")
+               if path.is_file() and path.suffix in CODE and ".git" not in path.parts)
+
+
 def text_of(name, folder):
     """All of one source's licences, or nothing when it names none."""
     parts = [path.read_text(encoding="utf-8", errors="replace").strip()
@@ -59,6 +66,8 @@ def write(src, pins, into):
     unnamed = []
     for folder in sorted(path for path in src.iterdir() if path.is_dir()):
         text = text_of(folder.name, folder)
+        if not text and refers_to_apples(folder):
+            text = (src / "xnu/APPLE_LICENSE").read_text(encoding="utf-8", errors="replace")
         if not text:
             unnamed.append(folder.name)
             continue

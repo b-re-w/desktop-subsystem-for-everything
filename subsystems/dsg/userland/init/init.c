@@ -19,6 +19,7 @@
 #include <sys/fsctl.h>
 #include <sys/mount.h>
 #include <sys/reboot.h>
+#include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -70,7 +71,7 @@ static const char *asked(const char *name)
 static bool mount_data(const char *disk)
 {
 	char device[64], raw[64];
-	struct hfs_mount_args how = { .fspec = device, .hfs_mask = ACCESSPERMS };
+	struct hfs_mount_args how = { .fspec = device, .hfs_mask = S_IRWXU | S_IRWXG | S_IRWXO };
 	struct statfs now;
 	uint64_t blocks = 0, size;
 	uint32_t block = 0;

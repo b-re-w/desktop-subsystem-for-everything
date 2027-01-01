@@ -638,7 +638,8 @@ class Libraries:
     def crypto(self):
         """The layer with the names of Apple's library, and the digests of BearSSL that it calls."""
         root = self.src / "bearssl"
-        own = ["-I", str(root / "inc")]
+        # dyld has none of the C library's functions that check how long a copy is.
+        own = ["-I", str(root / "inc"), "-D_FORTIFY_SOURCE=0"]
         return [self.own("crypto.c", *own)] + [
             Unit(root / "src" / name, [*own, "-I", str(root / "src"), "-DBR_SSE2=0"])
             for name in ("hash/sha1.c", "hash/sha2small.c", "hash/sha2big.c", "codec/dec32be.c",
