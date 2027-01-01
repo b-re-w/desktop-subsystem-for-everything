@@ -37,6 +37,11 @@ iig_revision=28010c688caab7eb5400b9c98faa5b1e538e0108
 minidarwin_url=https://github.com/microlift/minidarwin
 minidarwin_revision=c24dc8e6cab92eee154b9604f406887f16a292df
 
+# The compiler that describes types to the kernel (clang/build.sh), of the version that Ubuntu has:
+# 20.1.8. Apache-2.0 with LLVM exceptions. Its change is minidarwin's.
+clang_url=https://github.com/llvm/llvm-project
+clang_revision=87f0227cb60147a26a1eeb4fb06e3b505e9c7261
+
 # The cryptography the kernel calls, in place of Apple's corecrypto (crypto/).
 bearssl_url=https://www.bearssl.org/git/BearSSL
 bearssl_revision=7bea48e5e850ab4cafbe68d3765cdaba13a86d6f

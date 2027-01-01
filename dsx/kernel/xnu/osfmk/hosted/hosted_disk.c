@@ -24,6 +24,7 @@
 #include <miscfs/devfs/devfs.h>
 #include <kern/kalloc.h>
 #include <libkern/libkern.h>
+#include <os/overflow.h>
 #include <pexpert/pexpert.h>
 #include <stdbool.h>
 #include <string.h>

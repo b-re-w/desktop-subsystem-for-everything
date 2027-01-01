@@ -122,4 +122,5 @@ server is left out. The licences of the kernel, of both libraries and of the hea
 XNU keeps types apart in its heap with three builtins that only Apple's clang has. The build
 stops when the clang lacks them. `DSX_XNU_TYPES_NOT_KEPT_APART=1` builds without the protection,
 for bringing the kernel up, and such a kernel says so when it starts. It must not run a guest's
-programs. The real answer is a clang with the builtins.
+programs of others. `clang/build.sh` builds a clang that has them: LLVM's own with a change of
+minidarwin (MIT), which a release's kernel is built with.
