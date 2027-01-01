@@ -430,7 +430,8 @@ for file in "${threads[@]}"; do
     }
 done
 
-# HFS Plus, compiled as the extension that it is on a Mac and linked in.
+# HFS Plus, compiled as the extension that it is on a Mac and linked in. Its conversions are an extension of
+# their own, with a counter of the same name: -fcommon makes the two one.
 # The kernel installs <crypto/...> for extensions, and not for the other parts of its own build.
 mkdir -p "$obj/hfs/include/crypto"
 cp "$src"/bsd/crypto/*.h "$obj/hfs/include/crypto/"
@@ -443,7 +444,7 @@ if ! printf '%s\0' "${hfs[@]}" | xargs -0 -P "$jobs" -I{} sh -c '
     file="$1" into="$2"; shift 2
     exec "$@" -c "$file" -o "$into/$(basename "$file" .c).o"' sh {} "$obj/hfs" \
     "$bin/clang" -mkernel -msoft-float -ffreestanding -nostdlibinc -std=gnu17 -O2 \
-    -fno-strict-aliasing -include "$work/hfs/core/kext-config.h" \
+    -fno-strict-aliasing -fcommon -include "$work/hfs/core/kext-config.h" \
     -DKERNEL=1 -DKERNEL_PRIVATE=1 -DPRIVATE=1 -DAPPLE=1 -D__LITTLE_ENDIAN__ "${includes[@]}" \
     > "$out/hfs.log" 2>&1; then
     grep -E 'error' "$out/hfs.log" | head -80 >&2

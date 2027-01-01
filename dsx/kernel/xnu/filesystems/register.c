@@ -9,6 +9,7 @@
 #include <sys/systm.h>
 #include <sys/sysctl.h>
 #include <libkern/libkern.h>
+#include <libkern/OSKextLib.h>
 
 #include "hfs.h"
 #include "hfs_cnode.h"
@@ -65,6 +66,13 @@ dsx_filesystems_register(void)
 			_hfs_max_file_origins = 2 * processors;
 		}
 	}
+}
+
+/* An extension in use is kept from being unloaded. This is no extension, and has no number of one. */
+OSKextLoadTag
+OSKextGetCurrentLoadTag(void)
+{
+	return kOSKextInvalidLoadTag;
 }
 
 /* No disk of this kernel's can be taken out. */
