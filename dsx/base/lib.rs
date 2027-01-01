@@ -60,6 +60,7 @@ pub mod color;
 #[cfg(windows)]
 #[path = "com_apartment.mingw.rs"]
 pub mod com_apartment;
+pub mod coverage;
 pub mod crc32;
 #[cfg(target_os = "linux")]
 #[path = "dbus.linux.rs"]
@@ -99,6 +100,9 @@ pub mod sandbox;
 #[cfg(target_os = "macos")]
 #[path = "security.macos.rs"]
 pub mod security;
+#[cfg(target_os = "linux")]
+#[path = "text.linux.rs"]
+pub mod text;
 pub mod ui_language;
 pub mod ui_text;
 #[cfg(windows)]
@@ -110,8 +114,8 @@ pub mod user_folders;
 #[cfg(windows)]
 #[path = "wait.mingw.rs"]
 pub mod wait;
+pub mod web_link;
 #[cfg(windows)]
 #[path = "windows_build.mingw.rs"]
 pub mod windows_build;
-pub mod web_link;
 pub mod wiped_heap;
