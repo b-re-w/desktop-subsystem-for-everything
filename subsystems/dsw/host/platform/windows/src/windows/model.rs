@@ -122,6 +122,51 @@ pub type Tasks = guest_tasks::Tasks<Apps>;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
+
+    use dsx_guest_windows::types::envelope::Body;
+    use dsx_guest_windows::types::window_call::Call;
+    use dsx_guest_windows::types::{WindowCall as Asked, WindowUpdated};
+    use dsx_protocol::control::{Rect, TaskUpdated};
+    use dsx_window::tasks::TaskRequest;
+    use dsx_window::window_words::{WindowCall, WindowWord};
+
+    #[test]
+    fn w_fr5_a_window_that_its_app_brings_back_comes_back_here_and_one_that_is_seen_stays() {
+        let mut tasks = Tasks::default();
+        tasks.guest_up(1, "", Instant::now());
+        let bounds = Rect {
+            right: 400,
+            bottom: 300,
+            ..Rect::default()
+        };
+        tasks.said(
+            1,
+            Body::WindowUpdated(WindowUpdated {
+                window: Some(TaskUpdated {
+                    task_id: 7,
+                    bounds: Some(bounds),
+                    density_dpi: 96,
+                    ..TaskUpdated::default()
+                }),
+                app_draws_frame: true,
+                ..WindowUpdated::default()
+            }),
+        );
+        let number = tasks.number(1, 7).unwrap();
+        tasks.listed(&[number]);
+        let back = || {
+            let call = Some(Call::Minimize(false));
+            Body::WindowCall(Asked { window_id: 7, call })
+        };
+        assert_eq!(tasks.said(1, back()), Some(Vec::new()));
+        let hidden = TaskRequest::TasksShown {
+            task_ids: Vec::new(),
+        };
+        tasks.requests(vec![hidden], Instant::now());
+        let comes = Do::Word(number, WindowWord::Call(WindowCall::Activate));
+        assert_eq!(tasks.said(1, back()), Some(vec![comes]));
+    }
 
     #[test]
     fn w_fr5_an_app_has_a_name_that_a_file_can_have_and_says_that_it_is_in_a_sandbox() {

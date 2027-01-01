@@ -803,6 +803,8 @@ impl<K: Guests> Tasks<K> {
             Some(Call::Maximize(on)) => WindowCall::Maximize(on),
             Some(Call::Minimize(true)) => WindowCall::Minimize,
             Some(Call::Activate(true)) => WindowCall::Activate,
+            // An app brought a window back that the user does not see. One that they see is back already.
+            Some(Call::Minimize(false)) if window.now.suspended => WindowCall::Activate,
             Some(Call::Menu(at)) => WindowCall::Menu {
                 x: at.x,
                 y: at.y.saturating_add(window.band() as i32),
