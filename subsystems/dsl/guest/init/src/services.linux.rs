@@ -21,9 +21,9 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
 
+use crate::layers::Layers;
 use crate::units::{Addition, Entry, Scope, HOST_IDLE_JOBS};
 
 /// Where a unit can be turned on, the user's own place first.
@@ -278,13 +278,6 @@ const OF_DEVICES: [&str; 2] = [
 /// `graphical.target` names it.
 const DISPLAY_MANAGER: &str = "display-manager.service";
 
-/// The user's changes to a distribution, and the publisher's files.
-#[derive(Clone, Copy)]
-pub struct Layers<'a> {
-    pub user: &'a Path,
-    pub image: &'a Path,
-}
-
 impl Layers<'_> {
     /// Whether a link of the user's turns on `unit`, for whatever it is to start with.
     fn asked_for(&self, scope: Scope, unit: &str) -> bool {
@@ -368,13 +361,8 @@ impl Layers<'_> {
     /// The text of the file `path`, empty without one. `None` when it is not plain to see what a program finds
     /// there.
     fn text(&self, path: &str) -> Option<String> {
-        if !self.has(path) {
+        let Some(layer) = self.find(path) else {
             return Some(String::new());
-        }
-        let user = self.user.join(path);
-        let layer = match fs::symlink_metadata(&user) {
-            Ok(_) => user,
-            Err(_) => self.image.join(path),
         };
         let is_file = fs::symlink_metadata(&layer).ok()?.is_file();
         is_file
@@ -405,15 +393,6 @@ impl Layers<'_> {
                 let text = fs::read(file).unwrap_or_default();
                 String::from_utf8_lossy(&text).contains("SYSTEMD_")
             })
-    }
-
-    /// Whether the distribution has a file at `path`.
-    fn has(&self, path: &str) -> bool {
-        match fs::symlink_metadata(self.user.join(path)) {
-            // How the overlay file system keeps that a file was deleted.
-            Ok(about) => !about.file_type().is_char_device(),
-            Err(_) => fs::symlink_metadata(self.image.join(path)).is_ok(),
-        }
     }
 }
 

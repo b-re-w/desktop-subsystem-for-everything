@@ -13,6 +13,7 @@ use wayland_protocols::xdg::shell::client::{
     xdg_popup, xdg_positioner, xdg_surface, xdg_toplevel, xdg_wm_base,
 };
 
+use dsx_guest_windows::types::window_call::Call;
 use dsx_guest_windows::types::Monitor;
 use dsx_protocol::control::{self, PointerAction, PointerEvent, PointerTool};
 use smithay::wayland::shell::xdg::XdgToplevelSurfaceData;
@@ -498,5 +499,49 @@ fn x_fr9_a_click_that_an_app_maximizes_on_tells_where_its_button_is() {
             (told.left, told.top, told.right, told.bottom),
             (138, 8, 162, 32)
         );
+    });
+}
+
+/// An app that leaves its title bar to the desktop has one of the guest's, above all it draws.
+#[test]
+fn x_fr9_a_window_whose_app_draws_no_title_bar_has_one_of_the_guests() {
+    with_menus(Vec::new(), &[(20, 40)], 0, |state, ids| {
+        let (window, menu) = (ids[0], ids[1]);
+        let high = crate::bar::HEIGHT;
+        let beside = told_of(state, menu).0;
+        state.windows.get_mut(&window).unwrap().draws_frame = false;
+        let told = state.described(window).unwrap();
+        assert!(told.app_draws_frame, "the host draws none");
+        let bounds = told.window.unwrap().bounds.unwrap();
+        assert_eq!((bounds.right, bounds.bottom), (200, 100 + high));
+        // What is in the app is further down in the host's window, and a menu with it.
+        assert_eq!(told_of(state, menu).0, (beside.0, beside.1 + high));
+        state.windows.get_mut(&window).unwrap().frames.size = Some((200, 100 + high as u32));
+        state.pointer_event(mouse(window, (150, high + 10), PointerAction::HoverMove, 0));
+        let at = state.pointer.current_location();
+        assert_eq!((at.x, at.y), (150.0, 10.0));
+        let app = state.windows[&window].surface();
+        assert_eq!(state.pointer.current_focus(), app);
+        // No app hears of the pointer in the bar, and a press there that is let go moves nothing.
+        for (action, buttons) in [
+            (PointerAction::HoverMove, 0),
+            (PointerAction::Down, 1),
+            (PointerAction::Up, 0),
+        ] {
+            state.pointer_event(mouse(window, (30, 10), action, buttons));
+            assert_eq!(state.pointer.current_focus(), None);
+        }
+        assert!(state.windows[&window].waiting.is_empty());
+        // Its buttons are there without anything that draws words, which nobody asked for here.
+        let [left, top, right, bottom] = crate::bar::maximize(200.0);
+        let button = (((left + right) / 2.0) as i32, ((top + bottom) / 2.0) as i32);
+        state.pointer_event(mouse(window, button, PointerAction::Down, 1));
+        state.pointer_event(mouse(window, button, PointerAction::Up, 0));
+        // A drag of it is the host's, which moves the window. It begins away from the press before, as a
+        // second one at the same place soon after is a double click.
+        state.pointer_event(mouse(window, (60, 10), PointerAction::Down, 1));
+        state.pointer_event(mouse(window, (80, 12), PointerAction::Move, 1));
+        let calls = &state.windows[&window].waiting;
+        assert_eq!(calls.as_slice(), [Call::Maximize(true), Call::Move(true)]);
     });
 }

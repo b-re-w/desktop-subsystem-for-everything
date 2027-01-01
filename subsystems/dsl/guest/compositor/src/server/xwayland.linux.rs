@@ -348,6 +348,8 @@ pub struct X11 {
     listening: Option<RegistrationToken>,
     /// An app connected, and the server starts once the host said how its monitors are.
     called: bool,
+    /// What its apps draw at, in pixels for a unit.
+    pub scale: Option<f64>,
     server: Option<Server>,
     /// The distribution's own server ended before it was ready, so DSL's is started from now on.
     not_the_distributions: bool,
@@ -640,11 +642,7 @@ impl State {
                 eprintln!("dsl-compositor: X11 apps are not told the scale: {error}");
             }
         }
-        for window in self.windows.values_mut() {
-            if matches!(window.role, Role::X11(_)) {
-                window.scale = scale;
-            }
-        }
+        self.x11.scale = Some(scale);
     }
 
     /// Whether `xwm` manages the windows of the X server that runs, and not of one before it.
@@ -787,9 +785,12 @@ impl State {
                 _ => {}
             }
         }
-        let mut shown = Window::new(Role::X11(window.clone()), scale);
+        let parent = self.x11_parent(&window);
+        // A menu is on the monitor of its window.
+        let beside = self.windows.get(&parent).map(|parent| parent.scale);
+        let mut shown = Window::new(Role::X11(window.clone()), beside.unwrap_or(scale));
         shown.draws_frame = window.is_decorated();
-        shown.parent = self.x11_parent(&window);
+        shown.parent = parent;
         let shown = self.add_window(shown);
         if window.is_maximized() {
             self.call(shown, Call::Maximize(true));
@@ -979,8 +980,10 @@ impl XwmHandler for State {
                 if let Some(shown) = self.windows.get_mut(&id) {
                     shown.draws_frame = window.is_decorated();
                 }
+                self.draw_whole(id);
             }
-            WmWindowProperty::Title | WmWindowProperty::Class | WmWindowProperty::NormalHints => {}
+            WmWindowProperty::Title => self.draw_bar(id),
+            WmWindowProperty::Class | WmWindowProperty::NormalHints => {}
             _ => return,
         }
         self.announce(id);

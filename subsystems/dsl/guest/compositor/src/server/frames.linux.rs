@@ -39,6 +39,7 @@ use smithay::wayland::presentation::{
 use smithay::wayland::shm::with_buffer_contents;
 use smithay::wayland::single_pixel_buffer::get_single_pixel_buffer;
 
+use super::bars;
 use super::direct::Direct;
 use super::drawn::Drawn;
 use super::memory::Memory;
@@ -518,6 +519,9 @@ impl State {
 
     /// Sends the window's frame. `false` when there is nothing to send, or nowhere yet.
     fn try_frame(&mut self, id: i32) -> io::Result<bool> {
+        if (self.windows.get(&id)).is_some_and(|window| window.bar_height() > 0) {
+            self.ask_for_words();
+        }
         let Some(picture) = self.picture(id) else {
             return Ok(false);
         };
@@ -532,10 +536,11 @@ impl State {
         let kept = &mut self.kept;
         let mut seen = see_all(&surface, Point::from((0, 0)) - picture.loc, kept);
         for (surface, (x, y)) in over(&self.overs, &window.role) {
-            let units = 1.0 / window.scale;
+            let units = 1.0 / self.x11.scale.unwrap_or(1.0);
             for mut one in see_all(surface, Point::from((x, y)), kept) {
                 // Its app draws in the X server's pixels, whatever units the window has.
                 one.layer.place = one.layer.place.map(|side| side * units);
+                one.layer.place[1] -= f64::from(picture.loc.y);
                 seen.push(one);
             }
         }
@@ -545,7 +550,8 @@ impl State {
         let scale = window.scale;
         let drawn = (picture.size.w, picture.size.h);
         let size = frame_size(drawn, window.asked, scale);
-        let alone = seen.len() == 1;
+        let bar = bars::picture(&self.bars, id, window, size);
+        let alone = seen.len() == 1 && bar.is_none();
         for one in &mut seen {
             if one.gpu {
                 one.layer.showable = pictures.screen.shows(one.layer.image);
@@ -562,7 +568,10 @@ impl State {
                 alone,
             )?;
         }
-        let layers: Vec<Layer> = seen.iter().map(|one| one.layer.clone()).collect();
+        let mut layers: Vec<Layer> = seen.iter().map(|one| one.layer.clone()).collect();
+        if let Some(bar) = bar {
+            layers.push(bars::layer(bar, pictures, id, scale)?);
+        }
         let frames = &mut window.frames;
         let plan = frames.history.next(size, &layers, scale);
         let first = frames.display.is_none();
@@ -712,6 +721,9 @@ impl State {
         self.kept.clear();
         for window in self.windows.values_mut() {
             window.frames.forget();
+            if let Some(bar) = &mut window.bar {
+                bar.given = None;
+            }
         }
     }
 
