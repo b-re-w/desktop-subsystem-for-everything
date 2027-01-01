@@ -44,6 +44,7 @@ dsx-admin-protocol = { path = "protocol/admin" }
 dsx-apps = { path = "process/apps" }
 dsx-exe-resources = { path = "base/exe-resources" }
 dsx-files = { path = "files" }
+dsx-guest-windows = { path = "protocol/guest_windows" }
 dsx-hal = { path = "hal" }
 dsx-gfx-sys = { path = "hal/graphics/renderer/sys" }
 dsx-gfx-webgpu = { path = "hal/graphics/webgpu" }

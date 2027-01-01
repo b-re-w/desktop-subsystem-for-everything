@@ -33,6 +33,7 @@ use dsx_window::compositor::wayland::{
     self, Desktop, DesktopNames, DesktopSetup, Events, Output, OutputRecords, Wake,
 };
 use dsx_window::compositor::window_manager::{Focus, ManagerEvent};
+use dsx_window::guest_tasks::{picture_of, told_monitors};
 use dsx_window::input::{CaptureInput, InputEvent};
 use dsx_window::program_names::{self, ProgramNames};
 use dsx_window::tasks::{PinShortcutRequest, TaskRequest};
@@ -531,7 +532,7 @@ impl Screen {
                 self.carry_out(done);
             }
             ForSide::Screens(screens) => {
-                let done = self.tasks.monitors(tasks::told_monitors(&screens, true));
+                let done = self.tasks.monitors(told_monitors(&screens, true));
                 self.carry_out(done);
             }
             ForSide::BufferReleased { display_id, slot } => {
@@ -695,7 +696,7 @@ impl Screen {
             number,
             formats: offer.mime_types,
             files,
-            icon: offer.icon.and_then(tasks::picture_of),
+            icon: offer.icon.and_then(picture_of),
             read: Box::new(move |part| {
                 let what = match part {
                     OfferPart::Format(name) => What::MimeType(name),

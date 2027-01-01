@@ -1,16 +1,16 @@
 //! What the user does in an app's window, on its way from the program that has the window to the
-//! window manager. The window layer's own messages carry it, and DSL's own carry the keyboard,
+//! window manager. The window layer's own messages carry it, and the guests' own carry the keyboard,
 //! which only a guest that types itself has.
 
+use crate::ime::ImeEvent;
+use crate::input::seat_keys::{LayoutKey, SeatInput, SeatLayout};
+use crate::input::{CaptureInput, InputEvent, PointerEvent};
 use dsx_guest_windows::types::envelope::Body;
 use dsx_guest_windows::types::{KeyPressed, KeyboardLayout};
 use dsx_protocol::host_api;
 use dsx_protocol::host_api::types::envelope::Body as Shared;
-use dsx_window::ime::ImeEvent;
-use dsx_window::input::seat_keys::{LayoutKey, SeatInput, SeatLayout};
-use dsx_window::input::{CaptureInput, InputEvent, PointerEvent};
 
-use super::tasks::layout_body;
+use crate::guest_tasks::layout_body;
 
 /// Which definition a frame's message is of.
 const SHARED: u8 = 0;
@@ -122,7 +122,7 @@ fn layout_of(told: KeyboardLayout) -> SeatLayout {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dsx_window::input::{PointerAction, PointerTool};
+    use crate::input::{PointerAction, PointerTool};
 
     #[test]
     fn l_fr5_what_the_user_does_arrives_as_it_was() {
