@@ -1,10 +1,13 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
- * The kernel's serial line is the host process's output. This is what the rest of the kernel
- * asks of pexpert/i386/pe_serial.c, which drives the serial ports of a PC.
+ * The kernel's serial line is the host process's output and input. This is what the rest of the kernel
+ * asks of pexpert/i386/pe_serial.c, which drives the serial ports of a PC. What is typed goes to
+ * /dev/console as the host says that it came, where a PC's kernel looks for it on a timer.
  */
 #include <mach/mach_types.h>
 #include <kern/misc_protos.h>
+#include <kern/startup.h>
+#include <kern/thread_call.h>
 #include <pexpert/pexpert.h>
 #include <pexpert/protos.h>
 #include <string.h>
@@ -17,6 +20,9 @@ extern int serial_init(void);
 extern void serial_putc(char c);
 extern void serial_putc_options(char c, bool poll);
 extern int serial_getc(void);
+/* In bsd/dev/i386/km.c: whether somebody has the console open, and a byte that was typed for them. */
+extern bool hosted_console_is_open(void);
+extern void cons_cinput(char c);
 
 const struct hosted_host *hosted_table;
 
@@ -47,6 +53,33 @@ serial_getc(void)
 	char c;
 
 	return hosted_table->input(&c, 1) == 1 ? (unsigned char)c : -1;
+}
+
+static thread_call_t input_call;
+
+static void
+input(__unused thread_call_param_t one, __unused thread_call_param_t two)
+{
+	int c;
+
+	/* The host keeps what nobody reads yet. */
+	while (hosted_console_is_open() && (c = serial_getc()) >= 0) {
+		cons_cinput((char)c);
+	}
+}
+
+static void
+input_call_make(void)
+{
+	input_call = thread_call_allocate_with_options(input, NULL, THREAD_CALL_PRIORITY_KERNEL,
+	    THREAD_CALL_OPTIONS_ONCE);
+}
+STARTUP(THREAD_CALL, STARTUP_RANK_MIDDLE, input_call_make);
+
+void
+hosted_input_came(void)
+{
+	(void)thread_call_enter(input_call);
 }
 
 void

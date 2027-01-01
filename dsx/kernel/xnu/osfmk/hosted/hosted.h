@@ -95,6 +95,13 @@ extern void hosted_signatures_register(void);
 /* The host said that the processor's counter may or may not be used from now on. */
 extern void hosted_time_changed(void);
 
+/* Something was typed for the console, or the console was opened. Also in an interrupt. */
+extern void hosted_input_came(void);
+
+/* Makes the device that leads to the host's programs, and looks at its connections after an interrupt. */
+extern void hosted_links_start(void);
+extern void hosted_links_came(void);
+
 /* Text for whoever reads the host process's output, with no lock and no console. */
 extern void hosted_print(const char *text);
 

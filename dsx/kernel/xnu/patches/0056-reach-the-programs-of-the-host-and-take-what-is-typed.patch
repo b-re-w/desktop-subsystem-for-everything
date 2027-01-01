@@ -1,0 +1,85 @@
+Reach the programs of the host, and take what is typed
+The device that leads to programs of the host is one of the kernel's own. What is
+typed for the console comes with an interrupt of the host's and waits there until
+the console is open, and its text keeps all 8 bits.
+
+diff --git a/bsd/conf/files.x86_64 b/bsd/conf/files.x86_64
+index 0237518..73fb2fb 100644
+--- a/bsd/conf/files.x86_64
++++ b/bsd/conf/files.x86_64
+@@ -26,3 +26,4 @@ bsd/kern/bsd_stubs.c		standard
+ 
+ # What the kernel asks the extensions that know about signatures
+ osfmk/hosted/hosted_signatures.c	optional config_hosted
++osfmk/hosted/hosted_link.c	optional config_hosted
+diff --git a/bsd/dev/i386/km.c b/bsd/dev/i386/km.c
+index 3b6154d..aec2a3c 100644
+--- a/bsd/dev/i386/km.c
++++ b/bsd/dev/i386/km.c
+@@ -47,6 +47,7 @@
+ #include <dev/kmreg_com.h>
+ #include <pexpert/pexpert.h>
+ #include <pexpert/i386/boot.h>
++#include <stdbool.h>
+ 
+ extern int hz;
+ 
+@@ -71,6 +72,17 @@ static void kmstart(struct tty *tp);
+ 
+ extern void KeyboardOpen(void);
+ 
++#if CONFIG_HOSTED
++extern bool hosted_console_is_open(void);
++extern void hosted_input_came(void);
++
++bool
++hosted_console_is_open(void)
++{
++	return initialized && (km_tty[0]->t_state & TS_ISOPEN);
++}
++#endif
++
+ void
+ kminit(void)
+ {
+@@ -152,6 +164,10 @@ kmopen(dev_t dev, int flag, __unused int devtype, proc_t pp)
+ out:
+ 	tty_unlock(tp);
+ 
++#if CONFIG_HOSTED
++	/* What was typed before is with the host. */
++	hosted_input_came();
++#endif
+ 	return ret;
+ }
+ 
+@@ -360,7 +376,9 @@ kmoutput(struct tty *tp)
+ 		(void) q_to_b(&tp->t_outq, buf, cc);
+ 		for (cp = buf; cp < &buf[cc]; cp++) {
+ 			/* output the buffer one charatcer at a time */
++#if !CONFIG_HOSTED      /* the host shows text of every language, in bytes of 8 bits */
+ 			*cp = *cp & 0x7f;
++#endif
+ 		}
+ 
+ 		if (cc > 1) {
+diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
+index 9429fea..34ffeae 100644
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -341,6 +341,7 @@ bool bsd_rooted_ramdisk(void);
+ 
+ #if CONFIG_HOSTED
+ extern void dsx_filesystems_register(void);
++extern void hosted_links_start(void);
+ #endif
+ 
+ #if SYSV_SHM
+@@ -887,6 +888,7 @@ bsd_init(void)
+ 	inittodr(0);
+ 
+ #if CONFIG_HOSTED
++	hosted_links_start();
+ 	/* On a Mac the file system of the root is an extension that the boot loader brings. */
+ 	dsx_filesystems_register();
+ #endif
