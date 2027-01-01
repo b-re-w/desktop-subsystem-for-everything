@@ -110,6 +110,11 @@ impl Guests for Apps {
         app_name(name, true)
     }
 
+    fn follows_scale() -> bool {
+        // Windows draws at one scale for all of a session's one screen.
+        false
+    }
+
     fn kernel_of(guest: &str) -> &str {
         guest
     }
@@ -130,6 +135,55 @@ mod tests {
     use dsx_protocol::control::{Rect, TaskUpdated};
     use dsx_window::tasks::TaskRequest;
     use dsx_window::window_words::{WindowCall, WindowWord};
+
+    #[test]
+    fn w_fr5_a_window_of_another_scale_is_shown_at_that_of_its_monitor_and_keeps_its_own_size() {
+        use dsx_window::tasks::TaskEvent;
+        use dsx_window::window_words::WindowPlace;
+        let mut tasks = Tasks::default();
+        tasks.guest_up(1, "", Instant::now());
+        let bounds = Rect {
+            right: 400,
+            bottom: 300,
+            ..Rect::default()
+        };
+        let done = tasks.said(
+            1,
+            Body::WindowUpdated(WindowUpdated {
+                window: Some(TaskUpdated {
+                    task_id: 7,
+                    bounds: Some(bounds),
+                    density_dpi: 192,
+                    ..TaskUpdated::default()
+                }),
+                app_draws_frame: true,
+                ..WindowUpdated::default()
+            }),
+        );
+        let shown = done.unwrap().into_iter().find_map(|one| match one {
+            Do::Change(TaskEvent::Updated(task)) => Some(task),
+            _ => None,
+        });
+        let shown = shown.unwrap();
+        // So the core shows it scaled where the monitor has another scale.
+        assert!(shown.density_dpi == 192 && !shown.handles_density_change);
+        tasks.listed(&[shown.task_id]);
+        // Maximized on a monitor of 100%, it has as many pixels there as half of them here.
+        let placed = TaskRequest::WindowPlaced {
+            task_id: shown.task_id,
+            place: WindowPlace {
+                width: 1920,
+                height: 1032,
+                maximized: true,
+                ..WindowPlace::default()
+            },
+        };
+        let done = tasks.requests(vec![placed], Instant::now());
+        let [Do::Tell(1, Body::WindowConfigure(now))] = &done[..] else {
+            panic!("{done:?}");
+        };
+        assert!(now.maximized && now.keeps_size);
+    }
 
     #[test]
     fn w_fr5_a_window_that_its_app_brings_back_comes_back_here_and_one_that_is_seen_stays() {

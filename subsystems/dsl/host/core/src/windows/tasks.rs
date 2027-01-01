@@ -88,6 +88,9 @@ impl Guests for Distributions {
     fn shown(name: &str) -> String {
         app_name(name, is_sandbox())
     }
+    fn follows_scale() -> bool {
+        true
+    }
     fn kernel_of(guest: &str) -> &str {
         kernel_of(guest)
     }

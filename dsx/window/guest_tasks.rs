@@ -63,6 +63,10 @@ pub trait Guests: fmt::Debug + Clone + Default + PartialEq + Eq + Send + 'static
     /// is one.
     fn shown(name: &str) -> String;
 
+    /// Whether an app draws at the scale of the monitor that its window is on, whichever that is. The windows of a guest
+    /// that draws at one scale alone are shown larger or smaller on a monitor of another.
+    fn follows_scale() -> bool;
+
     /// The kernel that the guest is on. Those on one have one renderer.
     fn kernel_of(guest: &str) -> &str;
 }
@@ -779,8 +783,8 @@ impl<K: Guests> Tasks<K> {
             } else {
                 FullScreenRequest::None
             },
-            // An app is told the scale of its window's monitor, and draws for it.
-            handles_density_change: true,
+            // An app is told the scale of its window's monitor, and draws for it where it can.
+            handles_density_change: K::follows_scale(),
             below_title_bar: band > 0,
             non_resizeable: about.non_resizeable,
             ..Default::default()
@@ -993,6 +997,10 @@ impl<K: Guests> Tasks<K> {
             about.fullscreen = place.full_screen;
         }
         let another = shape != (now.maximized, now.full_screen, now.tiled);
+        if another && !K::follows_scale() {
+            // The place is in the desktop's pixels, and the app's may be others. Its size comes by itself.
+            return false;
+        }
         if another && place.width > 0 && place.height > band {
             // An app that is told it is maximized before its size draws a frame of the old one.
             now.width = place.width.min(MOST_PIXELS);
