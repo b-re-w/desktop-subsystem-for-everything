@@ -19,13 +19,14 @@ use dsx_files::folder::Passing;
 use dsx_files::guest_view::{serve, Places};
 use dsx_transport::host_link;
 
-use crate::apps::{data_folders, entries, program, MAX_ENTRY};
+use crate::apps::{data_folders, entries, packaged_folders, program, MAX_ENTRY};
 use crate::exec::{commands, Target};
 use crate::root::Root;
 use crate::session::prepare::prepare;
 use crate::tree::Tree;
 use crate::units::PROGRAM;
 use crate::user::{self, User};
+use crate::{desktop, desktop_here};
 
 /// Where systemd hears a service, by this variable.
 const NOTIFY: &str = "NOTIFY_SOCKET";
@@ -67,10 +68,19 @@ pub fn main() -> Result<(), String> {
 }
 
 fn open(asked: &OpenApp) -> Result<(), String> {
-    let tree = Root::open(Path::new("/")).map_err(|error| error.to_string())?;
-    let user = user::find(&tree, &asked.user);
-    let language = user::language(&tree);
-    let path = entries(&tree, &data_folders(&user.home))
+    let system = Root::open(Path::new("/")).map_err(|error| error.to_string())?;
+    let user = user::find(&system, &asked.user);
+    let language = user::language(&system);
+    let desktop = (!asked.desktop.is_empty()).then_some(asked.desktop.as_str());
+    let (tree, data) = match desktop {
+        None => (system, data_folders(&user.home)),
+        Some(name) => {
+            let tree = Root::open(Path::new(&desktop::tree(name)))
+                .map_err(|why| format!("{name} is not there: {why}"))?;
+            (tree, packaged_folders())
+        }
+    };
+    let path = entries(&tree, &data)
         .remove(&asked.app)
         .ok_or_else(|| format!("{} is not installed", asked.app))?;
     let text = tree
@@ -95,12 +105,21 @@ fn open(asked: &OpenApp) -> Result<(), String> {
         // The app may have no windows, or need none.
         eprintln!("dsl-integration: {} has no displays: {why}", user.name);
     }
+    let desktop = match desktop {
+        None => None,
+        Some(name) => {
+            let called = desktop_here::prepare(name, &user)
+                .map_err(|why| format!("{name} has no bus: {why}"))?;
+            Some((name, called))
+        }
+    };
     for mut line in lines {
         line[0] = program(&tree, &line[0]).ok_or_else(|| format!("{} is not there", line[0]))?;
         if value(&text, "Terminal").is_some_and(|value| value == "true") {
             line = in_terminal(&tree, line)?;
         }
-        start(&user, folder.as_deref().unwrap_or(&user.home), &line)?;
+        let folder = folder.as_deref().unwrap_or(&user.home);
+        start(&user, folder, desktop.as_ref(), &line)?;
     }
     Ok(())
 }
@@ -125,7 +144,9 @@ fn mounted(name: &str, mounts: &str) -> Option<String> {
         if source.next() != Some("hosted") || source.next() != Some(name) {
             return None;
         }
-        Some(plain(mount.split(' ').nth(4)?))
+        let place = plain(mount.split(' ').nth(4)?);
+        // A desktop has the same folder, and the place of it in the distribution is that in the desktop.
+        (!place.starts_with(desktop::TREES)).then_some(place)
     })
 }
 
@@ -166,8 +187,23 @@ fn in_terminal(tree: &dyn Tree, line: Vec<String>) -> Result<Vec<String>, String
 /// The service says itself that it has started ([`session`]). `Type=exec` has systemd find that out by
 /// the end of a pipe, which systemd before version 256 leaves open in the process that keeps the login's
 /// session: such a service never starts, and is ended after a minute and a half.
-fn start(user: &User, folder: &str, line: &[String]) -> Result<(), String> {
+///
+/// An app of a `desktop`, which has a name and calls itself something, has the desktop's files.
+fn start(
+    user: &User,
+    folder: &str,
+    desktop: Option<&(&str, String)>,
+    line: &[String],
+) -> Result<(), String> {
+    let of_desktop = desktop.map_or_else(Vec::new, |(name, called)| {
+        vec![
+            format!("--property=RootDirectory={}", desktop::tree(name)),
+            format!("--setenv={}={name}", desktop::VARIABLE),
+            format!("--setenv={}={called}", desktop::NAMES),
+        ]
+    });
     let output = Command::new("systemd-run")
+        .args(of_desktop)
         .args(["--quiet", "--collect", "--property=PAMName=login"])
         .args(["--property=Type=notify", "--property=ExitType=cgroup"])
         .arg(format!("--uid={}", user.uid))
@@ -212,6 +248,13 @@ pub fn session(line: &[std::ffi::OsString]) -> Result<(), String> {
             command.envs(environment(&String::from_utf8_lossy(&said.stdout)));
         }
         _ => eprintln!("dsl-integration: the session does not say its programs' environment"),
+    }
+    if let Ok(name) = std::env::var(desktop::VARIABLE) {
+        let said = |name: &str| std::env::var(name).unwrap_or_default();
+        // SAFETY: takes nothing and cannot fail.
+        let uid = unsafe { libc::getuid() };
+        let (called, path) = (said(desktop::NAMES), said("PATH"));
+        command.envs(desktop::variables(&name, uid, &called, &path));
     }
     let failed = |why: io::Error| format!("{}: {why}", name.to_string_lossy());
     let program = CString::new(name.as_bytes()).map_err(|why| failed(why.into()))?;

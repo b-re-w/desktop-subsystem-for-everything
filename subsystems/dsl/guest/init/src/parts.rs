@@ -26,6 +26,24 @@ pub fn additions() -> Vec<Addition> {
     additions
 }
 
+/// What the parts have for the programs of a desktop, which has files of its own in layers as a distribution has: the
+/// files alone, as the units are the distribution's.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn for_programs(
+    user: &std::path::Path,
+    system: &std::path::Path,
+    sandbox: bool,
+) -> Vec<Addition> {
+    let mut all = additions();
+    #[cfg(target_os = "linux")]
+    if !sandbox {
+        all.extend(web_links(crate::distribution::has_opener(user, system)));
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (sandbox, user, system);
+    all
+}
+
 /// What tells the host what the user installs and what a start runs, in a distribution whose system comes in
 /// pieces.
 pub fn in_pieces() -> impl Iterator<Item = Addition> {

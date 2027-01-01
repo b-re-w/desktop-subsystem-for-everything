@@ -214,6 +214,9 @@ message OpenApp {
   repeated string files = 5;
   // Towards the guest: whose session it opens in, the distribution's default user.
   string user = 6;
+  // Within the guest: the desktop with files of its own that the app is one of, empty for one of the
+  // distribution's.
+  string desktop = 7;
 }
 
 message Opened {

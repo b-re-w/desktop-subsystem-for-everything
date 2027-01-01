@@ -1,4 +1,5 @@
 //! What a distribution's units run: `dsl-integration open`, `start <program> [<argument>]...`,
+//! `outside <program> [<argument>]...`,
 //! `sound`, `session`, `folder <user> [anew]`, `installed` and `starts`. By the names of
 //! `dsl_integration::browser` it opens a link for a program of the distribution, and as `dsl-path` it converts a path.
 
@@ -7,6 +8,10 @@ use std::process::ExitCode;
 #[cfg(target_os = "linux")]
 fn main() -> ExitCode {
     let mut words: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    if let Some(name) = dsl_integration::desktop_here::called_as() {
+        words.remove(0);
+        return outside(dsl_integration::desktop_here::run_link(&name, &words));
+    }
     let started_as = (!words.is_empty()).then(|| words.remove(0));
     if dsl_integration::path::is_called(started_as.as_deref()) {
         return ended(
@@ -23,6 +28,9 @@ fn main() -> ExitCode {
     {
         Some((Some("open"), [])) => dsl_integration::open::main(),
         Some((Some("start"), line)) => dsl_integration::open::session(line),
+        Some((Some("outside"), [program, arguments @ ..])) => {
+            return outside(dsl_integration::desktop_here::outside(program, arguments));
+        }
         Some((Some("sound"), [])) => sound(),
         Some((Some("session"), [])) => dsl_integration::session::relay::main(),
         Some((Some("folder"), [user, anew @ ..])) => {
@@ -37,12 +45,26 @@ fn main() -> ExitCode {
         }
         Some((Some("starts"), not_these)) => dsl_integration::starts::main(not_these),
         _ => Err(
-            "usage: dsl-integration open | start <program> [<argument>]... | sound | session | \
+            "usage: dsl-integration open | start <program> [<argument>]... | \
+             outside <program> [<argument>]... | sound | session | \
              folder <user> [anew] | installed | starts [<unit>]..."
                 .into(),
         ),
     };
     ended("dsl-integration", done)
+}
+
+/// Ends as the program of the distribution did that one of a desktop ran.
+#[cfg(target_os = "linux")]
+fn outside(done: Result<i32, String>) -> ExitCode {
+    match done {
+        Ok(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
+        Err(why) => {
+            eprintln!("dsl-integration: {why}");
+            // As a shell says that it cannot run a program.
+            ExitCode::from(126)
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]

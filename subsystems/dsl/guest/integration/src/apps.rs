@@ -179,7 +179,23 @@ pub fn parse(tree: &dyn Tree, id: &str, text: &str) -> Option<App> {
 
 /// The apps of the distribution whose files `tree` has, for the user whose home is `home`, by id.
 pub fn apps(tree: &dyn Tree, home: &str) -> BTreeMap<String, App> {
-    let data = data_folders(home);
+    apps_in(tree, home, data_folders(home))
+}
+
+/// The apps that a desktop with files of its own brought, whose files `tree` has: those of its packages alone. All else
+/// in it is the distribution's.
+pub fn apps_of_desktop(tree: &dyn Tree) -> BTreeMap<String, App> {
+    apps_in(tree, "/", packaged_folders())
+}
+
+/// The folders of what the packages of a system say of apps.
+pub fn packaged_folders() -> Vec<String> {
+    ["/usr/local/share", "/usr/share"]
+        .map(str::to_owned)
+        .to_vec()
+}
+
+fn apps_in(tree: &dyn Tree, home: &str, data: Vec<String>) -> BTreeMap<String, App> {
     let icons = Icons::new(tree, home, &data);
     let extensions = Extensions::read(tree, &data);
     entries(tree, &data)

@@ -12,16 +12,18 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use dsl_base_protocol::settings::host_name_of;
+use dsl_base_protocol::settings::{host_name_of, is_desktop};
 use dsl_base_protocol::types::{
     DisksRemoved, DistributionEnded, DistributionUp, MemoryUse, Settings, SettingsRead,
     ShellNotOpened, StartDistribution,
 };
 use dsl_base_protocol::{decode, local_hello, send, Body, LINK};
+use dsl_integration::desktop::name_of;
 use dsl_integration::watch;
 use dsx_transport::{host_link, Connection, TransportError};
 
 use crate::attached::{self, Task, Tasks};
+use crate::desktop;
 use crate::disks;
 use crate::distribution::{self, Distribution, Mounting};
 use crate::jobs;
@@ -104,6 +106,14 @@ struct Beginning {
     mounting: Mounting,
     /// Whether it was asked to end meanwhile.
     asked: bool,
+}
+
+/// A desktop with files of its own, in the distribution that it was added to.
+struct Desktop {
+    /// The first process of that.
+    systemd: libc::pid_t,
+    /// The process that ends what runs in it, once it was asked to end.
+    ending: Option<libc::pid_t>,
 }
 
 /// DSL's service on the host, as long as it listens.
@@ -240,6 +250,8 @@ fn run() -> io::Result<()> {
             .ok(),
         beginning: BTreeMap::new(),
         running: BTreeMap::new(),
+        desktops: BTreeMap::new(),
+        waiting: Vec::new(),
         shells: BTreeMap::new(),
         leaving: Vec::new(),
         disks: Tasks::default(),
@@ -282,6 +294,10 @@ struct Guest {
     beginning: BTreeMap<libc::pid_t, Beginning>,
     /// The distributions, each by its systemd.
     running: BTreeMap<libc::pid_t, Running>,
+    /// The desktops with files of their own that are on, by their ids.
+    desktops: BTreeMap<String, Desktop>,
+    /// Those that wait for their distribution to be up.
+    waiting: Vec<StartDistribution>,
     /// The processes that open a shell, until each is in its distribution.
     shells: BTreeMap<libc::pid_t, u64>,
     /// The distributions whose disks the host waits for, which something still had when it asked.
@@ -334,22 +350,30 @@ impl Guest {
             }
             return Err(fail("waiting"));
         }
+        let mut came_up = Vec::new();
         for ((pid, one), wait) in self.running.iter_mut().zip(&waits[FIXED..]) {
             if wait.revents != 0 {
                 let was_up = one.up;
                 heard(*pid, one, self.line.report, &mut self.host);
                 if one.up && !was_up {
                     self.disks.add(Task::Show(*pid));
+                    came_up.push(one.id.clone());
                 }
             }
         }
-        for (one, wait) in (self.running.values()).zip(&waits[FIXED + self.running.len()..]) {
+        let count = self.running.len();
+        for (one, wait) in (self.running.values()).zip(&waits[FIXED + count..]) {
             let Some(programs) = one.programs.as_ref().filter(|_| wait.revents != 0) else {
                 continue;
             };
             if let Err(error) = programs.answer() {
                 let id = &one.id;
                 eprintln!("dsl-init: {id} runs no program of the host's: {error}");
+            }
+        }
+        for id in came_up {
+            for desktop in self.waiting_for(&id) {
+                self.begin(desktop);
             }
         }
         if let Some(watch) = self.watch.as_ref().filter(|_| waits[2].revents != 0) {
@@ -441,7 +465,14 @@ impl Guest {
     fn asked(&mut self, asked: Body) {
         match asked {
             Body::StartDistribution(start) => self.begin(start),
+            Body::StopDistribution(stop) if self.desktops.contains_key(&stop.id) => {
+                self.end_desktop(&stop.id, stop.force);
+            }
             Body::StopDistribution(stop) => {
+                if let Some(at) = self.waiting.iter().position(|one| one.id == stop.id) {
+                    self.waiting.remove(at);
+                    return self.host.ended(&stop.id, String::new());
+                }
                 // One that ended meanwhile was said already.
                 let one = self.running.iter_mut().find(|(_, one)| one.id == stop.id);
                 if let Some((systemd, one)) = one {
@@ -455,8 +486,13 @@ impl Guest {
             }
             Body::OpenShell(asked) => {
                 let up = |one: &Running| one.up && one.id == asked.distribution;
-                let opened = match self.running.iter().find(|(_, one)| up(one)) {
-                    Some((systemd, _)) => shell::open(&asked, *systemd, &self.signals),
+                let of_desktop = self.desktops.get(&asked.distribution);
+                let desktop = of_desktop.map(|_| name_of(&asked.distribution));
+                let own = self.running.iter().find(|(_, one)| up(one));
+                let systemd = own.map(|(systemd, _)| *systemd);
+                let systemd = systemd.or(of_desktop.map(|one| one.systemd));
+                let opened = match systemd {
+                    Some(systemd) => shell::open(&asked, systemd, desktop, &self.signals),
                     None => Err(io::Error::other(format!(
                         "{} is not up",
                         asked.distribution
@@ -532,7 +568,78 @@ impl Guest {
     /// The distributions that run or are about to.
     fn ids(&self) -> impl Iterator<Item = &String> {
         let running = self.running.values().map(|one| &one.id);
-        running.chain(self.beginning.values().map(|one| &one.start.id))
+        let all = running.chain(self.beginning.values().map(|one| &one.start.id));
+        all.chain(self.desktops.keys())
+            .chain(self.waiting.iter().map(|one| &one.id))
+    }
+
+    /// Those that waited for the distribution `id`, which does not have to be waited for any more.
+    fn waiting_for(&mut self, id: &str) -> Vec<StartDistribution> {
+        let all = std::mem::take(&mut self.waiting);
+        let (its, others) =
+            (all.into_iter()).partition(|one| desktop::distribution_of(&one.id) == id);
+        self.waiting = others;
+        its
+    }
+
+    /// The distribution of the desktop `id`, by its first process, with whether it is up.
+    fn distribution_of(&self, id: &str) -> Option<(libc::pid_t, bool)> {
+        let of = desktop::distribution_of(id);
+        let found = self.running.iter().find(|(_, one)| one.id == of);
+        found.map(|(systemd, one)| (*systemd, one.up && !one.asked))
+    }
+
+    /// Has the desktop of `start`, whose disks are mounted, be seen in its distribution.
+    fn place_desktop(&mut self, start: &StartDistribution) -> Result<(), String> {
+        let id = &start.id;
+        let (systemd, _) = (self.distribution_of(id)).ok_or("its distribution ended")?;
+        if let Err(why) = desktop::place(id, systemd, start.sandbox) {
+            return Err(why.to_string());
+        }
+        let of = desktop::distribution_of(id);
+        if let Some(watch) = &self.watch {
+            watch.add_desktop(id, of, Distribution::root(id));
+        }
+        let one = Desktop {
+            systemd,
+            ending: None,
+        };
+        self.desktops.insert(id.clone(), one);
+        // Its settings are its distribution's.
+        self.host.tell(Body::SettingsRead(SettingsRead {
+            id: id.clone(),
+            first: Some(Settings::default()),
+        }));
+        println!("dsl-init: {id} is in {of}");
+        (self.host).tell(Body::DistributionUp(DistributionUp { id: id.clone() }));
+        Ok(())
+    }
+
+    /// Has the desktop `id` end, and what runs in it.
+    fn end_desktop(&mut self, id: &str, force: bool) {
+        let Some(one) = self.desktops.get_mut(id) else {
+            return;
+        };
+        if one.ending.is_some() && !force {
+            return;
+        }
+        match desktop::begin_end(id, one.systemd, force) {
+            // The one before finds nothing more, and is no child that is asked about.
+            Ok(pid) => one.ending = Some(pid),
+            Err(why) => eprintln!("dsl-init: {id} does not end: {why}"),
+        }
+    }
+
+    /// The desktop `id` is off.
+    fn desktop_ended(&mut self, id: &str) {
+        let Some(one) = self.desktops.remove(id) else {
+            return;
+        };
+        if let Some(watch) = &self.watch {
+            watch.remove(id);
+        }
+        desktop::take_away(id, one.systemd);
+        self.host.ended(id, String::new());
     }
 
     /// Begins the start of a distribution, whichever others run: its disks are mounted.
@@ -544,6 +651,18 @@ impl Guest {
         if self.is_ending {
             let why = "cannot start: the guest powers off";
             return self.host.ended(id, why.to_owned());
+        }
+        if is_desktop(id) && !start.export && !start.as_system {
+            let comes = (self.beginning.values())
+                .any(|one| one.start.id == desktop::distribution_of(id) && !one.start.export);
+            match self.distribution_of(id) {
+                Some((_, true)) => {}
+                None if !comes => {
+                    let why = "cannot start: its distribution does not run";
+                    return self.host.ended(id, why.to_owned());
+                }
+                _ => return self.waiting.push(start),
+            }
         }
         let mounting = match start.export {
             true => Mounting::begin_export(id),
@@ -568,8 +687,14 @@ impl Guest {
         let failure = match done {
             // The host heard over the tarball's link how that went.
             _ if one.start.export => String::new(),
-            Ok(()) if !one.asked => return self.start(one.start),
-            Ok(()) => String::new(),
+            Ok(()) if one.asked => String::new(),
+            Ok(()) if is_desktop(&one.start.id) && !one.start.as_system => {
+                match self.place_desktop(&one.start) {
+                    Ok(()) => return,
+                    Err(why) => format!("cannot start: {why}"),
+                }
+            }
+            Ok(()) => return self.start(one.start),
             Err(_) if one.asked => String::new(),
             Err(why) => format!("cannot start: {why}"),
         };
@@ -608,6 +733,7 @@ impl Guest {
                 user: started.user,
                 shares: Arc::new(started.shares),
                 asks: Some(Arc::new(started.asks)),
+                desktop_of: None,
             });
         }
         let one = Running {
@@ -651,9 +777,31 @@ impl Guest {
             }
             return;
         }
+        let of_desktop = (self.desktops.iter()).find(|(_, one)| one.ending == Some(pid));
+        if let Some(id) = of_desktop.map(|(id, _)| id.clone()) {
+            return self.desktop_ended(&id);
+        }
         let Some(one) = self.running.remove(&pid) else {
             return;
         };
+        // All that ran in its desktops ended with it.
+        let its = self
+            .desktops
+            .iter()
+            .filter(|(_, desktop)| desktop.systemd == pid);
+        let its: Vec<String> = its.map(|(id, _)| id.clone()).collect();
+        for id in its {
+            self.desktops.remove(&id);
+            if let Some(watch) = &self.watch {
+                watch.remove(&id);
+            }
+            Distribution::clear(&id);
+            self.host.ended(&id, String::new());
+        }
+        for waited in self.waiting_for(&one.id) {
+            let why = "cannot start: its distribution ended";
+            self.host.ended(&waited.id, why.to_owned());
+        }
         if let Some(watch) = &self.watch {
             watch.remove(&one.id);
         }
@@ -747,6 +895,8 @@ mod tests {
             watch: None,
             beginning: BTreeMap::from([(1, one)]),
             running: BTreeMap::new(),
+            desktops: BTreeMap::new(),
+            waiting: Vec::new(),
             shells: BTreeMap::new(),
             leaving: Vec::new(),
             disks: Tasks::default(),

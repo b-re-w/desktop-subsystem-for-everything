@@ -694,6 +694,7 @@ mod tests {
             action: String::new(),
             files: files.iter().map(|file| (*file).to_owned()).collect(),
             user: String::new(),
+            desktop: String::new(),
         })
     }
 

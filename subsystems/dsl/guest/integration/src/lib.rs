@@ -3,6 +3,7 @@
 //!
 //! - [`apps`], [`icons`], [`mime`], [`exec`]: what a distribution's `.desktop` files say.
 //! - [`browser`], `links`: opens a link of a program, with a browser of the distribution's or the host's.
+//! - [`desktop`], `desktop_here`: a desktop that has files of its own, in the distribution it was added to.
 //! - `path`: what a path is on the other side.
 //! - `door`: where these ask the host.
 //! - [`user`]: the distribution's user, who the host's user is there.
@@ -20,6 +21,10 @@
 
 pub mod apps;
 pub mod browser;
+pub mod desktop;
+#[cfg(target_os = "linux")]
+#[path = "desktop.linux.rs"]
+pub mod desktop_here;
 #[cfg(target_os = "linux")]
 #[path = "door.linux.rs"]
 pub mod door;

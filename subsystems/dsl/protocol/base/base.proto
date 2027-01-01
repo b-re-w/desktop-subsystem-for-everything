@@ -170,6 +170,9 @@ message StartDistribution {
   // Of a desktop with files of its own: the name that was set for its distribution, which it has
   // when none was set for it.
   optional string distribution_host_name = 8;
+  // Of a desktop with files of its own: it runs by itself as a system does, for its own packages to be
+  // updated. It is otherwise part of its distribution, which has to run.
+  bool as_system = 9;
 }
 
 message WindowsPrograms {

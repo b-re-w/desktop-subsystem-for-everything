@@ -41,7 +41,7 @@ use crate::programs::Programs;
 use crate::services::{self, Layers};
 use crate::settings;
 use crate::sys::{self, c_path, fail, mount};
-use crate::units::{self, Entry};
+use crate::units::{self, Addition, Entry};
 use crate::user_files;
 
 /// Where each distribution's file systems are, in the first namespace.
@@ -379,12 +379,7 @@ impl Distribution<'_> {
             additions.extend(crate::parts::in_pieces());
         }
         if !self.sandbox {
-            // One that the user took away stays away.
-            let has = |files: &Path| {
-                fs::symlink_metadata(files.join(browser::XDG_OPEN_PLACE.trim_start_matches('/')))
-                    .is_ok()
-            };
-            additions.extend(crate::parts::web_links(has(&user) || has(&system)));
+            additions.extend(crate::parts::web_links(has_opener(&user, &system)));
         }
         additions.extend(crate::cuda::list_anew(&additions, &user, &system));
         additions.extend(crate::cuda::sessions(&additions, &user, &system));
@@ -604,6 +599,13 @@ impl Distribution<'_> {
         }
     }
 
+    /// Where the layers of the system `id` go together, what DSL adds, what the user wrote, and the publisher's.
+    pub fn layers(id: &str) -> [PathBuf; 4] {
+        let [root, added, data, system] =
+            FILE_SYSTEMS.map(|name| Path::new(DISTRIBUTIONS).join(id).join(name));
+        [root, added, data.join(user_files::FILES), system]
+    }
+
     /// Where the distribution's files are, for the guest's first program.
     pub fn root(id: &str) -> PathBuf {
         Path::new(DISTRIBUTIONS).join(id).join(FILE_SYSTEMS[0])
@@ -642,6 +644,14 @@ fn users_of(layers: Layers, settings: &Settings) -> Vec<(User, bool)> {
         all.push((root, false));
     }
     all
+}
+
+/// Whether a system has a program of its own that opens links. One that the user took away stays away.
+pub fn has_opener(user: &Path, system: &Path) -> bool {
+    let place = browser::XDG_OPEN_PLACE.trim_start_matches('/');
+    [user, system]
+        .iter()
+        .any(|files| fs::symlink_metadata(files.join(place)).is_ok())
 }
 
 /// The files of a distribution that does not run.
@@ -979,6 +989,28 @@ fn hide(path: &Path) -> io::Result<()> {
         0 => Ok(()),
         _ => Err(fail(&format!("hiding {}", path.display()))),
     }
+}
+
+/// Puts the files and links of `additions` that no memory of the distribution's has (`/run`) into the layer `added`.
+pub fn add_all(added: &Path, system: &Path, additions: &[Addition]) -> io::Result<()> {
+    for addition in additions {
+        match addition {
+            Addition::File { path, bytes, mode } if !path.starts_with("/run/") => {
+                add(added, system, path, bytes, *mode)?;
+            }
+            Addition::Link { path, target } if !path.starts_with("/run/") => {
+                link(&place_of(added, system, path)?, target)?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Makes the folder `path` in the layer `added`.
+pub fn make_in(added: &Path, system: &Path, path: &str) -> io::Result<()> {
+    // All the folders that a file is in are made for it.
+    place_of(added, system, &format!("{path}/file")).map(drop)
 }
 
 /// Puts a file DSL adds into its layer.

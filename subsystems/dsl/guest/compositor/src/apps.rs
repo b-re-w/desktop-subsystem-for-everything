@@ -12,6 +12,9 @@ const SIZES: [u32; 7] = [256, 128, 96, 64, 48, 512, 32];
 /// The largest picture sent.
 const MAX_ICON: u64 = 2 * 1024 * 1024;
 
+/// Where a distribution has the files of such desktops, each in a folder of its own (`dsl_integration::desktop`).
+const DESKTOPS: &str = "/run/dsl/desktops";
+
 /// What of a `.desktop` file is used.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Entry {
@@ -49,6 +52,8 @@ fn parse(text: &str) -> Entry {
 pub struct Apps {
     /// Where packages install, the user's own first.
     data: Vec<PathBuf>,
+    /// The folder of the desktops with files of their own.
+    desktops: Option<PathBuf>,
     /// The apps the host was told of.
     told: HashSet<String>,
 }
@@ -57,6 +62,7 @@ impl Apps {
     pub fn new(data: Vec<PathBuf>) -> Apps {
         Apps {
             data,
+            desktops: None,
             told: HashSet::new(),
         }
     }
@@ -72,11 +78,20 @@ impl Apps {
         } else {
             &shared
         };
-        Apps::new(
-            own.into_iter()
-                .chain(shared.split(':').map(PathBuf::from))
-                .collect(),
-        )
+        let all = own.into_iter();
+        let all = all.chain(shared.split(':').map(PathBuf::from));
+        Apps {
+            desktops: Some(DESKTOPS.into()),
+            ..Apps::new(all.collect())
+        }
+    }
+
+    /// Where packages install now, those of the desktops last that are on and have files of their own.
+    fn folders(&self) -> Vec<PathBuf> {
+        let desktops = self.desktops.iter().flat_map(std::fs::read_dir);
+        let desktops = desktops.flatten().flatten().map(|entry| entry.path());
+        let desktops = desktops.map(|tree| tree.join("usr/share"));
+        self.data.iter().cloned().chain(desktops).collect()
     }
 
     /// The host is another one: it knows no app.
@@ -88,8 +103,9 @@ impl Apps {
         if id.is_empty() || id.contains('/') {
             return None;
         }
+        let folders = self.folders();
         for name in [id.to_owned(), id.to_lowercase()] {
-            for data in &self.data {
+            for data in &folders {
                 let path = data.join("applications").join(format!("{name}.desktop"));
                 if let Ok(text) = std::fs::read_to_string(path) {
                     return Some(parse(&text));
@@ -97,7 +113,7 @@ impl Apps {
             }
         }
         // A window's class need not be its file's name; the file says which it is.
-        for data in &self.data {
+        for data in &folders {
             let Ok(files) = std::fs::read_dir(data.join("applications")) else {
                 continue;
             };
@@ -132,15 +148,16 @@ impl Apps {
             return Vec::new();
         }
         let file = format!("{}.png", name.strip_suffix(".png").unwrap_or(name));
+        let folders = self.folders();
         for size in SIZES {
-            for data in &self.data {
+            for data in &folders {
                 let path = data.join(format!("icons/hicolor/{size}x{size}/apps/{file}"));
                 if let Some(bytes) = read(&path) {
                     return bytes;
                 }
             }
         }
-        self.data
+        folders
             .iter()
             .find_map(|data| read(&data.join("pixmaps").join(&file)))
             .unwrap_or_default()

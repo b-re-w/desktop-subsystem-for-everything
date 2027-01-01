@@ -107,6 +107,7 @@ pub fn open(asked: &Asked) -> Result<(), String> {
         files: asked.files.clone(),
         // The service says who the user is.
         user: String::new(),
+        desktop: String::new(),
     });
     started(&state, programs, &asked.distribution, body).map(drop)
 }

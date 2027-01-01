@@ -37,6 +37,9 @@ mod attached;
 #[path = "carry.linux.rs"]
 mod carry;
 #[cfg(target_os = "linux")]
+#[path = "desktop.linux.rs"]
+mod desktop;
+#[cfg(target_os = "linux")]
 #[path = "devices.linux.rs"]
 mod devices;
 #[cfg(target_os = "linux")]
@@ -86,6 +89,7 @@ fn main() {
         _ => match (std::env::args().nth(1), std::env::args().nth(2)) {
             (Some(word), Some(id)) if word == distribution::MOUNT => distribution::mount_main(&id),
             (Some(word), Some(id)) if word == export::EXPORT => export::main(&id),
+            (Some(word), Some(id)) if word == desktop::END => desktop::end_main(&id),
             (Some(word), _) if word == attached::DISK => attached::main(),
             _ => init::main(),
         },
@@ -96,6 +100,7 @@ fn main() {
 fn main() {
     let _ = (parts::additions, parts::in_pieces);
     let _ = parts::of_user(0, true);
+    let _ = parts::for_programs;
     eprintln!("dsl-init is the first program of DSL's Linux guest, and runs only there");
     std::process::exit(1);
 }

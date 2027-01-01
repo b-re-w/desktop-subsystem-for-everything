@@ -27,6 +27,7 @@ use dsl_base_protocol::{Body, SHELL_LINK};
 use dsl_integration::open::here;
 use dsl_integration::session::prepare::{prepare, variables};
 use dsl_integration::user::{self, User};
+use dsl_integration::{desktop, desktop_here};
 use dsl_run_protocol::PATHS;
 use dsx_protocol::host_api::types::{self, envelope};
 use dsx_protocol::SHELL_INPUT_WINDOW;
@@ -39,13 +40,16 @@ const PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
                     /usr/local/games";
 
 /// Starts the process that runs the shell the service asked for, in the distribution whose first
-/// process is `systemd`, and gives its number. It ends with an error only when it could not reach
+/// process is `systemd`, and gives its number. A command that is for a `desktop` of it with files of its own runs
+/// there, and a shell without one is the distribution's in both. It ends with an error only when it could not reach
 /// the host; everything else that fails it tells the host itself.
 pub fn open(
     asked: &OpenShell,
     systemd: libc::pid_t,
+    desktop: Option<&str>,
     signals: &sys::Signals,
 ) -> io::Result<libc::pid_t> {
+    let desktop = desktop.filter(|_| !asked.command.is_empty());
     let pid = sys::fork()?;
     if pid != 0 {
         return Ok(pid);
@@ -55,7 +59,9 @@ pub fn open(
     sys::close_all();
     let done = reach(asked.shell).and_then(|mut host| {
         // Nothing below comes back but an error: the process ends with the shell.
-        let why = enter(systemd).and_then(|()| run(&mut *host, asked)).err();
+        let why = enter(systemd)
+            .and_then(|()| run(&mut *host, asked, desktop))
+            .err();
         let why = why.map(|why| format!("the shell did not start: {why}"));
         send(
             |frame| host.send(frame),
@@ -107,9 +113,9 @@ fn enter(systemd: libc::pid_t) -> io::Result<()> {
 }
 
 /// Runs the shell to its end, or until the host's side leaves.
-fn run(host: &mut dyn Connection, asked: &OpenShell) -> io::Result<()> {
+fn run(host: &mut dyn Connection, asked: &OpenShell, desktop: Option<&str>) -> io::Result<()> {
     let users = fs::read_to_string("/etc/passwd")?;
-    let (account, not_them) = Account::asked(&users, asked)?;
+    let (mut account, not_them) = Account::asked(&users, asked)?;
     let groups = fs::read_to_string("/etc/group").unwrap_or_default();
     let ids = Ids {
         uid: account.0.uid,
@@ -126,11 +132,19 @@ fn run(host: &mut dyn Connection, asked: &OpenShell) -> io::Result<()> {
         send(|frame| host.send(frame), envelope::Body::ShellOutput(said))?;
     }
     let terminal = (asked.pty).then(|| (cells(asked.rows), cells(asked.cols)));
-    let mut command = account.command(asked, language(), &folder);
     if let Err(why) = prepare(&account.0, false) {
         eprintln!("dsl-init: a shell's programs have no session: {why}");
     }
-    command.envs(variables(Path::new("/"), &account.0));
+    let mut set: Vec<(&str, String)> = variables(Path::new("/"), &account.0);
+    if let Some(name) = desktop {
+        let called = desktop_here::prepare(name, &account.0)?;
+        set.extend(desktop::variables(name, account.0.uid, &called, PATH));
+        // The user's own shell may be in the distribution alone.
+        account.0.shell = "/bin/sh".to_owned();
+        crate::desktop::enter(name)?;
+    }
+    let mut command = account.command(asked, language(), &folder);
+    command.envs(set);
     command.envs(passed(&asked.variables, &mounts));
     // SAFETY: it makes system calls alone, and takes no memory.
     unsafe { command.pre_exec(move || ids.take()) };

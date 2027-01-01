@@ -322,7 +322,7 @@ fn new_mount(options: &[(&CStr, &str)]) -> io::Result<OwnedFd> {
 }
 
 /// Another mount of the file system of `mount`, which is at no place.
-fn another(mount: &OwnedFd) -> io::Result<OwnedFd> {
+pub(crate) fn another(mount: &OwnedFd) -> io::Result<OwnedFd> {
     // SAFETY: an open mount and an empty NUL-terminated path; the descriptor it gives is this
     // caller's alone.
     unsafe {
@@ -337,7 +337,7 @@ fn another(mount: &OwnedFd) -> io::Result<OwnedFd> {
 }
 
 /// Puts `mount` over the folder `target`, which is in this thread's namespace of mounts.
-fn attach(mount: &OwnedFd, target: &File) -> io::Result<()> {
+pub(crate) fn attach(mount: &OwnedFd, target: &File) -> io::Result<()> {
     // SAFETY: two open descriptors, and two empty NUL-terminated paths.
     done(unsafe {
         libc::syscall(
@@ -502,7 +502,7 @@ fn shut_down(mount: &OwnedFd) -> io::Result<()> {
 
 /// Runs `run` in the namespace of mounts of the process `systemd`, on a thread of its own: a
 /// thread that went there does not come back.
-fn within(systemd: i32, run: impl FnOnce() -> io::Result<()> + Send) -> io::Result<()> {
+pub(crate) fn within(systemd: i32, run: impl FnOnce() -> io::Result<()> + Send) -> io::Result<()> {
     let space = File::open(format!("/proc/{systemd}/ns/mnt"))?;
     let enter = move || {
         // SAFETY: plain calls on this thread and an open namespace. A thread that shares its
@@ -541,7 +541,7 @@ fn make_folders(tree: &Root, at: &str, user: &user::User) -> io::Result<()> {
     Ok(())
 }
 
-fn mount_at(
+pub(crate) fn mount_at(
     source: &str,
     target: &Path,
     kind: &str,

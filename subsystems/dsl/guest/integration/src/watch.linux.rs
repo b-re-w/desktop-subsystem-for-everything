@@ -28,11 +28,12 @@ use dsx_files::folder::Passing;
 use dsx_transport::{host_link, FrameSender};
 use prost::Message;
 
+use crate::desktop::Outside;
 use crate::door::{Asked, Asking, Door, AT_ONCE};
 use crate::root::{path_of, Root};
 use crate::shares::Shares;
 use crate::tree::{Kind, Tree};
-use crate::{apps, user, OPEN_READY, OPEN_SOCKET, SOCKETS};
+use crate::{apps, desktop, desktop_here, user, OPEN_READY, OPEN_SOCKET, SOCKETS};
 
 /// The most bytes of apps in one message, which leaves room for one app more.
 const MESSAGE: usize = 4 * 1024 * 1024;
@@ -52,6 +53,9 @@ pub struct Distribution {
     pub shares: Arc<Shares>,
     /// Where its programs ask the host.
     pub asks: Option<Arc<Door>>,
+    /// The distribution that this is a desktop of. Only its own apps are its own then: the systemd, the user and
+    /// what is seen of the host are the distribution's.
+    pub desktop_of: Option<String>,
 }
 
 /// The programs that wait for the host's answer, by the request's number.
@@ -209,7 +213,8 @@ impl List {
     /// The default user of the distribution `id` is another.
     fn give_to(&self, id: &str, user: &str) {
         self.change(|all| {
-            for one in all.iter_mut().filter(|one| one.id == id) {
+            let is_its = |one: &&mut Listed| one.id == id || one.desktop_of.as_deref() == Some(id);
+            for one in all.iter_mut().filter(is_its) {
                 user.clone_into(&mut one.one.user);
             }
         });
@@ -256,6 +261,18 @@ impl Watch {
             holds: Arc::new(Holds(Arc::clone(&self.let_go))),
         };
         self.list.change(|all| all.push(listed));
+    }
+
+    /// The desktop `id` is on in the distribution `of`, with its files at `root`.
+    pub fn add_desktop(&self, id: &str, of: &str, root: PathBuf) {
+        let Some(mut one) = self.list.find(of).map(|listed| listed.one) else {
+            return;
+        };
+        id.clone_into(&mut one.id);
+        one.root = root;
+        one.asks = None;
+        one.desktop_of = Some(of.to_owned());
+        self.add(one);
     }
 
     /// The distribution `id` ended. Its apps stay in the host's start menu, which starts it for
@@ -379,6 +396,35 @@ struct Told {
     _holds: Arc<Holds>,
 }
 
+/// The files of a distribution that runs and has a desktop on, for what of them the desktop is to have.
+struct Lent {
+    id: String,
+    systemd: i32,
+    files: Watched,
+    _holds: Arc<Holds>,
+}
+
+impl Lent {
+    fn new(one: &Listed) -> io::Result<Lent> {
+        let mut lent = Lent {
+            id: one.id.clone(),
+            systemd: one.systemd,
+            files: Watched::new(&one.root, &one.user, false)?,
+            _holds: Arc::clone(&one.holds),
+        };
+        lent.lend(&one.root);
+        Ok(lent)
+    }
+
+    fn lend(&mut self, root: &Path) {
+        let found = self.files.look(|files| Outside::find(files));
+        if let Err(why) = desktop_here::lend(root, &found) {
+            let id = &self.id;
+            eprintln!("dsl-init: the desktops of {id} do not see its programs: {why}");
+        }
+    }
+}
+
 /// Sends the apps of each distribution as it starts, then their changes, and what its programs ask,
 /// until the host goes away.
 fn tell(
@@ -388,6 +434,7 @@ fn tell(
     waiting: &Mutex<Waiting>,
 ) -> io::Result<()> {
     let mut told: Vec<Told> = Vec::new();
+    let mut lent: Vec<Lent> = Vec::new();
     // Programs that came and have not said what they ask.
     let mut asking: Vec<(String, Asking)> = Vec::new();
     let mut is_another = true;
@@ -399,11 +446,27 @@ fn tell(
                     && one.told_again == told.told_again
             };
             told.retain(|told| now.iter().any(|one| is(one, told)));
+            let has_desktop = |one: &Listed| {
+                let mut desktops = now.iter().filter_map(|other| other.desktop_of.as_ref());
+                desktops.any(|of| *of == one.id)
+            };
+            let lends =
+                |one: &Listed, lent: &Lent| (&one.id, one.systemd) == (&lent.id, lent.systemd);
+            lent.retain(|lent| now.iter().any(|one| lends(one, lent) && has_desktop(one)));
+            for one in now.iter().filter(|one| has_desktop(one)) {
+                if lent.iter().any(|lent| lends(one, lent)) {
+                    continue;
+                }
+                match Lent::new(one) {
+                    Ok(new) => lent.push(new),
+                    Err(why) => eprintln!("dsl-init: {} lends no program: {why}", one.id),
+                }
+            }
             for one in &now {
                 if told.iter().any(|told| is(one, told)) {
                     continue;
                 }
-                let mut files = match Watched::new(&one.root, &one.user) {
+                let mut files = match Watched::new(&one.root, &one.user, one.desktop_of.is_some()) {
                     Ok(files) => files,
                     Err(why) => {
                         eprintln!("dsl-init: the apps of {} are not seen: {why}", one.id);
@@ -442,6 +505,7 @@ fn tell(
             .chain((told.iter()).map(|one| (one.files.events.as_raw_fd(), libc::POLLIN)))
             .chain((told.iter()).map(|one| (door(one), libc::POLLIN)))
             .chain((asking.iter()).map(|(_, one)| (one.fd(), libc::POLLIN)))
+            .chain((lent.iter()).map(|one| (one.files.events.as_raw_fd(), libc::POLLIN)))
             .map(|(fd, events)| libc::pollfd {
                 fd,
                 events,
@@ -462,6 +526,15 @@ fn tell(
         }
         is_another = waits[1].revents != 0;
         let (doors, programs) = waits[2 + told.len()..].split_at(told.len());
+        let (programs, lends) = programs.split_at(asking.len());
+        for (one, wait) in lent.iter_mut().zip(lends) {
+            if wait.revents == 0 || !one.files.changed()? {
+                continue;
+            }
+            if let Some(root) = list.find(&one.id).map(|one| one.root.clone()) {
+                one.lend(&root);
+            }
+        }
         let before = std::mem::take(&mut asking);
         for ((id, one), wait) in before.into_iter().zip(programs) {
             if wait.revents == 0 {
@@ -550,6 +623,8 @@ fn messages(distribution: &str, apps: Vec<App>, removed: Vec<String>, whole: boo
 struct Watched {
     root: Root,
     user: String,
+    /// Whether these are a desktop's, of which only what its packages brought is its own.
+    of_desktop: bool,
     events: OwnedFd,
     looked: RefCell<Looked>,
 }
@@ -574,7 +649,7 @@ fn parent(path: &str) -> &str {
 }
 
 impl Watched {
-    fn new(folder: &Path, user: &str) -> io::Result<Watched> {
+    fn new(folder: &Path, user: &str, of_desktop: bool) -> io::Result<Watched> {
         // SAFETY: no pointers; the descriptor is this caller's alone.
         let events = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
         if events < 0 {
@@ -583,6 +658,7 @@ impl Watched {
         Ok(Watched {
             root: Root::open(folder)?,
             user: user.to_owned(),
+            of_desktop,
             // SAFETY: just made, and nobody else's.
             events: unsafe { OwnedFd::from_raw_fd(events) },
             looked: RefCell::default(),
@@ -591,9 +667,19 @@ impl Watched {
 
     /// Looks for the distribution's apps, and watches everything that was looked at.
     fn apps(&mut self) -> BTreeMap<String, App> {
+        self.look(|files| {
+            if files.of_desktop {
+                return apps::apps_of_desktop(files);
+            }
+            let home = user::find(files, &files.user).home;
+            apps::apps(files, &home)
+        })
+    }
+
+    /// Looks for something with `find`, and watches everything that was looked at, and nothing else.
+    fn look<T>(&mut self, find: impl FnOnce(&Self) -> T) -> T {
         let before = std::mem::take(&mut *self.looked.borrow_mut());
-        let home = user::find(self, &self.user).home;
-        let found = apps::apps(self, &home);
+        let found = find(self);
         // Watches that were not asked for again are of folders nothing depends on now.
         let looked = self.looked.borrow();
         for old in before.watches.keys() {
@@ -774,6 +860,21 @@ fn pass_on(distributions: &Arc<List>, body: Body, sender: &Arc<Mutex<Box<dyn Fra
     let (distributions, answer) = (Arc::clone(distributions), Arc::clone(sender));
     let run = move || {
         let error = match distributions.find(&id) {
+            Some(one) if one.desktop_of.is_some() => match body {
+                Body::OpenApp(mut asked) => {
+                    asked.desktop = desktop::name_of(&id).to_owned();
+                    asked.user.clone_from(&one.user);
+                    ask(&one, Body::OpenApp(asked))
+                }
+                // It has those of its distribution.
+                Body::ServeFiles(mut asked) => {
+                    asked.user.clone_from(&one.user);
+                    serve_files(&one, &Body::ServeFiles(asked))
+                }
+                _ => Ok(()),
+            }
+            .err()
+            .unwrap_or_default(),
             Some(one) => match body {
                 // It is the first program's to mount, for a distribution that starts too.
                 Body::ChangeShares(asked) => {
@@ -906,7 +1007,7 @@ mod tests {
     #[test]
     fn lfr5_a_package_wakes_the_watch_by_the_files_it_changes() {
         let folder = distribution("package");
-        let mut watched = Watched::new(&folder, "ana").unwrap();
+        let mut watched = Watched::new(&folder, "ana", false).unwrap();
         assert!(watched.apps().is_empty());
         assert!(!watched.changed().unwrap());
 
@@ -947,6 +1048,7 @@ mod tests {
             user: "ana".into(),
             shares: Arc::new(Shares::make(&folders[at], "none", "ana", &[])),
             asks: None,
+            desktop_of: None,
         };
         let list = Arc::new(List::new().unwrap());
         let watch = Watch::of(Arc::clone(&list)).unwrap();
