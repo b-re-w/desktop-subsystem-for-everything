@@ -86,6 +86,16 @@ function Assert-EndsTold {
     if (-not ($ends -match 'WaitsInBuild \d+\.\d+$')) { throw 'Windows was not seen to wait before it ends a program' }
 }
 
+# What setup and DSL's small service have in Windows for the programs of the distributions' apps, which a removal
+# takes back: the service itself, the ends of processes and the rules of the firewall.
+function Get-OfApps {
+    Get-Service DslAdmin -ErrorAction SilentlyContinue | ForEach-Object Name
+    Get-Ends | Where-Object { $_ -like '* (DSL).exe *' }
+    Get-NetFirewallApplicationFilter -PolicyStore PersistentStore |
+        Where-Object { [Environment]::ExpandEnvironmentVariables($_.Program) -like "$Programs\apps\*" } |
+        ForEach-Object Program
+}
+
 function Get-DslProcesses {
     Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like "$Programs\*" }
 }
@@ -107,9 +117,9 @@ function Test-DefenderDriver($Driver) {
 function Get-Computer {
     [ordered]@{
         Path = Get-SystemPath
-        Services = @(Get-CimInstance Win32_Service | ForEach-Object { $_.Name -replace '_[0-9a-f]{4,}$' } | Sort-Object -Unique)
+        Services = @(Get-CimInstance Win32_Service | ForEach-Object { $_.Name -replace '_[0-9a-f]{4,}$' } | Where-Object { $_ -ne 'DslAdmin' } | Sort-Object -Unique)
         Drivers = @(Get-CimInstance Win32_SystemDriver | Where-Object { -not (Test-DefenderDriver $_) } | ForEach-Object Name | Sort-Object -Unique)
-        Ends = @(Get-Ends | Where-Object { $_ -notlike 'dsl-process.exe *' })
+        Ends = @(Get-Ends | Where-Object { $_ -notlike 'dsl-process.exe *' -and $_ -notlike '* (DSL).exe *' })
         ProgramFiles = (Get-Acl $env:ProgramFiles).Sddl
         # How the computer starts, such as whether it trusts test signatures (a runner of GitHub's does).
         Start = @(bcdedit.exe /enum '{current}')

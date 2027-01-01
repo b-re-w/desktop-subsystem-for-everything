@@ -96,8 +96,11 @@ objc2 = "0.6"
 dsl-host-cuda = { path = "../cuda" }
 
 [target.'cfg(windows)'.dependencies]
-# Windows Hello, the credential prompt and User Account Control.
-dsx-apps = { path = "../../../../dsx/process/apps", default-features = false, features = ["consent"] }
+# Each app's own program, and the small service that makes them.
+dsl-host-admin = { path = "../admin" }
+dsx-admin-protocol = { path = "../../../../dsx/protocol/admin" }
+# That, and Windows Hello, the credential prompt and User Account Control.
+dsx-apps = { path = "../../../../dsx/process/apps" }
 dsx-exe-resources = { path = "../../../../dsx/base/exe-resources" }
 # The renderer of what the apps draw with the GPU, which the window manager starts.
 dsx-renderer = { path = "../../../../dsx/hal/graphics/program" }

@@ -22,7 +22,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use dsl_integration_protocol::{
-    decode, encode, greet, App, Apps, AskPath, AskRoot, Body, OpenLink, Opened, FILES_LINK, LINK,
+    decode, encode, greet, program_name, App, Apps, AskPath, AskRoot, Body, OpenLink, Opened,
+    FILES_LINK, LINK,
 };
 use dsx_files::folder::Passing;
 use dsx_transport::{host_link, FrameSender};
@@ -33,7 +34,7 @@ use crate::polkit_use::Uses;
 use crate::root::{path_of, Root};
 use crate::shares::Shares;
 use crate::tree::{Kind, Tree};
-use crate::{apps, user, OPEN_READY, OPEN_SOCKET, SOCKETS};
+use crate::{apps, named_files, user, OPEN_READY, OPEN_SOCKET, SOCKETS};
 
 /// The most bytes of apps in one message, which leaves room for one app more.
 const MESSAGE: usize = 4 * 1024 * 1024;
@@ -402,6 +403,8 @@ fn tell(
     // Programs that came and have not said what they ask.
     let mut asking: Vec<(String, Asking)> = Vec::new();
     let mut is_another = true;
+    // Whether the files that are an app's are.
+    let mut are_others = false;
     loop {
         if is_another {
             let now = list.now();
@@ -409,7 +412,9 @@ fn tell(
                 (&one.id, one.systemd, &one.user) == (&told.id, told.systemd, &told.files.user)
                     && one.told_again == told.told_again
             };
+            let before = told.len();
             told.retain(|told| now.iter().any(|one| is(one, told)));
+            are_others |= told.len() != before;
             for one in &now {
                 if told.iter().any(|told| is(one, told)) {
                     continue;
@@ -445,7 +450,12 @@ fn tell(
                     asks: one.asks.clone(),
                     _holds: Arc::clone(&one.holds),
                 });
+                are_others = true;
             }
+        }
+        // After the host has the apps: it is asked for the names as soon as the kernel has them.
+        if std::mem::take(&mut are_others) {
+            name_files(&told);
         }
         let changed = (list.changed.0.as_raw_fd(), libc::POLLIN);
         // Nobody waits on a number below zero: that is a distribution of which no more are let in now.
@@ -511,6 +521,8 @@ fn tell(
                 continue;
             }
             let found = one.files.apps();
+            // Also where the apps are the same: a program that was replaced is another file.
+            are_others = true;
             let (new, removed) = change(&mut one.known, found);
             if new.is_empty() && removed.is_empty() {
                 continue;
@@ -521,6 +533,17 @@ fn tell(
                 }
             }
         }
+    }
+}
+
+/// Tells the kernel which files are an app's, of every distribution that runs.
+fn name_files(told: &[Told]) {
+    let all = told.iter().flat_map(|one| {
+        (one.files.own.iter())
+            .map(|(file, app)| (&one.files.root, file.as_str(), program_name(&one.id, app)))
+    });
+    if let Err(why) = named_files::say(all) {
+        eprintln!("dsl-init: the apps' processes go by no name on the host: {why}");
     }
 }
 
@@ -583,6 +606,8 @@ struct Watched {
     user: String,
     events: OwnedFd,
     looked: RefCell<Looked>,
+    /// The files that are one app's each, and which app that is.
+    own: Vec<(String, String)>,
 }
 
 #[derive(Default)]
@@ -617,6 +642,7 @@ impl Watched {
             // SAFETY: just made, and nobody else's.
             events: unsafe { OwnedFd::from_raw_fd(events) },
             looked: RefCell::default(),
+            own: Vec::new(),
         })
     }
 
@@ -624,7 +650,7 @@ impl Watched {
     fn apps(&mut self) -> BTreeMap<String, App> {
         let before = std::mem::take(&mut *self.looked.borrow_mut());
         let home = user::find(self, &self.user).home;
-        let found = apps::apps(self, &home);
+        let (found, own) = apps::apps(self, &home);
         // Watches that were not asked for again are of folders nothing depends on now.
         let looked = self.looked.borrow();
         for old in before.watches.keys() {
@@ -634,6 +660,8 @@ impl Watched {
                 unsafe { libc::inotify_rm_watch(self.events.as_raw_fd(), *old) };
             }
         }
+        drop(looked);
+        self.own = own;
         found
     }
 
@@ -789,6 +817,16 @@ impl Tree for Watched {
         self.looked.borrow_mut().asked.insert(path.to_owned());
         self.root.runs(path)
     }
+
+    fn behind(&self, path: &str) -> Option<String> {
+        self.watch(parent(path));
+        self.looked.borrow_mut().asked.insert(path.to_owned());
+        let file = self.root.behind(path)?;
+        // A package that replaces it touches this folder, and not the link's.
+        self.watch(parent(&file));
+        self.looked.borrow_mut().asked.insert(file.clone());
+        Some(file)
+    }
 }
 
 /// Passes a request of the host's on to the distribution it is for, on a thread of its own: an
@@ -817,6 +855,14 @@ fn pass_on(distributions: &Arc<List>, body: Body, sender: &Arc<Mutex<Box<dyn Fra
                     given.and(ask(&one, Body::UseDefaultUser(asked)))
                 }
                 Body::ServeFiles(_) => serve_files(&one, &body),
+                // Its service says by which name the host is to know the app.
+                Body::OpenApp(_) => match named_files::of_a_process() {
+                    Ok(names) => ask_with(&one, body, names.as_ref()),
+                    Err(why) => {
+                        eprintln!("dsl-init: an app goes by no name on the host: {why}");
+                        ask(&one, body)
+                    }
+                },
                 body => ask(&one, body),
             }
             .err()
@@ -864,13 +910,15 @@ fn serve_files(distribution: &Distribution, body: &Body) -> Result<(), String> {
 /// Has the program that the distribution's systemd starts do what `body` asks, and waits until it
 /// did.
 fn ask(distribution: &Distribution, body: Body) -> Result<(), String> {
-    let mut connection = host_link::framed(socket(distribution)?.into());
-    connection
-        .send(&encode(body))
-        .map_err(|error| error.to_string())?;
-    let frame = connection
-        .recv(None)
-        .map_err(|_| format!("{} did not open it; its journal says why", distribution.id))?;
+    ask_with(distribution, body, None)
+}
+
+/// [`ask`], of a program that is given `file` as well.
+fn ask_with(distribution: &Distribution, body: Body, file: Option<&File>) -> Result<(), String> {
+    let mut asking = Passing::new(socket(distribution)?);
+    (asking.send(&encode(body), file)).map_err(|error| error.to_string())?;
+    let (frame, _) = (asking.receive().ok().flatten())
+        .ok_or_else(|| format!("{} did not open it; its journal says why", distribution.id))?;
     match decode(&frame)? {
         Some(Body::Opened(opened)) if opened.error.is_empty() => Ok(()),
         Some(Body::Opened(opened)) => Err(opened.error),

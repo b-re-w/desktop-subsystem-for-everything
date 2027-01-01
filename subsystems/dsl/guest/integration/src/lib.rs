@@ -14,6 +14,7 @@
 //! - `installed`: tells the host what the user installed.
 //! - `starts`: tells the host which files a start may run.
 //! - `shares`: the host's folders and drives in a distribution.
+//! - [`own_programs`], `named_files`: which files are an app's, for the kernel to name their processes.
 //! - [`proxy`]: what tells a distribution's programs of the host's proxy.
 //! - [`approval`], `agent`, `approve`, `polkit_use`: who asks the user when a program wants root's rights.
 //! - [`session`]: what the programs of a shell find of a desktop, with nothing of it running before.
@@ -41,8 +42,12 @@ pub mod installed;
 pub mod links;
 pub mod mime;
 #[cfg(target_os = "linux")]
+#[path = "named_files.linux.rs"]
+pub mod named_files;
+#[cfg(target_os = "linux")]
 #[path = "open.linux.rs"]
 pub mod open;
+pub mod own_programs;
 #[cfg(target_os = "linux")]
 #[path = "path.linux.rs"]
 pub mod path;

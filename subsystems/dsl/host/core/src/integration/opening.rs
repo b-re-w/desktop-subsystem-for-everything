@@ -14,14 +14,18 @@ use std::time::Instant;
 use dsl_base_protocol::types::Variable;
 use dsl_integration_protocol::root::Answer;
 use dsl_integration_protocol::{
-    answer, decode, encode, send, AskPath, AskRoot, Body, BringDisk, ChangeShares, DiskMounted,
-    DistributionMemory, MemoryUse, MountDisk, OpenApp, OpenLink, OpenShell, Opened, PathTold,
-    RootTold, ServeFiles, ShareFolder, TellApps, UseDefaultUser,
+    answer, decode, encode, program_name, send, Apps, AskPath, AskRoot, Body, BringDisk,
+    ChangeShares, DiskMounted, DistributionMemory, MemoryUse, MountDisk, OpenApp, OpenLink,
+    OpenShell, Opened, PathTold, RootTold, ServeFiles, ShareFolder, TellApps, UseDefaultUser,
 };
+#[cfg(windows)]
+use dsl_integration_protocol::{OpenWindow, WindowProgram};
 use dsx_api::answers::{Answers, Owed};
 use dsx_transport::{Connection, FrameSender};
 use dsx_window::links::{HostBrowser, LinkGate, LinkOpener, LINKS_PER_WINDOW, LINK_WINDOW};
 
+#[cfg(windows)]
+use super::app_programs::AppPrograms;
 use super::menu::Menu;
 use super::shares::Sharing;
 use super::{is_sandbox, lock, say, BUILD};
@@ -44,6 +48,8 @@ struct Guest {
 
 pub struct Opening {
     menu: Mutex<Menu>,
+    #[cfg(windows)]
+    programs: Option<Arc<AppPrograms>>,
     shares: Arc<Sharing>,
     session: Arc<Session>,
     power: Arc<Power>,
@@ -81,9 +87,12 @@ impl Opening {
         session: Arc<Session>,
         power: Arc<Power>,
         answers: Arc<Answers>,
+        #[cfg(windows)] programs: Option<Arc<AppPrograms>>,
     ) -> Opening {
         Opening {
             menu: Mutex::new(menu),
+            #[cfg(windows)]
+            programs,
             shares,
             session,
             power,
@@ -134,7 +143,7 @@ impl Opening {
         self.came.notify_all();
         while let Ok(frame) = connection.recv(None) {
             match decode(&frame) {
-                Ok(Some(Body::Apps(apps))) => lock(&self.menu).take(apps),
+                Ok(Some(Body::Apps(apps))) => self.take(apps),
                 Ok(Some(Body::Opened(opened))) => {
                     let asked = (lock(&self.guests).get_mut(kernel))
                         .and_then(|guest| guest.waiting.remove(&opened.request));
@@ -161,6 +170,18 @@ impl Opening {
             // Whoever waits hears that no answer comes.
             guest.waiting.clear();
         }
+    }
+
+    fn take(&self, apps: Apps) {
+        // In the order of the changes.
+        let mut menu = lock(&self.menu);
+        let told = menu.take(apps);
+        #[cfg(windows)]
+        if let (Some(told), Some(programs)) = (told, &self.programs) {
+            programs.told(told);
+        }
+        #[cfg(not(windows))]
+        drop(told);
     }
 
     /// Tells the first program of `kernel`'s guest something, when it is there.
@@ -311,6 +332,8 @@ impl Opening {
                 let _ = send(&mut *connection, Body::MemoryUse(used));
                 return;
             }
+            #[cfg(windows)]
+            Ok(Some(Body::OpenWindow(asked))) => return self.window(connection, owed, asked),
             Ok(Some(Body::WatchDistributions(_))) => {
                 return self.tell_distributions(connection, owed);
             }
@@ -364,7 +387,15 @@ impl Opening {
     /// `names` are the installed distributions, with the name that each one's entries have in the start
     /// menu where there are several.
     pub fn set_installed(&self, names: BTreeMap<String, Option<String>>) {
-        let renamed = lock(&self.menu).set_installed(names);
+        let renamed = {
+            let mut menu = lock(&self.menu);
+            let renamed = menu.set_installed(names);
+            #[cfg(windows)]
+            if let Some(programs) = &self.programs {
+                programs.told(menu.told());
+            }
+            renamed
+        };
         for distribution in renamed {
             if !self.session.is_on(&distribution) {
                 // All of its apps are told as it starts.
@@ -410,6 +441,47 @@ impl Opening {
             // Either side may leave at any time.
             let _ = shells::pass(connection, shell);
         }
+    }
+
+    /// An app's window gets a process, which the program at the other end starts.
+    #[cfg(windows)]
+    fn window(&self, mut connection: Box<dyn Connection>, owed: Owed, asked: OpenWindow) {
+        let request = asked.request;
+        let programs = self.programs.as_ref().ok_or("no app has programs here");
+        let opens = programs
+            .map_err(str::to_owned)
+            .and_then(|programs| Ok((programs, programs.window_opens(&asked.app)?)));
+        let mut given = WindowProgram {
+            request,
+            ..Default::default()
+        };
+        match &opens {
+            Ok((_, window)) => {
+                given.program = window.program.display().to_string();
+                match &window.parent {
+                    Ok(parent) => given.parent = *parent,
+                    Err(why) => given.why.clone_from(why),
+                }
+            }
+            Err(why) => given.why.clone_from(why),
+        }
+        let told = send(&mut *connection, Body::WindowProgram(given));
+        drop(owed);
+        let (Ok((programs, window)), Ok(())) = (opens, told) else {
+            return;
+        };
+        // What the window is to be a child of stays until this is over, or whoever asked is gone.
+        let Ok(Ok(Some(Body::WindowStarted(started)))) =
+            connection.recv(None).map(|frame| decode(&frame))
+        else {
+            return;
+        };
+        let runs = programs.window_runs(&window.name, started.process);
+        let opened = Opened {
+            request,
+            error: runs.err().unwrap_or_default(),
+        };
+        let _ = send(&mut *connection, Body::Opened(opened));
     }
 
     /// Has a distribution run, and then gives it a disk. The user may be asked for an administrator's rights by
@@ -494,7 +566,10 @@ impl Opening {
         }
         self.start(&asked.distribution)?;
         // Its first process is made while the guest hears of it.
-        self.power.app_opens(&asked.distribution);
+        self.power.app_opens(
+            &asked.distribution,
+            &program_name(&asked.distribution, &asked.app),
+        );
         asked.user = self.power.default_user(&asked.distribution);
         let distribution = asked.distribution.clone();
         Ok(self.ask_and_wait(&distribution, |request| {
@@ -695,7 +770,15 @@ mod tests {
         power.start_with(Box::new(Started(starts, shells)));
         power.begin_first(|_| ());
         let answers = Arc::default();
-        let opening = Opening::new(Menu::nowhere(), shares, session, Arc::new(power), answers);
+        let opening = Opening::new(
+            Menu::nowhere(),
+            shares,
+            session,
+            Arc::new(power),
+            answers,
+            #[cfg(windows)]
+            None,
+        );
         opening.kernel_starts("ubuntu");
         (Arc::new(opening), state)
     }
@@ -746,9 +829,9 @@ mod tests {
         };
         assert_eq!(open.files, ["https://example.org/a b"]);
         assert_eq!(open.user, "root");
-        // The kernel heard of it before the guest did.
+        // The kernel heard which app it is before the guest did.
         let said = String::from_utf8(orders.0.lock().unwrap().clone()).unwrap();
-        assert_eq!(said, "opens\n");
+        assert_eq!(said, "opens ubuntu/org.x.desktop\n");
         let opened = Opened {
             request: open.request,
             error: "no".into(),

@@ -1,4 +1,5 @@
 //! What a distribution's units run: `dsl-integration open`, `start <program> [<argument>]...`,
+//! `start-as <name> <program> [<argument>]...`,
 //! `sound`, `agent`, `approve`, `session`, `folder <user> [anew]`, `installed` and `starts`. By the names of
 //! `dsl_integration::browser` it opens a link for a program of the distribution, and as `dsl-path` it converts a path.
 
@@ -22,7 +23,10 @@ fn main() -> ExitCode {
         .map(|(word, rest)| (word.to_str(), rest))
     {
         Some((Some("open"), [])) => dsl_integration::open::main(),
-        Some((Some("start"), line)) => dsl_integration::open::session(line),
+        Some((Some("start"), line)) => dsl_integration::open::session(line, None),
+        Some((Some("start-as"), [name, line @ ..])) => {
+            dsl_integration::open::session(line, Some(&name.to_string_lossy()))
+        }
         Some((Some("sound"), [])) => sound(),
         Some((Some("agent"), [])) => dsl_integration::agent::main(),
         Some((Some("approve"), [])) => dsl_integration::approve::main(),
@@ -39,8 +43,8 @@ fn main() -> ExitCode {
         }
         Some((Some("starts"), not_these)) => dsl_integration::starts::main(not_these),
         _ => Err(
-            "usage: dsl-integration open | start <program> [<argument>]... | sound | agent | \
-             approve | session | \
+            "usage: dsl-integration open | start <program> [<argument>]... | \
+             start-as <name> <program> [<argument>]... | sound | agent | approve | session | \
              folder <user> [anew] | installed | starts [<unit>]..."
                 .into(),
         ),

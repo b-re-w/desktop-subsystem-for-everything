@@ -6,6 +6,7 @@
 
 use std::path::Path;
 
+use dsx_apps::programs::ends::file_names;
 use dsx_process::told_ends::{keep, Kept};
 use dsx_setup::endings;
 
@@ -19,9 +20,12 @@ pub fn read(data: &str) -> (&Path, &str) {
     (Path::new(folder.trim_end_matches(['\\', '/'])), more)
 }
 
-/// Sets it as this DSL needs it, or takes back what an earlier one set.
+/// Sets it as this DSL needs it, or takes back what an earlier one set. The programs of apps, which an
+/// update finds there, have names of their own.
 pub fn follow(folder: &Path, trusted: bool) -> Result<Kept, String> {
-    keep(&folder.join(PROGRAM), &[], &folder.join(NOTICE), trusted)
+    let apps = file_names(folder);
+    let apps: Vec<&str> = apps.iter().map(String::as_str).collect();
+    keep(&folder.join(PROGRAM), &apps, &folder.join(NOTICE), trusted)
 }
 
 /// Has it as it was before an installation or a removal that failed: `before` is what Windows had to start

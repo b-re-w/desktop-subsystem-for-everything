@@ -82,7 +82,7 @@ static void space_begins(struct task_struct *task, struct mm_struct *mm)
 		return;
 	name = hosted_program_name(mm, &length);
 	if (task == current && (!current->vfork_done || atomic_read(&maker->mm_users) == 1)) {
-		if (hosted_space_stays(maker))
+		if (hosted_space_stays(maker) || !hosted_program_same(maker, mm))
 			hosted_host->space_begins(mm->context.space, 0, name, length);
 		return;
 	}
@@ -443,7 +443,8 @@ void destroy_context(struct mm_struct *mm)
  * caller still holds the old space, so its count is 1 then. A kernel thread that becomes a
  * process has no thread on the host, and `prev` is not its own.
  *
- * Nor can it when that process stays (hosted_space_stays), or while a thread that the old program had
+ * Nor can it when that process stays (hosted_space_stays), when the new program goes by another name and
+ * so runs from another program of the host's, or while a thread that the old program had
  * besides the caller may still be on its pages of the host's (mm/host.c), where the new one's map could
  * have something else: the caller's own are counted by now.
  */
@@ -451,7 +452,8 @@ void hosted_activate_mm(struct mm_struct *prev, struct mm_struct *next)
 {
 	hosted_lives(current, next);
 	if (current->thread.guest && prev->context.space && !hosted_space_stays(prev) &&
-	    atomic_read(&prev->context.leaving) <= 1 && atomic_read(&prev->mm_users) == 1) {
+	    hosted_program_same(prev, next) && atomic_read(&prev->context.leaving) <= 1 &&
+	    atomic_read(&prev->mm_users) == 1) {
 		hosted_host->space_pass(prev->context.space, next->context.space,
 					current->thread.guest);
 		/* The host process's own pages stay where they are (mm/host.c). */

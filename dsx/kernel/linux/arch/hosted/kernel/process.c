@@ -30,6 +30,7 @@
 #include <asm/own.h>
 #include <asm/pass.h>
 #include <asm/processor.h>
+#include <asm/program.h>
 #include <asm/switch_to.h>
 
 /*
@@ -152,6 +153,10 @@ int copy_thread(struct task_struct *task, const struct kernel_clone_args *args)
 		thread->host_pages = 0;
 		hosted_lives(task, task->mm);
 		thread->guest_mm = NULL;
+#ifdef CONFIG_HOSTED_PROGRAM_NAMES
+		/* The maker's own. */
+		thread->runs = NULL;
+#endif
 		hosted_pass_clone(task, args->flags);
 	}
 	thread->sp = (unsigned long)frame;
@@ -230,6 +235,7 @@ void exit_thread(struct task_struct *task)
 	if (task->thread.extended)
 		free_pages(task->thread.extended, HOSTED_EXTENDED_ORDER);
 	task->thread.extended = 0;
+	hosted_program_task_end(task);
 }
 
 /* No two programs have their stack at the same place in a page. It is aligned to 16 bytes. */

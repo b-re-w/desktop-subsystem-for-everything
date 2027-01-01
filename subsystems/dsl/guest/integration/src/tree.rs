@@ -18,6 +18,9 @@ pub trait Tree {
     /// Whether `path` is a program.
     fn runs(&self, path: &str) -> bool;
 
+    /// The path of the file that `path` leads to, with no link on the way.
+    fn behind(&self, path: &str) -> Option<String>;
+
     /// A text file, whatever bytes it has.
     fn text(&self, path: &str, most: usize) -> Option<String> {
         self.read(path, most)
@@ -30,7 +33,7 @@ pub mod fake {
     use super::{Kind, Tree};
     use std::collections::BTreeMap;
 
-    /// Files by path; a path that others begin with is a folder.
+    /// Files by path; a path that others begin with is a folder. One that says `-> <path>` leads there.
     #[derive(Default)]
     pub struct Files(pub BTreeMap<String, Vec<u8>>);
 
@@ -63,6 +66,14 @@ pub mod fake {
 
         fn runs(&self, path: &str) -> bool {
             self.0.contains_key(path)
+        }
+
+        fn behind(&self, path: &str) -> Option<String> {
+            let text = std::str::from_utf8(self.0.get(path)?).ok()?;
+            match text.strip_prefix("-> ") {
+                Some(next) => self.behind(next),
+                None => Some(path.to_owned()),
+            }
         }
     }
 }

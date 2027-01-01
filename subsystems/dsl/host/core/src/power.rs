@@ -472,10 +472,10 @@ impl Power {
         self.came(|| Ok(()));
     }
 
-    /// The user opened an app of the distribution `id`, which runs.
-    pub fn app_opens(&self, id: &str) {
+    /// The user opened an app of the distribution `id`, which runs. The kernel calls the app `name`.
+    pub fn app_opens(&self, id: &str, name: &str) {
         if let Some(guest) = self.kernels.of(id) {
-            guest.orders.app_opens();
+            guest.orders.app_opens(name);
         }
     }
 

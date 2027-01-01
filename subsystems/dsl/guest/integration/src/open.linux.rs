@@ -2,8 +2,8 @@
 //! for each request, as root, with the request on its input; it ends when the request is done.
 
 use std::ffi::{CString, OsStr};
-use std::io;
-use std::os::fd::{AsFd, OwnedFd};
+use std::io::{self, Write};
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::{SocketAddr, UnixDatagram, UnixStream};
@@ -13,7 +13,7 @@ use std::process::{Command, Stdio};
 
 use dsl_integration_protocol::shares::{plain, DRIVES, FOLDER};
 use dsl_integration_protocol::terminals::TERMINALS;
-use dsl_integration_protocol::{decode, encode, Body, OpenApp, Opened};
+use dsl_integration_protocol::{decode, encode, program_name, Body, OpenApp, Opened};
 use dsx_base::desktop_entry::value;
 use dsx_files::folder::Passing;
 use dsx_files::guest_view::{serve, Places};
@@ -30,6 +30,11 @@ use crate::user::{self, User};
 /// Where systemd hears a service, by this variable.
 const NOTIFY: &str = "NOTIFY_SOCKET";
 
+/// What the service of an app knows the file by in which it says the app's name, and the first number that
+/// systemd passes a file as.
+const NAMES: &str = "dsx-program";
+const FIRST_PASSED: i32 = 3;
+
 /// Answers the request on this program's input.
 pub fn main() -> Result<(), String> {
     let input = io::stdin()
@@ -44,7 +49,9 @@ pub fn main() -> Result<(), String> {
     match decode(&frame)? {
         Some(Body::OpenApp(asked)) => {
             let request = asked.request;
-            let error = open(&asked).err().unwrap_or_default();
+            let error = open(&asked, link.map(OwnedFd::from).as_ref())
+                .err()
+                .unwrap_or_default();
             let opened = encode(Body::Opened(Opened { request, error }));
             (connection.send(&opened, None)).map_err(|error| error.to_string())
         }
@@ -66,7 +73,8 @@ pub fn main() -> Result<(), String> {
     }
 }
 
-fn open(asked: &OpenApp) -> Result<(), String> {
+/// `names` is the file by which the kernel is told what a program goes by for the host, where it has one.
+fn open(asked: &OpenApp, names: Option<&OwnedFd>) -> Result<(), String> {
     let tree = Root::open(Path::new("/")).map_err(|error| error.to_string())?;
     let user = user::find(&tree, &asked.user);
     let language = user::language(&tree);
@@ -85,6 +93,7 @@ fn open(asked: &OpenApp) -> Result<(), String> {
                 .ok_or_else(|| format!("{file:?} is no path and no URL"))
         })
         .collect::<Result<_, _>>()?;
+    let is_activated = value(&text, "Exec").is_none() && asked.action.is_empty();
     let lines = if value(&text, "Exec").is_none() && asked.action.is_empty() {
         vec![activation(&asked.app, &targets)?]
     } else {
@@ -95,12 +104,16 @@ fn open(asked: &OpenApp) -> Result<(), String> {
         // The app may have no windows, or need none.
         eprintln!("dsl-integration: {} has no displays: {why}", user.name);
     }
+    // Whatever starts it, such as `flatpak` or `snap`, runs other apps too: only here it is known which app
+    // this is. One that D-Bus starts is none of what is started here.
+    let name = program_name(&asked.distribution, &asked.app);
+    let named = names.filter(|_| !is_activated).map(|file| (file, &*name));
     for mut line in lines {
         line[0] = program(&tree, &line[0]).ok_or_else(|| format!("{} is not there", line[0]))?;
         if value(&text, "Terminal").is_some_and(|value| value == "true") {
             line = in_terminal(&tree, line)?;
         }
-        start(&user, folder.as_deref().unwrap_or(&user.home), &line)?;
+        start(&user, folder.as_deref().unwrap_or(&user.home), &line, named)?;
     }
     Ok(())
 }
@@ -166,13 +179,31 @@ fn in_terminal(tree: &dyn Tree, line: Vec<String>) -> Result<Vec<String>, String
 /// The service says itself that it has started ([`session`]). `Type=exec` has systemd find that out by
 /// the end of a pipe, which systemd before version 256 leaves open in the process that keeps the login's
 /// session: such a service never starts, and is ended after a minute and a half.
-fn start(user: &User, folder: &str, line: &[String]) -> Result<(), String> {
+///
+/// The app goes by the name in `named` for the host. The service, which is the user's, may not say so by
+/// itself: systemd opens the file for it, as root.
+fn start(
+    user: &User,
+    folder: &str,
+    line: &[String],
+    named: Option<(&OwnedFd, &str)>,
+) -> Result<(), String> {
+    let given = named.map(|(file, _)| {
+        let file = format!("/proc/{}/fd/{}", std::process::id(), file.as_raw_fd());
+        format!("--property=OpenFile={file}:{NAMES}")
+    });
+    let own = match named {
+        Some((_, name)) => vec!["start-as", name],
+        None => vec!["start"],
+    };
     let output = Command::new("systemd-run")
         .args(["--quiet", "--collect", "--property=PAMName=login"])
         .args(["--property=Type=notify", "--property=ExitType=cgroup"])
         .arg(format!("--uid={}", user.uid))
         .arg(format!("--working-directory={folder}"))
-        .args(["--", PROGRAM, "start"])
+        .args(given)
+        .args(["--", PROGRAM])
+        .args(own)
         .args(line)
         .stdin(Stdio::null())
         .output()
@@ -180,7 +211,29 @@ fn start(user: &User, folder: &str, line: &[String]) -> Result<(), String> {
     if output.status.success() {
         return Ok(());
     }
-    Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
+    let why = String::from_utf8_lossy(&output.stderr);
+    // Before version 253 systemd opens no file for a service. It says so before it starts anything.
+    if named.is_some() && why.contains("OpenFile") {
+        return start(user, folder, line, None);
+    }
+    Err(why.trim().to_owned())
+}
+
+/// Says what this process goes by for the host from its next program on, in the file that systemd opened for it.
+fn say_own_name(name: &str) -> io::Result<()> {
+    let is_this = |variable: &str, value: &str| std::env::var(variable).is_ok_and(|it| it == value);
+    if !is_this("LISTEN_PID", &std::process::id().to_string()) || !is_this("LISTEN_FDNAMES", NAMES)
+    {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    // SAFETY: the first of the files that systemd passes, as the variables say, which nobody else here has.
+    let mut file = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(FIRST_PASSED) });
+    file.write_all(own_line(name).as_bytes())
+}
+
+/// In one write, which is one line to the kernel.
+fn own_line(name: &str) -> String {
+    format!("own {name}\n")
 }
 
 /// Says to the systemd that listens at `place` that this service has started.
@@ -197,11 +250,16 @@ fn say_started(place: &OsStr) -> io::Result<()> {
 /// Becomes the program of `line`, with what the user's session says its programs get (where the
 /// windows go, the input method): the session's systemd keeps those values. Right before, it says that the
 /// app has started, which whoever opened it waits for.
-pub fn session(line: &[std::ffi::OsString]) -> Result<(), String> {
+///
+/// The app goes by `own_name` for the host, if there is one.
+pub fn session(line: &[std::ffi::OsString], own_name: Option<&str>) -> Result<(), String> {
     let (name, arguments) = line.split_first().ok_or("there is no program to start")?;
     let mut command = Command::new(name);
     // The place is this program's to speak at, and not the app's.
     command.args(arguments).env_remove(NOTIFY);
+    for passed in ["LISTEN_PID", "LISTEN_FDS", "LISTEN_FDNAMES"] {
+        command.env_remove(passed);
+    }
     let said = Command::new("systemctl")
         .args(["--user", "show-environment"])
         .env_remove(NOTIFY)
@@ -219,6 +277,10 @@ pub fn session(line: &[std::ffi::OsString]) -> Result<(), String> {
     if unsafe { libc::access(program.as_ptr(), libc::X_OK) } != 0 {
         // Said before it counts as started, so whoever opened it hears of it.
         return Err(failed(io::Error::last_os_error()));
+    }
+    // Last of all but the app: what this program runs itself is not the app's.
+    if let Some(Err(why)) = own_name.map(say_own_name) {
+        eprintln!("dsl-integration: the app goes by no name on the host: {why}");
     }
     if let Some(place) = std::env::var_os(NOTIFY) {
         say_started(&place).map_err(|why| format!("systemd is not told: {why}"))?;
@@ -320,8 +382,15 @@ mod tests {
 
     #[test]
     fn lfr5_a_program_that_cannot_run_is_said_before_the_app_counts_as_started() {
-        let why = session(&["/nowhere/app".into()]).unwrap_err();
+        let why = session(&["/nowhere/app".into()], None).unwrap_err();
         assert!(why.starts_with("/nowhere/app: "), "{why}");
+    }
+
+    #[test]
+    fn l_fr28_an_app_says_its_name_only_in_the_file_that_systemd_opened_for_it() {
+        assert_eq!(own_line("ubuntu/a b.desktop"), "own ubuntu/a b.desktop\n");
+        // This process was started by no service.
+        assert!(say_own_name("ubuntu/a.desktop").is_err());
     }
 
     #[test]

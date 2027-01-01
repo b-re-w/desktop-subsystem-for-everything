@@ -1,0 +1,23 @@
+[package]
+name = "dsl-host-admin"
+version = "0.1.0"
+description = "The small service that does what needs an administrator for DSL on Windows, only while it is asked"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+name = "dsl_host_admin"
+path = "src/lib.rs"
+
+[[bin]]
+name = "dsl-admin"
+path = "src/main.rs"
+
+[target.'cfg(windows)'.dependencies]
+dsx-base = { path = "../../../../dsx/base" }
+dsx-apps = { path = "../../../../dsx/process/apps" }
+
+[build-dependencies]
+dsl-exe-resources = { path = "../packaging/windows/resources" }

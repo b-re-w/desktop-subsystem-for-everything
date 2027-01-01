@@ -1,0 +1,19 @@
+[package]
+name = "dsl-host-group"
+version = "0.1.0"
+description = "The process that an app's window and processes are children of on Windows"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# There is one of these for each app that runs, so what ships is as small as Windows allows: the installer's
+# build has it end at a panic, and then it has neither the standard library nor a C runtime
+# (packaging/windows/build.ps1).
+[[bin]]
+name = "dsl-app"
+path = "src/main.rs"
+test = false
+
+[build-dependencies]
+dsl-exe-resources = { path = "../packaging/windows/resources" }

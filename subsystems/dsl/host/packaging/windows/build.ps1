@@ -52,8 +52,11 @@ $flags = $env:RUSTFLAGS
 $env:DSL_VERSION = $Version
 $env:RUSTFLAGS = "$flags -C target-feature=+crt-static".Trim()
 try {
-    cargo build --release --target $target --manifest-path "$dsl\Cargo.toml" -p dsl-host-core -p dsl-host-cuda -p dsl-host-kernel --bins
+    cargo build --release --target $target --manifest-path "$dsl\Cargo.toml" -p dsl-host-admin -p dsl-host-core -p dsl-host-cuda -p dsl-host-kernel --bins
     Assert-Success "building DSL's programs"
+    # There is one of this for each app that runs, so it has no runtime at all and begins at its own function.
+    cargo rustc --release --target $target --manifest-path "$dsl\Cargo.toml" -p dsl-host-group --bin dsl-app -- -C panic=abort -C opt-level=s -C link-arg=/ENTRY:start -C link-arg=/NODEFAULTLIB -C link-arg=/SUBSYSTEM:WINDOWS
+    Assert-Success "building dsl-app"
     # Only the program that draws has the renderer in it.
     $env:DSX_GFX_BACKEND_DIR = (Resolve-Path $Renderer).Path
     cargo build --release --target $target --manifest-path "$dsl\Cargo.toml" -p dsl-gfx --features gfxstream
@@ -66,7 +69,7 @@ try {
     Remove-Item Env:DSX_GFX_BACKEND_DIR -ErrorAction SilentlyContinue
 }
 $own = "$dsl\target\$target\release"
-Copy-Item "$own\dsl.exe", "$own\dsl-hostd.exe", "$own\dsl-open.exe", "$own\dsl-wm.exe", "$own\dsl-app-window.exe", "$own\dsl-approve.exe", "$own\dsl-cuda.exe", "$own\dsl-gfx.exe", "$own\dsl-kernel.exe", "$own\dsl-process.exe", "$own\dsl-notice.exe" $stage
+Copy-Item "$own\dsl.exe", "$own\dsl-hostd.exe", "$own\dsl-open.exe", "$own\dsl-wm.exe", "$own\dsl-app-window.exe", "$own\dsl-approve.exe", "$own\dsl-cuda.exe", "$own\dsl-gfx.exe", "$own\dsl-kernel.exe", "$own\dsl-process.exe", "$own\dsl-notice.exe", "$own\dsl-admin.exe", "$own\dsl-app.exe" $stage
 $actions = Join-Path $out "dsl_setup_actions.dll"
 Copy-Item "$own\dsl_setup_actions.dll" $actions
 
@@ -101,6 +104,8 @@ $parts = @(
     "dsl-kernel.exe"                # runs the guest's kernel
     "dsl-process.exe"               # each process of a distribution
     "dsl-notice.exe"                # is started before one of those is ended from outside
+    "dsl-admin.exe"                 # registers the distributions' apps with Windows, while it is asked
+    "dsl-app.exe"                   # what an app's window and processes are children of
     "vmlinux"                       # the guest's kernel
     "dsl-first-files.cpio"          # the guest's first program and DSL's parts of it
     "cuda\libcuda.so.1"             # what a distribution's programs load CUDA by

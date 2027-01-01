@@ -7,6 +7,7 @@ use dsx_base::desktop_entry::{group, list, unescape, value};
 
 use crate::icons::Icons;
 use crate::mime::Extensions;
+use crate::own_programs::OwnPrograms;
 use crate::tree::{Kind, Tree};
 
 /// The most a `.desktop` file is read of: the longest ones have some hundred translations.
@@ -177,16 +178,19 @@ pub fn parse(tree: &dyn Tree, id: &str, text: &str) -> Option<App> {
     })
 }
 
-/// The apps of the distribution whose files `tree` has, for the user whose home is `home`, by id.
-pub fn apps(tree: &dyn Tree, home: &str) -> BTreeMap<String, App> {
+/// The apps of the distribution whose files `tree` has, for the user whose home is `home`, by id, and the
+/// files that are one app's each ([`OwnPrograms`]).
+pub fn apps(tree: &dyn Tree, home: &str) -> (BTreeMap<String, App>, Vec<(String, String)>) {
     let data = data_folders(home);
+    let mut own = OwnPrograms::default();
     let icons = Icons::new(tree, home, &data);
     let extensions = Extensions::read(tree, &data);
-    entries(tree, &data)
+    let apps = entries(tree, &data)
         .into_iter()
         .filter_map(|(id, path)| {
             let text = tree.text(&path, MAX_ENTRY)?;
             let mut app = parse(tree, &id, &text)?;
+            own.add(tree, &id, &text, &path);
             for kind in &mut app.file_types {
                 kind.extensions = extensions.of(&kind.mime).to_vec();
             }
@@ -195,7 +199,8 @@ pub fn apps(tree: &dyn Tree, home: &str) -> BTreeMap<String, App> {
             }
             Some((id, app))
         })
-        .collect()
+        .collect();
+    (apps, own.each())
 }
 
 #[cfg(test)]
@@ -230,7 +235,7 @@ Exec=editor --new
 
     #[test]
     fn lfr5_an_installed_apps_file_becomes_an_app_with_every_language() {
-        let apps = apps(&tree(), "/home/me");
+        let (apps, own) = apps(&tree(), "/home/me");
         let app = &apps["org.x.Editor.desktop"];
         assert_eq!(app.names[1].language, "ko");
         assert_eq!(app.names[1].text, "텍스트 편집기");
@@ -241,6 +246,8 @@ Exec=editor --new
         assert_eq!(app.actions[0].names[1].text, "새 창");
         assert_eq!(app.categories, ["GNOME", "Utility"]);
         assert!(!app.terminal);
+        let file = ("/usr/bin/editor".to_owned(), app.id.clone());
+        assert_eq!(own, [file]);
     }
 
     #[test]
@@ -271,7 +278,7 @@ Exec=editor --new
                 mine,
             )
             .with("/usr/share/applications/kde/tool.desktop", EDITOR);
-        let apps = apps(&tree, "/home/me");
+        let (apps, _) = apps(&tree, "/home/me");
         assert_eq!(apps["org.x.Editor.desktop"].names[0].text, "Mine");
         assert!(apps.contains_key("kde-tool.desktop"));
     }
@@ -282,6 +289,6 @@ Exec=editor --new
             "/home/me/.local/share/applications/org.x.Editor.desktop",
             "[Desktop Entry]\nHidden=true\n",
         );
-        assert!(apps(&tree, "/home/me").is_empty());
+        assert!(apps(&tree, "/home/me").0.is_empty());
     }
 }

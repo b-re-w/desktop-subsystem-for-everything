@@ -19,7 +19,6 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use dsl_base_protocol::WINDOWS_LINK;
-use dsx_base::background_process::{spawn, Background};
 use dsx_guest_windows::types::envelope::Body;
 use dsx_guest_windows::types::{
     clip_read::What, drag_step::Step, ClipFile, ClipKind, ClipOffer, ClipRead, DragAction,
@@ -35,16 +34,13 @@ use dsx_transport::accept_wait::accept_until_stopped;
 use dsx_transport::{FrameSender, Stop};
 use dsx_window::app_windows::AppWindows;
 use dsx_window::compositor::frames::FrameRouter;
-use dsx_window::compositor::hosts::{
-    monitors_changed, HostLauncher, HostsLooks, ManagerEventOf, ProgramIcon, RemoteWindow,
-};
+use dsx_window::compositor::hosts::{monitors_changed, HostsLooks, ManagerEventOf, RemoteWindow};
 use dsx_window::compositor::log::use_log_names;
 use dsx_window::compositor::manager_start::{
     start_manager, ManagerFrames, ManagerStart, StartedManager,
 };
 use dsx_window::compositor::memory_frames::MemoryFrame;
 use dsx_window::compositor::resize_queue::{next_batch, DrawnFrames, ResizeQueue};
-use dsx_window::compositor::window_hosts::PACKAGE_ARGUMENT;
 use dsx_window::input::seat_keys::SeatInput;
 use dsx_window::input::{InputEvent, PointerAction};
 use dsx_window::scheduling;
@@ -69,9 +65,10 @@ use super::drags::{answer, Content, PATIENCE};
 use super::guests::{self, Guest, GuestEvent, Hears};
 use super::handed::{taken, windows_open, Calls, Handed, Taken};
 use super::input_link;
+use super::launcher::Launcher;
 use super::loans::{Kernels, Loan, Loans};
 use super::memory::{self, Frame, Pictures};
-use super::names::{self, MANAGER_LOG, STATE_ARGUMENT, WINDOW_NAMES};
+use super::names::{self, MANAGER_LOG, WINDOW_NAMES};
 use super::paths::Paths;
 use super::renderers::{textures_on, Renderers};
 use super::tasks::{self, App, Tasks, GUEST};
@@ -173,36 +170,6 @@ impl Hears for Ear {
         let door = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         door.tell(Event::Guest(event));
     }
-}
-
-/// Starts each app's window program.
-struct Launcher {
-    program: PathBuf,
-    state: PathBuf,
-}
-
-impl HostLauncher<App> for Launcher {
-    fn start(&mut self, package: &str, _app: Option<&App>) -> Result<(), String> {
-        let mut start = Background::new(&self.program);
-        start.args = vec![
-            STATE_ARGUMENT.to_owned(),
-            self.state.to_string_lossy().into_owned(),
-            PACKAGE_ARGUMENT.to_owned(),
-            package.to_owned(),
-        ];
-        spawn(&start)
-            .map(drop)
-            .map_err(|why| format!("{}: {why}", self.program.display()))
-    }
-
-    fn start_showing(&mut self, package: &str, app: Option<&App>) -> Result<ProgramIcon, String> {
-        // The program is the same for every app: it is told the app's name and icon.
-        self.start(package, app).map(|()| ProgramIcon::Older)
-    }
-
-    // The program's file is every app's, so nothing waits for its end.
-    fn ended(&mut self, _package: &str, _app: Option<&App>) {}
-    fn exited(&mut self, _package: &str) {}
 }
 
 /// One distribution's compositor.

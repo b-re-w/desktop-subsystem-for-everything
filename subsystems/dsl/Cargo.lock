@@ -647,15 +647,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "dsl-host-admin"
+version = "0.1.0"
+dependencies = [
+ "dsl-exe-resources",
+ "dsx-apps",
+ "dsx-base",
+]
+
+[[package]]
 name = "dsl-host-core"
 version = "0.1.0"
 dependencies = [
  "block2",
  "dsl-base-protocol",
  "dsl-exe-resources",
+ "dsl-host-admin",
  "dsl-host-cuda",
  "dsl-integration-protocol",
  "dsl-run-protocol",
+ "dsx-admin-protocol",
  "dsx-api",
  "dsx-apps",
  "dsx-base",
@@ -709,6 +720,13 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "dsl-host-group"
+version = "0.1.0"
+dependencies = [
+ "dsl-exe-resources",
 ]
 
 [[package]]
@@ -793,13 +811,27 @@ dependencies = [
 name = "dsl-setup-actions"
 version = "0.1.0"
 dependencies = [
+ "dsl-host-admin",
  "dsl-host-core",
  "dsl-integration-protocol",
+ "dsx-apps",
  "dsx-base",
  "dsx-process",
  "dsx-setup",
  "windows",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "dsx-admin-protocol"
+version = "0.1.0"
+dependencies = [
+ "dsx-protocol",
+ "dsx-protocol-schema",
+ "dsx-transport",
+ "prost",
+ "prost-build",
+ "protox",
 ]
 
 [[package]]
@@ -825,11 +857,13 @@ dependencies = [
 name = "dsx-apps"
 version = "0.1.0"
 dependencies = [
+ "dsx-admin-protocol",
  "dsx-base",
  "dsx-exe-resources",
  "dsx-files",
  "dsx-process",
  "dsx-setup",
+ "dsx-transport",
  "serde",
  "serde_json",
  "sha2 0.11.3",
