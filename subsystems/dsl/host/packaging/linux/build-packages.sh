@@ -20,8 +20,8 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
-# shellcheck source=../../../../../dsx/setup/packages.linux.sh
-. "$here/../../../../../dsx/setup/packages.linux.sh"
+# shellcheck source=../../../../../apps/setup/packages.linux.sh
+. "$here/../../../../../apps/setup/packages.linux.sh"
 package=desktop-subsystem-for-linux
 version= arch= out= programs= kernel= first_files= x_server= licenses= settings= pieces=
 

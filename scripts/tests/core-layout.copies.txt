@@ -1,0 +1,21 @@
+# Files of a subsystem that are still copies of shared ones (core-layout.test.sh). Each goes when the
+# subsystem uses the shared one. No line is added.
+
+# DSL's setup window is older than what the setup programs share. It is to use apps/setup/window.mingw, as
+# those of DSW and DSG do.
+subsystems/dsl/host/packaging/windows/setup-ui/KoreanWords.cs
+subsystems/dsl/host/packaging/windows/setup-ui/MainWindow.xaml
+subsystems/dsl/host/packaging/windows/setup-ui/MainWindow.xaml.cs
+subsystems/dsl/host/packaging/windows/setup-ui/Palette.cs
+subsystems/dsl/host/packaging/windows/setup-ui/ScreenReader.cs
+subsystems/dsl/host/packaging/windows/setup-ui/SetupApplication.cs
+subsystems/dsl/host/packaging/windows/setup-ui/SetupRun.cs
+subsystems/dsl/host/packaging/windows/setup-ui/Styles.xaml
+subsystems/dsl/host/packaging/windows/setup-ui/Text.cs
+subsystems/dsl/host/packaging/windows/setup-ui/UiLanguage.cs
+subsystems/dsl/host/packaging/windows/setup-ui/VirtualizationCheck.cs
+subsystems/dsl/host/packaging/windows/setup-ui/VirtualizationOffer.cs
+subsystems/dsl/host/packaging/windows/setup-ui/VirtualizationQuestion.cs
+
+# The manifest of a Windows program: one could serve all of them.
+subsystems/dsl/host/packaging/windows/setup-ui/app.manifest

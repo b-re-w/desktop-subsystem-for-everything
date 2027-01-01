@@ -52,7 +52,7 @@ dsx-hal = { path = "../../../../dsx/hal" }
 dsx-process = { path = "../../../../dsx/process" }
 dsx-protocol = { path = "../../../../dsx/protocol" }
 # Whether another user's DSL runs, which an update shuts down too.
-dsx-setup = { path = "../../../../dsx/setup" }
+dsx-setup = { path = "../../../../apps/setup" }
 dsx-transport = { path = "../../../../dsx/protocol/transport" }
 # The keys that the lists of DSL's releases are signed with. The tests make their own.
 ed25519-dalek = "2"

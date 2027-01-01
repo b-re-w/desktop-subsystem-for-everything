@@ -7,7 +7,7 @@
 # (dswdisk.sys), of its screen (dswscreen.sys), and of its keyboard, mouse, touch and pen (dswinput.sys). They are signed
 # for a test. The programs have them inside, and only the guest ever loads them: this computer trusts nothing new for it.
 # The programs that tell of the guest's windows are inside as well, and build.ps1 builds them.
-# -Certificate signs every program and package, as dsx\setup\package.mingw\package.ps1 says.
+# -Certificate signs every program and package, as apps\setup\package.mingw\package.ps1 says.
 #
 # Nothing of the guest's own system is in it, and no file of its symbols: those are read on the user's
 # computer, or got there from the system's maker.
@@ -23,7 +23,7 @@ $ErrorActionPreference = 'Stop'
 
 $dsw = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
 $root = (Resolve-Path (Join-Path $dsw '..\..')).Path
-. "$root\dsx\setup\package.mingw\package.ps1"
+. "$root\apps\setup\package.mingw\package.ps1"
 $null = Get-PackageVersion $Version
 $parts = [ordered]@{
     DSW_DISK_DRIVER = 'dswdisk.sys'
