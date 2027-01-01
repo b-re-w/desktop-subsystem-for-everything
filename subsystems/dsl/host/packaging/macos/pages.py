@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Writes the installer's welcome and conclusion for macOS, in the 14 languages of setup.exe and
-with its words (../windows/setup-ui/Text.cs):
+with its words (../windows/setup-ui/Text.cs, and those of every subsystem's setup):
 
     pages.py <folder>
 """
@@ -49,7 +49,9 @@ def shown(text: str) -> str:
 
 def main():
     folder = Path(sys.argv[1])
-    source = (Path(__file__).parent / "../windows/setup-ui/Text.cs").read_text(encoding="utf-8")
+    here = Path(__file__).resolve().parent
+    source = "\n".join(path.read_text(encoding="utf-8") for path in (
+        here.parent / "windows/setup-ui/Text.cs", here.parents[4] / "apps/setup/window.mingw/Text.cs"))
     about, legal, add, ready, stay, installed, remove = (texts(source, name) for name in (
         "InstallText", "LegalAfter", "NoDistributionText", "ReadyText", "DistributionsStay",
         "SuccessInstall", "UninstallButton"))

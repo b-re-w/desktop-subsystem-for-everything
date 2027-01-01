@@ -9,7 +9,7 @@
     <TargetFramework>net472</TargetFramework>
     <OutputType>WinExe</OutputType>
     <AssemblyName>DslSetup</AssemblyName>
-    <RootNamespace>Dsl.Setup</RootNamespace>
+    <RootNamespace>Dsx.Setup</RootNamespace>
     <LangVersion>latest</LangVersion>
     <UseWPF>true</UseWPF>
     <!-- The bundle is x64, and mbanative.dll must match the process. -->
@@ -17,7 +17,8 @@
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>false</SelfContained>
     <DebugType>embedded</DebugType>
-    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationManifest>..\..\..\..\..\..\apps\setup\package.mingw\setup-ui\app.manifest</ApplicationManifest>
+    <AppConfig>..\..\..\..\..\..\apps\setup\package.mingw\setup-ui\App.config</AppConfig>
     <ApplicationIcon>assets\logo.ico</ApplicationIcon>
     <Product>Desktop Subsystem for Linux</Product>
     <Company>ThisIsThePy</Company>
@@ -35,16 +36,8 @@
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
   </ItemGroup>
 
-  <!-- WMI, for reading before installing whether virtualization is off. -->
-  <ItemGroup>
-    <Reference Include="System.Management" />
-  </ItemGroup>
-
-  <!-- What every subsystem's setup does about its settings app. -->
-  <ItemGroup>
-    <Compile Include="..\..\..\..\..\..\apps\setup\window.mingw\SettingsAfterSetup.cs" Link="Shared\SettingsAfterSetup.cs" />
-    <Compile Include="..\..\..\..\..\..\apps\setup\window.mingw\SettingsOpener.cs" Link="Shared\SettingsOpener.cs" />
-  </ItemGroup>
+  <!-- The window and the run, which every subsystem's setup shares. What is DSL's is DslSubsystem.cs and its words. -->
+  <Import Project="..\..\..\..\..\..\apps\setup\window.mingw\Setup.props" />
 
   <ItemGroup>
     <Resource Include="assets\logo.png" />
