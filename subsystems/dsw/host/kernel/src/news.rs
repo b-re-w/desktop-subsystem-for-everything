@@ -106,8 +106,8 @@ fn told(body: &Body) -> String {
             let at = window.bounds.unwrap_or_default();
             format!(
                 "the window {} of {} is at {}, {} to {}, {}: {:?}{}",
-                window.task_id,
-                window.package_name,
+                window.window_id,
+                window.app_id,
                 at.left,
                 at.top,
                 at.right,
@@ -116,7 +116,7 @@ fn told(body: &Body) -> String {
                 if window.focused { ", in front" } else { "" }
             )
         }
-        Body::WindowRemoved(gone) => format!("the window {} is gone", gone.task_id),
+        Body::WindowRemoved(gone) => format!("the window {} is gone", gone.window_id),
         Body::WindowCall(asked) => {
             format!("the window {} asks for {:?}", asked.window_id, asked.call)
         }
