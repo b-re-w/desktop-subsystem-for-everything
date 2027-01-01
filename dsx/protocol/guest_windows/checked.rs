@@ -143,6 +143,23 @@ pub fn news(body: &Body) -> Result<(), String> {
     }
 }
 
+/// Whether what the guest's own system says of a program that it was to open can be. Whoever tells of
+/// windows alone says nothing of these.
+pub fn program(body: &Body) -> Result<(), String> {
+    let (number, error) = match body {
+        Body::ProgramOpened(told) => (told.request_id, told.error.as_str()),
+        Body::ProgramEnded(told) => (told.request_id, ""),
+        _ => return Err("a message that is no news of a program".to_owned()),
+    };
+    if number == 0 {
+        return Err("a program that nobody asked for".to_owned());
+    }
+    match error.chars().any(char::is_control) {
+        true => Err("words that are more than words".to_owned()),
+        false => text(error, LONGEST_TITLE, "why a program does not run"),
+    }
+}
+
 /// The longest side of a picture, in pixels, and the most memory of one buffer.
 pub const LONGEST_PICTURE: u32 = 1 << 14;
 pub const LARGEST_BUFFER: u64 = 64 << 20;
@@ -392,6 +409,33 @@ mod tests {
         ] {
             assert!(news(&body).is_err(), "{body:?}");
         }
+    }
+
+    #[test]
+    fn x_fr9_news_of_a_program_are_of_one_that_was_asked_for() {
+        use crate::types::{ProgramEnded, ProgramOpened};
+        let opened = |request_id, error: &str| {
+            Body::ProgramOpened(ProgramOpened {
+                request_id,
+                error: error.to_owned(),
+                ..ProgramOpened::default()
+            })
+        };
+        let ended = |request_id| {
+            Body::ProgramEnded(ProgramEnded {
+                request_id,
+                code: 5,
+            })
+        };
+        for body in [opened(1, ""), opened(1, "it is not there"), ended(3)] {
+            assert_eq!(program(&body), Ok(()));
+            assert!(news(&body).is_err(), "no agent of a user's says it");
+            assert_eq!(decode(&encode(body.clone())).unwrap(), body);
+        }
+        for body in [opened(0, ""), opened(1, "\u{1b}[2J"), ended(0)] {
+            assert!(program(&body).is_err(), "{body:?}");
+        }
+        assert!(program(&Body::GuestSays(GuestSays::default())).is_err());
     }
 
     #[test]

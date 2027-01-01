@@ -55,6 +55,8 @@ message Envelope {
     MemoryFrame memory_frame = 21;
     WindowOrder window_order = 22;
     GuestSays guest_says = 23;
+    ProgramOpened program_opened = 24;
+    ProgramEnded program_ended = 25;
 
     // Host to guest.
     WindowConfigure window_configure = 30;
@@ -74,6 +76,8 @@ message Envelope {
     MemoryLoans memory_loans = 44;
     LentBufferTaken lent_buffer_taken = 45;
     MemoryFrameTaken memory_frame_taken = 46;
+    OpenProgram open_program = 47;
+    StopSystem stop_system = 48;
 
     // Both ways: the clipboard and drags.
     ClipOffer clip_offer = 60;
@@ -236,6 +240,39 @@ message WindowOrder {
 // why it can give no picture of a window. Nothing is done by it.
 message GuestSays {
   string what = 1;
+}
+
+// Host to guest, where the guest's side opens programs too (Windows): opens this one for the user of
+// the guest. One that comes before anybody is logged on there is opened once somebody is.
+message OpenProgram {
+  // Names it in the answers. Never 0, and not used again while the connection lasts.
+  uint32 request_id = 1;
+  // The program's file as the guest has it, or its name alone, which the guest's system finds.
+  string path = 2;
+  // What is behind its name on its command line.
+  string arguments = 3;
+  // The folder it begins in; empty for the user's own.
+  string folder = 4;
+}
+
+// Guest to host: the program runs, or why it does not.
+message ProgramOpened {
+  uint32 request_id = 1;
+  uint32 process_id = 2;
+  string error = 3;
+}
+
+// Guest to host: a program that was opened ended, with this.
+message ProgramEnded {
+  uint32 request_id = 1;
+  uint32 code = 2;
+}
+
+// Host to guest: the guest's system is to end, as when its user turns the computer off. The one answer
+// is a ProgramOpened that says why it does not.
+message StopSystem {
+  // As in OpenProgram.
+  uint32 request_id = 1;
 }
 
 // What an app asks of its window. The host's window system carries it out, as if the user
