@@ -239,7 +239,7 @@ private struct NetworkPage: View {
         Section {
             OptionRows(item: item, options: item.instance.networkOptions)
         } header: {
-            Heading(title: texts["Network_Title"], text: texts["Options_Text"])
+            Heading(title: texts["Network_Title"], text: texts["Network_Text"])
         }
     }
 }

@@ -5,10 +5,12 @@
 //! itself. The guest makes a disk of it and mounts its file systems in every system of that distribution. One
 //! distribution has it at a time, as two kernels that write one file system would destroy it.
 //!
+//! A distribution may also see every disk of the host, and read those that the user lets it ([`seen`]).
+//!
 //! A device is opened by whoever the host gives an administrator's rights to ([`rights`]), and only the open
 //! one comes here. The host has a disk back once it is unmounted, or the distribution is off.
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use dsl_base_protocol::types::{AttachDisk, DetachDisk, DiskDone};
 use dsl_base_protocol::Body;
@@ -22,6 +24,7 @@ use crate::systems::kernel_of;
 
 pub mod commands;
 pub mod rights;
+mod seen;
 
 /// Where a distribution has what is mounted of them.
 const PLACE: &str = "/media/";
@@ -47,7 +50,8 @@ struct Given {
 #[derive(Default)]
 pub struct Disks {
     now: Mutex<Vec<Given>>,
-    /// Held while one is mounted or unmounted.
+    seen: seen::Seen,
+    /// Held while one is mounted or unmounted, and while those that are seen change.
     changing: Mutex<()>,
 }
 
@@ -94,10 +98,11 @@ impl Given {
 impl Disks {
     /// The first name in the guest's `/dev` that none of the kernel's disks has.
     fn free_name(&self, kernel: &str) -> Result<String, String> {
+        let seen = self.seen.names(kernel);
         let now = lock(&self.now);
         let is_free = |name: &String| {
-            let own = now.iter().filter(|one| one.kernel == kernel);
-            !own.into_iter().any(|one| one.name == *name)
+            let mut own = now.iter().filter(|one| one.kernel == kernel);
+            !own.any(|one| one.name == *name) && !seen.contains(name)
         };
         let mut all = ('a'..='z').map(|letter| format!("sd{letter}"));
         all.find(is_free)
@@ -155,7 +160,7 @@ impl Power {
     /// Has the distribution of `asked`, which runs, have a disk, and mounts it unless only the disk is wanted.
     /// `bring` gets a device that only an administrator may open, by its name.
     pub fn mount_disk(
-        &self,
+        self: &Arc<Self>,
         asked: &MountDisk,
         bring: impl FnOnce(&str) -> Result<Held, String>,
     ) -> Result<DiskMounted, String> {
@@ -182,6 +187,20 @@ impl Power {
         if let Some(why) = other() {
             return Err(why);
         }
+        let done = self.mount_alone(asked, &disk, device);
+        // It is none of those that are seen now, or is one again.
+        self.look_everywhere();
+        done
+    }
+
+    fn mount_alone(
+        &self,
+        asked: &MountDisk,
+        disk: &Named,
+        device: Option<Held>,
+    ) -> Result<DiskMounted, String> {
+        let (kernel, text) = (kernel_of(&asked.distribution), disk.text());
+        self.hide_disk(&text)?;
         let guest = self.kernels.of(kernel).ok_or("the distribution stops")?;
         let known = self.disks.find(&text);
         let is_new = known.is_none();
@@ -195,7 +214,7 @@ impl Power {
                 if let Some((_, at)) = mounted.iter().find(|(one, _)| *one == asked.partition) {
                     return Err(format!("it is mounted at {PLACE}{at} already"));
                 }
-                self.disks.free_folder(kernel, asked, &disk)?
+                self.disks.free_folder(kernel, asked, disk)?
             }
         };
         let mut attach = AttachDisk {
@@ -208,7 +227,7 @@ impl Power {
             ..AttachDisk::default()
         };
         if is_new {
-            let lent = lent(&disk, device.as_ref())?;
+            let lent = lent(disk, device.as_ref())?;
             attach.only_read = !lent.is_written();
             attach.folder = folder_of(&name);
             let held = guest.held().ok_or("the distribution stops")?;
@@ -273,7 +292,7 @@ impl Power {
 
     /// Takes the disk `disk` away from the distribution that has it, or every one without a name, once what was
     /// written is on it. One that could not be taken away stays, and the error says why.
-    pub fn unmount_disks(&self, disk: &str) -> Result<(), String> {
+    pub fn unmount_disks(self: &Arc<Self>, disk: &str) -> Result<(), String> {
         // An image may be gone by now, and is found by what it was called then.
         let text = match Named::parse(disk) {
             Ok(named) if !disk.is_empty() => named.text(),
@@ -291,6 +310,8 @@ impl Power {
         let failed: Vec<String> = (all.iter())
             .filter_map(|disk| self.unmount(disk).err().map(|why| format!("{disk}: {why}")))
             .collect();
+        // The host's own disks among them are seen again.
+        self.look_everywhere();
         match failed.is_empty() {
             true => Ok(()),
             false => Err(failed.join("\n")),
@@ -373,6 +394,7 @@ impl Power {
             drop(gone);
             self.tell_disks(kernel);
         }
+        self.sees_nothing(kernel);
     }
 }
 

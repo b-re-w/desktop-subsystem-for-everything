@@ -146,6 +146,8 @@ message Settings {
   optional bool cuda_runtime = 10;
   // Whether the distribution's programs go by the host's proxy.
   optional bool proxy = 11;
+  // Whether the distribution sees the host's disks. The host's service sees to that, and the guest has nothing to do.
+  optional bool host_disks = 12;
 }
 
 // The guest is to start a distribution that does not run. It answers with SettingsRead, and then

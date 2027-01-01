@@ -36,6 +36,7 @@ pub fn shown() -> impl Iterator<Item = Setting> {
         Setting::WindowsPrograms | Setting::WindowsPath => cfg!(windows) && !is_sandbox(),
         // Elsewhere a program's own is NVIDIA's, on NVIDIA's driver.
         Setting::CudaRuntime => cfg!(windows),
+        Setting::HostDisks => dsx_files::host_disk::sees_disks(),
         _ => true,
     })
 }
@@ -105,6 +106,10 @@ pub fn now(state: &Path, id: &str) -> Settings {
     let mut now = with_name_of(own, distribution_host_name(state, id).as_deref());
     let host = dsx_hal::host_name::now();
     now.host_name = Some(host_name_of(id, &now, host.as_deref()));
+    // The disks are the kernel's, which a desktop has of its distribution.
+    if kernel_of(id) != id {
+        now.host_disks = Some(chosen(state, kernel_of(id)).host_disks == Some(true));
+    }
     now
 }
 

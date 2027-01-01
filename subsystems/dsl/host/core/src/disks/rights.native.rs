@@ -1,7 +1,9 @@
 //! On Linux and macOS a program of the host's own asks for the rights and gives the open device to this one
 //! (`dsx_files::host_disk`).
 
-use dsx_files::host_disk::open_device;
+use std::path::Path;
+
+use dsx_files::host_disk::{open_device, open_to_read, Held};
 use dsx_process::link_listener::{connect_passing, Keeper};
 
 pub fn bring(disk: &str, place: &str, key: &[u8]) -> Result<(), String> {
@@ -9,6 +11,20 @@ pub fn bring(disk: &str, place: &str, key: &[u8]) -> Result<(), String> {
     let held = open_device(disk)?;
     let given = connect_passing(place, Keeper::User).and_then(|mut to| held.give(&mut to, key));
     given.map_err(|why| format!("DSL does not take {disk}: {why}"))
+}
+
+/// The service asks for each by itself. The first that is refused is the last that the user is asked for.
+pub fn read(_state: &Path, disks: &[String]) -> Result<Vec<Result<Held, String>>, String> {
+    let mut all = Vec::new();
+    for disk in disks {
+        let opened = open_to_read(disk);
+        let is_refused = opened.is_err();
+        all.push(opened);
+        if is_refused {
+            break;
+        }
+    }
+    Ok(all)
 }
 
 pub fn lend(_words: &[&str]) -> Result<(), String> {

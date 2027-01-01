@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use dsl_integration_protocol::{ChangeFeatures, Installed, Starts};
 use dsx_files::feature_store::Looks;
-use dsx_files::folder::{is_same_volume, Bringing, LentDisk, Offered};
+use dsx_files::folder::{is_same_volume, Bringing, LentDisk, Offered, SeenDisk};
 use dsx_process::admissions::Admissions;
 use dsx_window::notice_waiting;
 
@@ -305,6 +305,12 @@ impl Held {
     pub fn lend_disk(&self, name: &str, disk: LentDisk) -> Result<(), String> {
         let lent = self.offered.lend_disk(name, disk);
         lent.map_err(|why| format!("the kernel does not take the disk: {why}"))
+    }
+
+    /// Shows the kernel's process a disk of the host that nobody opened yet, by the folder `name`.
+    pub fn see_disk(&self, name: &str, disk: SeenDisk) -> Result<(), String> {
+        let seen = self.offered.see_disk(name, disk);
+        seen.map_err(|why| format!("the kernel does not take the disk: {why}"))
     }
 
     /// Takes it back. The kernel's process has it no longer when this returns.

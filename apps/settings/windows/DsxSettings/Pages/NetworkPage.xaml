@@ -55,7 +55,7 @@
                 </l:RowList>
 
                 <TextBlock Text="{l:Text Network_Title}" Style="{StaticResource SectionHeader}" />
-                <TextBlock Text="{l:Text Options_Text}" Style="{StaticResource PageIntro}" />
+                <TextBlock Text="{l:Text Network_Text}" Style="{StaticResource PageIntro}" />
                 <l:OptionList Rows="{Binding NetworkOptions, Mode=OneWay}" />
             </StackPanel>
         </ScrollViewer>

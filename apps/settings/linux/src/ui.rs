@@ -1039,7 +1039,7 @@ impl System {
             .title(markup(&texts.get("Ports_Empty")))
             .build();
         ports.add(&no_ports);
-        let network = Options::new(texts, "Network_Title", "Options_Text");
+        let network = Options::new(texts, "Network_Title", "Network_Text");
         let gpu = Options::new(texts, "Gpu_Title", "Gpu_Text");
         let folders = group(texts, "", "Folders_Text");
         let add = gtk::Button::from_icon_name("list-add-symbolic");

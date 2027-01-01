@@ -275,6 +275,10 @@ impl Opening {
                 let done = self.power.unmount_disks(&asked.disk);
                 (asked.request, done.map_err(NoStart::from))
             }
+            Ok(Some(Body::SeeDisks(asked))) => {
+                let done = self.power.look_at_disks(&asked.distribution);
+                (asked.request, done.map_err(NoStart::from))
+            }
             Ok(Some(Body::AskMemory(asked))) => {
                 let used = self.memory(asked.request);
                 let _ = send(&mut *connection, Body::MemoryUse(used));

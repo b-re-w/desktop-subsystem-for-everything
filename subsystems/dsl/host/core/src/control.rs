@@ -97,6 +97,7 @@ impl Control {
                     Ok(Body::DistributionUp(up)) if guest.has(&up.id) => {
                         session.up(&up.id);
                         power.is_up(&up.id);
+                        power.disks_for(&up.id);
                     }
                     Ok(Body::DistributionEnded(ended)) if guest.has(&ended.id) => {
                         power.ended(&ended.id, &ended.failure);

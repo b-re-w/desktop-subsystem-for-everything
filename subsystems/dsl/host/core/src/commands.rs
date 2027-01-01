@@ -530,7 +530,8 @@ pub fn options(state: &Path, id: &str) -> Result<String, String> {
 }
 
 /// Has the setting `name` of the distribution `id` be `value`, or what it is without a choice for
-/// `None`. The default user holds from the next shell on, and the others from the next start.
+/// `None`. The default user holds from the next shell on, whether the host's disks are seen at once, and the
+/// others from the next start.
 pub fn set_option(state: &Path, id: &str, name: &str, value: Option<&str>) -> Result<(), String> {
     let id = named(state, Some(id))?;
     if let Some(done) = features::set_option(state, &id, name, value) {
@@ -543,6 +544,12 @@ pub fn set_option(state: &Path, id: &str, name: &str, value: Option<&str>) -> Re
     })?;
     match (setting, value) {
         (Setting::DefaultUser, Some(user)) => set_default_user(state, &id, user),
+        (Setting::HostDisks, value) => {
+            // A desktop that was added to a distribution sees what that one does.
+            let id = kernel_of(&id);
+            own_settings::choose(state, id, setting, value)?;
+            opener::see_disks(state, id)
+        }
         _ => own_settings::choose(state, &id, setting, value),
     }
 }
@@ -656,6 +663,12 @@ mod tests {
         assert!(options(&state, "a").unwrap().contains("host-name=work"));
         assert!(!options(&state, "b").unwrap().contains("work"));
         set_option(&state, "a", "host-name", None).unwrap();
+        // The host's disks are seen where the host tells of them, and nowhere before somebody says so.
+        let disks = set_option(&state, "a", "host-disks", Some("on"));
+        assert_eq!(disks.is_ok(), dsx_files::host_disk::sees_disks());
+        let sees = |id| own_settings::now(&state, id).host_disks;
+        assert_eq!(sees("a"), Some(disks.is_ok()));
+        assert_eq!((sees("b"), sees("a+kde")), (Some(false), sees("a")));
         assert!(!options(&state, "a").unwrap().contains("work"));
         let why = set_option(&state, "a", "memory", Some("4GB")).unwrap_err();
         assert!(why.contains("host-name"), "{why}");

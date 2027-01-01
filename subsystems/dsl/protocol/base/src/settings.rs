@@ -30,12 +30,13 @@ pub enum Setting {
     WindowsPath,
     CudaRuntime,
     Proxy,
+    HostDisks,
 }
 
 use Setting::*;
 
 impl Setting {
-    pub const ALL: [Setting; 11] = [
+    pub const ALL: [Setting; 12] = [
         DefaultUser,
         BootCommand,
         HostName,
@@ -47,6 +48,7 @@ impl Setting {
         WindowsPath,
         CudaRuntime,
         Proxy,
+        HostDisks,
     ];
 
     /// What the `dsl` command, the settings app and the file on the host call it.
@@ -63,6 +65,7 @@ impl Setting {
             WindowsPath => "windows-path",
             CudaRuntime => "cuda-runtime",
             Proxy => "proxy",
+            HostDisks => "host-disks",
         }
     }
 
@@ -70,9 +73,9 @@ impl Setting {
         Setting::ALL.into_iter().find(|one| one.name() == name)
     }
 
-    /// Its section and its key in `/etc/wsl.conf`.
-    fn in_file(self) -> (&'static str, &'static str) {
-        match self {
+    /// Its section and its key in `/etc/wsl.conf`. `None` for one that only the host's user chooses.
+    fn in_file(self) -> Option<(&'static str, &'static str)> {
+        Some(match self {
             DefaultUser => ("user", "default"),
             BootCommand => ("boot", "command"),
             HostName => ("network", "hostname"),
@@ -86,7 +89,8 @@ impl Setting {
             CudaRuntime => ("gpu", "cudaRuntime"),
             // WSL has it in the file of the host's, for all of its distributions.
             Proxy => ("network", "autoProxy"),
-        }
+            HostDisks => return None,
+        })
     }
 
     /// Whether it is on or off, and no text.
@@ -149,6 +153,7 @@ impl Settings {
             WindowsPath => self.windows_path = Some(switch(value)?),
             CudaRuntime => self.cuda_runtime = Some(switch(value)?),
             Proxy => self.proxy = Some(switch(value)?),
+            HostDisks => self.host_disks = Some(switch(value)?),
         }
         Ok(())
     }
@@ -168,6 +173,7 @@ impl Settings {
             WindowsPath => word(self.windows_path),
             CudaRuntime => word(self.cuda_runtime),
             Proxy => word(self.proxy),
+            HostDisks => word(self.host_disks),
         }
     }
 
@@ -246,6 +252,8 @@ pub fn effective(chosen: &Settings, first: &Settings, sandbox: bool) -> Settings
         windows_path: Some(programs && opens(chosen.windows_path, first.windows_path)),
         cuda_runtime: own(chosen.cuda_runtime, first.cuda_runtime),
         proxy: own(chosen.proxy, first.proxy),
+        // The guest has no word in this, and nobody sees them who did not choose to.
+        host_disks: Some(chosen.host_disks == Some(true)),
     }
 }
 
@@ -263,8 +271,9 @@ pub fn read(text: &str) -> (Settings, Vec<String>) {
         };
         let name = shown(&format!("{section}.{key}"));
         let known = Setting::ALL.into_iter().find(|one| {
-            let (of, called) = one.in_file();
-            of.eq_ignore_ascii_case(&section) && called.eq_ignore_ascii_case(&key)
+            one.in_file().is_some_and(|(of, called)| {
+                of.eq_ignore_ascii_case(&section) && called.eq_ignore_ascii_case(&key)
+            })
         });
         match known {
             None => wrong.push(format!("{name} is not a setting of DSL's")),
@@ -432,6 +441,19 @@ mod tests {
         assert_eq!(runs.drives, Some(true));
         assert_eq!(runs.windows_programs, Some(false));
         assert_eq!(runs.windows_path, Some(false));
+    }
+
+    #[test]
+    fn l_fr16_only_the_hosts_user_has_a_distribution_see_the_disks() {
+        let sees = |chosen: &Settings, first: &Settings| effective(chosen, first, false).host_disks;
+        let (on, none) = (of(&[(HostDisks, "on")]), Settings::default());
+        assert_eq!(sees(&none, &none), Some(false));
+        assert_eq!(sees(&on, &none), Some(true));
+        // Neither by a file of the guest's, nor by what a guest says that one has.
+        assert_eq!(sees(&none, &on), Some(false));
+        let (said, wrong) = read("[disks]\nhost-disks=true\n[]\nhost-disks=true\n");
+        assert_eq!(said, none);
+        assert_eq!(wrong.len(), 2);
     }
 
     #[test]

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use dsl_integration_protocol::{
     decode, encode, greet, AskMemory, Body, ChangeFeatures, DiskBrought, DiskMounted, Distribution,
     DistributionMemory, ExportDistribution, MountDisk, NotGreeted, OpenApp, OpenShell,
-    ReadInstalled, ReleaseDistribution, ShareFolder, StartDistribution, StopDistribution,
+    ReadInstalled, ReleaseDistribution, SeeDisks, ShareFolder, StartDistribution, StopDistribution,
     UnmountDisk, UseDefaultUser, WatchDistributions,
 };
 use dsx_base::percent::decode_text;
@@ -306,6 +306,23 @@ pub fn share(state: &Path, distribution: &str, what: &str, on: bool) -> Result<b
         // It ended before it took this.
         Err(why) if why == STOPPED => Ok(false),
         done => done.map(|()| true),
+    }
+}
+
+/// Has a distribution that runs see the host's disks, or not any more, as its setting says now, and waits until it
+/// does. One that is off goes by its setting as it starts.
+pub fn see_disks(state: &Path, distribution: &str) -> Result<(), String> {
+    let Some(mut connection) = running(state)? else {
+        return Ok(());
+    };
+    let body = Body::SeeDisks(SeeDisks {
+        request: 1,
+        distribution: distribution.to_owned(),
+    });
+    match ask(&mut *connection, body) {
+        // It ended before it took this.
+        Err(why) if why == STOPPED => Ok(()),
+        done => done,
     }
 }
 

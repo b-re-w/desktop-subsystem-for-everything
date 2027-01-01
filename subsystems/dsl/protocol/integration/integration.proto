@@ -72,6 +72,8 @@ message Envelope {
     DiskMounted disk_mounted = 43;
     // The `dsl` command to the service.
     UnmountDisk unmount_disk = 44;
+    // The `dsl` command to the service.
+    SeeDisks see_disks = 45;
     // Guest to host. The host answers with Opened.
     OpenLink open_link = 50;
     // Guest to host.
@@ -455,6 +457,13 @@ message DiskMounted {
   string place = 3;
   // The partitions that it has, by their names in the distribution's `/dev`.
   repeated string partitions = 4;
+}
+
+// The user chose whether a distribution sees the host's disks. Opened says that it does now, or does no longer.
+message SeeDisks {
+  // Chosen by the sender; Opened has it again.
+  uint64 request = 1;
+  string distribution = 2;
 }
 
 // Takes a disk away from the distribution that has it, or every disk from all of them. Opened says that what
