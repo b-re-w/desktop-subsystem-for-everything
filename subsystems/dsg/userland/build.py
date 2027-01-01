@@ -72,7 +72,9 @@ def fetch(name, url, revision, folders, into):
         if folders:
             git(into, "config", "remote.origin.promisor", "true")
             git(into, "config", "remote.origin.partialclonefilter", "blob:none")
-            git(into, "sparse-checkout", "set", "--cone", *folders.split())
+    if folders:
+        # The list may have grown since the folder was made.
+        git(into, "sparse-checkout", "set", "--cone", *folders.split())
     done = subprocess.run(["git", "-C", str(into), "rev-parse", "-q", "--verify", "HEAD"],
                           text=True, stdout=subprocess.PIPE)
     if done.stdout.strip() != revision:

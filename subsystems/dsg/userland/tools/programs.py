@@ -17,13 +17,13 @@ TOOLS = {
     "file_cmds": {
         "bin": "chmod cp dd df ln ls mkdir mv pax rm rmdir",
         "sbin": "mknod",
-        "usr/bin": "chflags cksum compress du install ipcrm ipcs mkfifo pathchk stat touch truncate xattr",
+        "usr/bin": "chflags cksum compress du ipcrm mkfifo pathchk stat touch truncate xattr",
         "usr/sbin": "chown",
     },
     "shell_cmds": {
         "bin": "date echo expr hostname kill pwd realpath sleep test",
-        "usr/bin": "apply basename dirname env false find getopt hexdump id jot killall lockf logname mktemp "
-                   "nice nohup printenv printf renice script seq shlock tee time true uname users w "
+        "usr/bin": "basename dirname env false find getopt hexdump id jot killall lockf logname mktemp "
+                   "nice nohup printenv printf renice script seq shlock tee time true uname users "
                    "what whereis which who xargs yes",
         "usr/sbin": "chroot",
         "usr/libexec": "path_helper",
@@ -57,7 +57,7 @@ DEFINES = {
 NEEDS = {
     "df": "util xo", "wc": "xo", "dd": "util", "du": "util", "ls": "util ncurses",
     "locale": "c++", "truncate": "util", "split": "util", "tail": "util",
-    "script": "util", "w": "util xo", "last": "xo", "users": "c++", "tabs": "ncurses", "ul": "ncurses",
+    "script": "util", "last": "xo", "users": "c++", "tabs": "ncurses", "ul": "ncurses",
 }
 # Compiled with the public headers alone: a private one has a macro with the name of a word of its own (BSD).
 PUBLIC = {"stty"}
@@ -68,7 +68,7 @@ NAMES = {
     "usr/bin/chgrp": "../sbin/chown", "usr/bin/sum": "cksum", "bin/link": "ln", "bin/unlink": "rm",
     "usr/bin/base64": "bintrans", "usr/bin/uuencode": "bintrans", "usr/bin/uudecode": "bintrans",
     "usr/bin/uncompress": "compress", "usr/bin/zcat": "compress", "usr/bin/cpio": "../../bin/pax",
-    "usr/bin/tar": "../../bin/pax", "usr/bin/uptime": "w", "sbin/sha1": "md5", "sbin/sha256": "md5",
+    "usr/bin/tar": "../../bin/pax", "sbin/sha1": "md5", "sbin/sha256": "md5",
     "sbin/sha512": "md5",
 }
 # Written for a program that the project makes a table for with a script of its own.
