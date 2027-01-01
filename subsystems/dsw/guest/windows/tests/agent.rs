@@ -71,6 +71,7 @@ fn w_fr5_the_agent_tells_of_a_window_that_comes_changes_and_goes() {
         streams: [None, Some(into.as_handle()), None],
         console: Console::None,
         token: None,
+        under: None,
     })
     .unwrap();
     drop(into);

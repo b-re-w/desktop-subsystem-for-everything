@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
+use std::sync::Arc;
 
 use dsl_base_protocol::{BUFFERS_LINK, PICTURES_LINK};
 use dsx_guest_windows::types::{buffer_message::Body, BufferPlane, WindowFrame, WindowImage};
@@ -23,6 +24,7 @@ use smithay::wayland::single_pixel_buffer::get_single_pixel_buffer;
 
 use super::frames::shm_format;
 use super::link::dial;
+use super::own::Own;
 use super::pictures::{Rows, Screen};
 use super::windows::rect;
 use crate::gfx::{Blend, ComposeLayer, Composed, Rect, ABGR8888, ARGB8888};
@@ -101,6 +103,8 @@ pub struct Drawn {
     share: Share,
     pictures: HashMap<u32, Picture>,
     buffers: HashMap<ObjectId, Named>,
+    /// The pictures of this program's own, and whether each is shown no more.
+    own: HashMap<u32, (Arc<Own>, bool)>,
     /// The buffers in the frame that was laid out last, and in each window's last frame, by display.
     laid: Vec<u32>,
     last: HashMap<u32, Vec<u32>>,
@@ -135,6 +139,7 @@ impl Drawn {
             share,
             pictures: HashMap::new(),
             buffers: HashMap::new(),
+            own: HashMap::new(),
             laid: Vec::new(),
             last: HashMap::new(),
             next: 1,
@@ -154,6 +159,7 @@ impl Drawn {
         let last = &self.last;
         let seen = |image: &u32| last.values().any(|images| images.contains(image));
         self.buffers.retain(|_, one| !one.gone || seen(&one.image));
+        self.own.retain(|image, (_, gone)| !*gone || seen(image));
     }
 
     fn tell(&mut self, body: Body) -> io::Result<()> {
@@ -255,6 +261,19 @@ impl Screen for Drawn {
         }
     }
 
+    fn reads_own(&mut self, own: &Arc<Own>) -> Option<u32> {
+        let image = self.name();
+        self.own.insert(image, (Arc::clone(own), false));
+        Some(image)
+    }
+
+    fn own_gone(&mut self, image: u32) {
+        if let Some((_, gone)) = self.own.get_mut(&image) {
+            *gone = true;
+            self.forget_gone();
+        }
+    }
+
     // The host reads the pictures alone, so none of these is about an app's buffer.
     fn lent(&mut self, _image: u32) {}
     fn read(&mut self, _display: u32, _frame: u64) {}
@@ -302,16 +321,27 @@ impl Screen for Drawn {
         self.laid.clear();
         for layer in layers {
             self.laid.push(layer.image);
-            let named = self.buffers.values().find(|one| one.image == layer.image);
-            let buffer = &named
-                .ok_or_else(|| other("a layer whose buffer is not there"))?
-                .buffer;
             let put = Put {
                 place: layer.place,
                 crop: layer.crop,
                 turn: layer.turn,
                 opaque: layer.blend == Blend::Opaque,
             };
+            if let Some((own, _)) = self.own.get(&layer.image) {
+                let (bytes, size) = (own.bytes(), own.size());
+                // SAFETY: the picture stays as it is for as long as it is there.
+                let source = unsafe {
+                    Source::new(bytes.as_ptr(), bytes.len(), 0, own.stride(), size, Own::DRM)
+                };
+                if let Some(source) = source {
+                    on.draw(&source, &put, &part);
+                }
+                continue;
+            }
+            let named = self.buffers.values().find(|one| one.image == layer.image);
+            let buffer = &named
+                .ok_or_else(|| other("a layer whose buffer is not there"))?
+                .buffer;
             if let Err(why) = draw(&mut on, buffer, &put, &part) {
                 // The app's own fault, which takes no other's window with it.
                 eprintln!("dsl-compositor: an app's picture is not shown: {why}");

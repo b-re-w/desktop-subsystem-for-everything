@@ -264,6 +264,7 @@ fn started(name: &str, token: &user::OwnedHandle) -> io::Result<Started> {
         streams: [Some(hears.as_handle()), Some(into.as_handle()), None],
         console: Console::None,
         token: Some(token),
+        under: None,
     };
     let elsewhere = Elsewhere {
         desktop: Some(DESKTOP),

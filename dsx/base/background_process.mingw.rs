@@ -29,9 +29,10 @@ use windows_sys::Win32::System::Pipes::{
 use windows_sys::Win32::System::Threading::{
     CreateEventW, CreateProcessAsUserW, CreateProcessW, DeleteProcThreadAttributeList,
     GetCurrentProcess, GetExitCodeProcess, GetProcessId, InitializeProcThreadAttributeList,
-    TerminateProcess, UpdateProcThreadAttribute, WaitForMultipleObjects, WaitForSingleObject,
-    CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, DETACHED_PROCESS, EXTENDED_STARTUPINFO_PRESENT,
-    INFINITE, PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+    OpenProcess, TerminateProcess, UpdateProcThreadAttribute, WaitForMultipleObjects,
+    WaitForSingleObject, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, DETACHED_PROCESS,
+    EXTENDED_STARTUPINFO_PRESENT, INFINITE, PROCESS_CREATE_PROCESS, PROCESS_INFORMATION,
+    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_PARENT_PROCESS,
     PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, STARTF_FORCEOFFFEEDBACK, STARTF_USESTDHANDLES,
     STARTUPINFOEXW, STARTUPINFOW,
 };
@@ -71,6 +72,8 @@ pub struct Background {
     pub output: Output,
     /// Whose rights it has ([`user::ordinary_token`]); this process's own without one.
     pub token: Option<user::OwnedHandle>,
+    /// The process it is a child of, by its number; this one without one. Its output is discarded.
+    pub under: Option<u32>,
 }
 
 impl Background {
@@ -81,6 +84,7 @@ impl Background {
             env: Vec::new(),
             output: Output::Discard,
             token: None,
+            under: None,
         }
     }
 }
@@ -100,6 +104,10 @@ pub struct Start<'a> {
     pub console: Console,
     /// Whose rights it has; this process's own without one.
     pub token: Option<&'a user::OwnedHandle>,
+    /// The process it is a child of, by its number, so that the host's list of processes has it there and
+    /// what ends this one's children leaves it alone. It has no streams then: they would be handles of
+    /// that process's. This one without one.
+    pub under: Option<u32>,
 }
 
 /// Where a program runs that is started into another session, as by a service. By default all of it is
@@ -408,23 +416,29 @@ struct Attributes {
     memory: Vec<usize>,
     /// The handles the list points at, which must stay where they are while it lives.
     handles: Box<[HANDLE]>,
+    /// The process the child is under, which the list points at.
+    under: Option<Box<(HANDLE, OwnedHandle)>>,
 }
 
 impl Attributes {
-    fn new(handles: Vec<HANDLE>, console: Console) -> io::Result<Attributes> {
+    fn new(handles: Vec<HANDLE>, console: Console, under: Option<u32>) -> io::Result<Attributes> {
         let mut size = 0usize;
         // SAFETY: asks only for the size; it fails with the size filled in.
-        unsafe { InitializeProcThreadAttributeList(std::ptr::null_mut(), 2, 0, &mut size) };
+        unsafe { InitializeProcThreadAttributeList(std::ptr::null_mut(), 3, 0, &mut size) };
         let words = size.div_ceil(std::mem::size_of::<usize>());
         let mut memory = vec![0usize; words.max(1)];
         // SAFETY: memory of the size asked for.
-        if unsafe { InitializeProcThreadAttributeList(memory.as_mut_ptr().cast(), 2, 0, &mut size) }
+        if unsafe { InitializeProcThreadAttributeList(memory.as_mut_ptr().cast(), 3, 0, &mut size) }
             == 0
         {
             return Err(io::Error::last_os_error());
         }
         let handles = handles.into_boxed_slice();
-        let mut list = Attributes { memory, handles };
+        let mut list = Attributes {
+            memory,
+            handles,
+            under: None,
+        };
         // Windows takes no empty list of handles. A start without any inherits nothing at all.
         if !list.handles.is_empty() {
             let (at, size) = (list.handles.as_ptr(), std::mem::size_of_val(&*list.handles));
@@ -434,6 +448,17 @@ impl Attributes {
             // Its handle is the value itself, not a pointer to it.
             let size = std::mem::size_of_val(&console);
             list.set(PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, console as _, size)?;
+        }
+        if let Some(id) = under {
+            // SAFETY: a plain call. The handle it makes is this function's.
+            let process = unsafe { OpenProcess(PROCESS_CREATE_PROCESS, 0, id) };
+            if process.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let under = list.under.insert(Box::new((process, owned(process))));
+            let at: *const HANDLE = &under.0;
+            let size = std::mem::size_of::<HANDLE>();
+            list.set(PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, at.cast(), size)?;
         }
         Ok(list)
     }
@@ -484,12 +509,16 @@ pub fn spawn(background: &Background) -> io::Result<BackgroundChild> {
         }
     };
     let streams = [&input, &out, err.as_ref().unwrap_or(&out)];
+    let streams = match background.under {
+        Some(_) => [None; 3],
+        None => streams.map(|stream| Some(stream.as_handle())),
+    };
     let child = start(&Start {
         program: &background.program,
         line: &command_line(&background.program.to_string_lossy(), &background.args),
         folder: None,
         env: &background.env,
-        streams: streams.map(|stream| Some(stream.as_handle())),
+        streams,
         // One that only answers has every stream it uses here, so it gets no console at all:
         // Windows would start another process to host it.
         console: match background.output {
@@ -497,6 +526,7 @@ pub fn spawn(background: &Background) -> io::Result<BackgroundChild> {
             Output::Capture => Console::None,
         },
         token: background.token.as_ref(),
+        under: background.under,
     })?;
     // This process's copies of the child's ends close here, so each pipe ends when the child does.
     Ok(BackgroundChild {
@@ -562,7 +592,12 @@ pub fn start_elsewhere(
     let raw = |stream: &OwnedHandle| stream.as_raw_handle() as HANDLE;
     let handles: Vec<HANDLE> = streams.iter().flatten().map(raw).collect();
     let inherits = i32::from(!handles.is_empty());
-    let mut attributes = Attributes::new(handles, start.console)?;
+    let mut attributes = Attributes::new(handles, start.console, start.under)?;
+    // A child has the rights of the process it is under, unless they are said.
+    let own = match (start.token, start.under) {
+        (None, Some(_)) => Some(user::own_token()?),
+        _ => None,
+    };
     let [input, output, error] =
         (streams.each_ref()).map(|stream| stream.as_ref().map_or(std::ptr::null_mut(), raw));
 
@@ -604,7 +639,7 @@ pub fn start_elsewhere(
     // the kind the flags say, an open token, and an extended start-up structure whose attribute
     // list names only the handles above, all of which outlive the call.
     let created = unsafe {
-        match start.token {
+        match start.token.or(own.as_ref()) {
             Some(token) => CreateProcessAsUserW(
                 token.0,
                 application.as_ptr(),
@@ -711,6 +746,7 @@ mod tests {
                 streams: [Some(input.as_handle()), None, None],
                 console: Console::Unseen,
                 token: None,
+                under: None,
             };
             start_elsewhere(&start, elsewhere)
         };
@@ -732,6 +768,22 @@ mod tests {
         };
         assert!(begin(&wrong).is_err());
         drop(end);
+    }
+
+    #[test]
+    fn l_fr1_a_program_starts_under_a_process_that_is_there_and_under_no_other() {
+        let shell = std::env::var("ComSpec").unwrap();
+        let mut background = Background::new(shell);
+        background.args = vec!["/c".into(), "exit 7".into()];
+        background.under = Some(std::process::id());
+        let child = spawn(&background).unwrap();
+        assert_eq!(
+            child.wait_for(Some(Duration::from_secs(60))).unwrap(),
+            Some(7)
+        );
+        // The number of no process: those are multiples of four.
+        background.under = Some(3);
+        assert!(spawn(&background).is_err());
     }
 
     /// A program that runs on may keep the writing end of what another one's output went to.

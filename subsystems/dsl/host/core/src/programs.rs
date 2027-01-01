@@ -196,7 +196,9 @@ fn guest_code(code: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dsl_run_protocol::types::{Argument, Variable};
+    use dsl_run_protocol::types::Argument;
+    #[cfg(windows)]
+    use dsl_run_protocol::types::Variable;
 
     /// What a distribution sees of a Windows host with the drive `C:`.
     fn places() -> Places {

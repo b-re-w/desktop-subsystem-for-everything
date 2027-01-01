@@ -11,6 +11,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::os::unix::fs::MetadataExt;
+use std::sync::Arc;
 
 use dsl_base_protocol::{GRAPHICS_LINK, GRAPHICS_NODE};
 use smithay::backend::allocator::dmabuf::Dmabuf;
@@ -21,6 +22,7 @@ use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
 use super::frames::rows;
 use super::link::Graphics;
 use super::memory::{Memory, Pixels};
+use super::own::Own;
 use super::pictures::{renderer_formats, renderer_takes, Rows, Screen};
 use crate::gfx::{
     compose_request, image_format, is_shared, upload_format, ComposeLayer, Composed, Rect,
@@ -86,6 +88,7 @@ impl Gpu {
         let (size, drm) = match &pixels {
             Pixels::Color(_) => ((1, 1), ABGR8888),
             Pixels::Buffer(_, size, drm) => (*size, *drm),
+            Pixels::Own(own) => (own.size(), Own::DRM),
         };
         let known = self.copies.get(&layer.surface);
         if known.is_none_or(|known| (known.size, known.drm) != (size, drm)) {
@@ -112,6 +115,7 @@ impl Gpu {
             renderer.update_image(copied.image, part, drm, |put| match &pixels {
                 Pixels::Color(color) => put(&color.to_le_bytes()),
                 Pixels::Buffer(buffer, ..) => rows(buffer, part, bytes, put),
+                Pixels::Own(own) => own.rows(part, put),
             })?;
         }
         copied.current = true;
@@ -259,6 +263,14 @@ impl Screen for Mixed {
 
     fn buffer_gone(&mut self, buffer: &ObjectId) {
         self.memory.buffer_gone(buffer);
+    }
+
+    fn reads_own(&mut self, own: &Arc<Own>) -> Option<u32> {
+        self.memory.reads_own(own)
+    }
+
+    fn own_gone(&mut self, image: u32) {
+        self.memory.own_gone(image);
     }
 
     fn lent(&mut self, image: u32) {

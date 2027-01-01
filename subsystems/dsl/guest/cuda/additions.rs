@@ -18,6 +18,7 @@
 mod containers;
 
 use crate::driver;
+use crate::layers::Layers;
 use crate::shown::{mounted, open_to_all};
 use crate::units::{Addition, Scope};
 use std::path::{Path, PathBuf};
@@ -272,29 +273,28 @@ fn profile() -> String {
 }
 
 /// What has a program that `sudo` and its like start take this subsystem's runtime as well, for a
-/// distribution without it. `user` is what the user changed in it, and `image` the publisher's files.
+/// distribution without it. `layers` are its files.
 ///
 /// On Debian and Ubuntu the distribution's own program writes the sessions of all of them, and it does so
 /// whenever a package brings something for them. So it is needed once. It keeps a file that the user wrote
 /// by hand. Elsewhere `sudo` reads a folder.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-pub fn sessions(additions: &[Addition], user: &Path, image: &Path) -> Option<Addition> {
+pub fn sessions(additions: &[Addition], layers: Layers) -> Option<Addition> {
     let ours =
         |addition: &Addition| matches!(addition, Addition::File { path, .. } if path == PROFILE);
     if !additions.iter().any(ours) {
         return None;
     }
-    let there = |path: &str| [user, image].iter().any(|layer| layer.join(path).exists());
-    if !there("usr/sbin/pam-auth-update") {
-        return there("etc/sudoers.d").then(|| Addition::File {
+    if !layers.has("usr/sbin/pam-auth-update") {
+        return layers.has("etc/sudoers.d").then(|| Addition::File {
             path: SUDOERS.to_owned(),
             bytes: format!("Defaults env_file={VARIABLES}\n").into_bytes(),
             mode: 0o440,
         });
     }
-    let sessions =
-        std::fs::read(user.join(SESSIONS)).or_else(|_| std::fs::read(image.join(SESSIONS)));
-    let has = sessions.is_ok_and(|sessions| holds(&sessions, VARIABLES.as_bytes()));
+    let has = layers
+        .read(SESSIONS)
+        .is_some_and(|sessions| holds(&sessions, VARIABLES.as_bytes()));
     (!has).then(|| Addition::Unit {
         scope: Scope::System,
         name: LOGIN_UNIT.to_owned(),
@@ -349,25 +349,23 @@ fn manager() -> [Addition; 2] {
 }
 
 /// What makes the loader's list anew, for a distribution whose list has not the libraries of
-/// `additions` and would lead a program elsewhere. `user` is what the user changed in it, and
-/// `image` the publisher's files.
+/// `additions` and would lead a program elsewhere. `layers` are its files.
 ///
 /// It is needed once: the list that was made stays the distribution's. One that names nobody's
 /// library of these names needs it not at all, since the loader then finds the links where it
 /// looks for whatever the list has not.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-pub fn list_anew(additions: &[Addition], user: &Path, image: &Path) -> Option<Addition> {
-    let list = std::fs::read(user.join(LIST)).or_else(|_| std::fs::read(image.join(LIST)));
-    let list = list.unwrap_or_default();
+pub fn list_anew(additions: &[Addition], layers: Layers) -> Option<Addition> {
+    let list = layers.read(LIST).unwrap_or_default();
     let folder = format!("usr/lib/{TRIPLET}");
     // Another system's loader looks in folders of other names.
-    let looks_there = image.join(&folder).is_dir();
+    let looks_there = layers.image.join(&folder).is_dir();
     // The list has a library by the name it gives itself, which these two are loaded by.
     let mut loaded = firsts(additions).filter(|name| driver::OWN.contains(name));
     let astray = loaded.any(|name| {
         let named = |place: &str| holds(&list, format!("{place}/{name}\0").as_bytes());
         // The user's file, or the mark that one was deleted, is seen before the link.
-        let hidden = std::fs::symlink_metadata(user.join(&folder).join(name)).is_ok();
+        let hidden = std::fs::symlink_metadata(layers.user.join(&folder).join(name)).is_ok();
         !named(FIRST) && (!looks_there || hidden || named(""))
     });
     astray.then(|| Addition::Unit {
@@ -553,7 +551,11 @@ mod tests {
         for layer in [&user, &image] {
             std::fs::create_dir_all(layer.join("etc/pam.d")).unwrap();
         }
-        let made = || sessions(&additions, &user, &image);
+        let layers = Layers {
+            user: &user,
+            image: &image,
+        };
+        let made = || sessions(&additions, layers);
         assert_eq!(made(), None, "nothing there has sessions");
         std::fs::create_dir_all(image.join("etc/sudoers.d")).unwrap();
         let expected = Addition::File {
@@ -570,7 +572,7 @@ mod tests {
             panic!("the sessions are not written");
         };
         assert!(started && is_instead(&format!("/run/systemd/system/{name}")));
-        assert_eq!(sessions(&[], &user, &image), None, "it is turned off");
+        assert_eq!(sessions(&[], layers), None, "it is turned off");
         std::fs::write(user.join(SESSIONS), profile).unwrap();
         assert_eq!(made(), None, "it is done once");
         std::fs::remove_dir_all(place).unwrap();
@@ -630,7 +632,11 @@ mod tests {
             std::fs::create_dir_all(made).unwrap();
         }
         let additions = placed(own(TRIPLET), TRIPLET);
-        let anew = || list_anew(&additions, &user, &image).is_some();
+        let layers = Layers {
+            user: &user,
+            image: &image,
+        };
+        let anew = || list_anew(&additions, layers).is_some();
         let list = |layer: &Path, places: &[String]| {
             std::fs::write(layer.join(LIST), places.join("\0") + "\0").unwrap();
         };
@@ -639,7 +645,7 @@ mod tests {
         // The publisher's list, which has none of them.
         list(&image, &[package("libc.so.6")]);
         assert!(!anew());
-        assert_eq!(list_anew(&[], &user, &image), None, "no driver");
+        assert_eq!(list_anew(&[], layers), None, "no driver");
         // What the user has under the name of a link hides it, whatever the list has.
         let own = user.join(&folder).join("libcuda.so.1");
         std::fs::write(&own, "").unwrap();

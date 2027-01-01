@@ -37,8 +37,9 @@ use crate::devices;
 use crate::disks;
 use crate::formats;
 use crate::jobs::Place;
+use crate::layers::{hide, Layers};
 use crate::programs::Programs;
-use crate::services::{self, Layers};
+use crate::services;
 use crate::settings;
 use crate::sys::{self, c_path, fail, mount};
 use crate::units::{self, Entry};
@@ -369,6 +370,24 @@ impl Distribution<'_> {
         Ok(Alone { root, user })
     }
 
+    /// Has the file DSL adds at `path` be seen in a folder that a package made. A distribution starts without
+    /// that file too.
+    fn uncover(&self, layers: Layers, path: &str) {
+        let real = follow(layers.image, Path::new(path));
+        match real.and_then(|real| layers.uncover(&real)) {
+            Ok(folders) => {
+                for folder in folders {
+                    println!(
+                        "dsl-init: /{} of {} shows what DSL adds",
+                        folder.display(),
+                        self.id
+                    );
+                }
+            }
+            Err(why) => eprintln!("dsl-init: {} may not see {path}: {why}", self.id),
+        }
+    }
+
     /// Puts the layers together, and what every start makes anew over them.
     fn make_root(&self, place: &Path) -> io::Result<(PathBuf, Settings)> {
         let [root, added, data, system] = FILE_SYSTEMS.map(|name| place.join(name));
@@ -386,12 +405,12 @@ impl Distribution<'_> {
             };
             additions.extend(crate::parts::web_links(has(&user) || has(&system)));
         }
-        additions.extend(crate::cuda::list_anew(&additions, &user, &system));
-        additions.extend(crate::cuda::sessions(&additions, &user, &system));
         let layers = Layers {
             user: &user,
             image: &system,
         };
+        additions.extend(crate::cuda::list_anew(&additions, layers));
+        additions.extend(crate::cuda::sessions(&additions, layers));
         let turned_on = services::turned_on(layers);
         let later = services::later(layers);
         additions.extend(services::before(&later, &turned_on));
@@ -431,9 +450,13 @@ impl Distribution<'_> {
         entries.extend(services::links_of_a_vm(&system));
         for entry in &entries {
             match entry {
-                Entry::Overlaid { path, text, mode } => add(&added, &system, path, text, *mode)?,
+                Entry::Overlaid { path, text, mode } => {
+                    add(&added, &system, path, text, *mode)?;
+                    self.uncover(layers, path);
+                }
                 Entry::OverlaidLink { path, target } => {
-                    link(&place_of(&added, &system, path)?, target)?
+                    link(&place_of(&added, &system, path)?, target)?;
+                    self.uncover(layers, path);
                 }
                 Entry::Hidden { path } => hide(&place_of(&added, &system, path)?)?,
                 _ => {}
@@ -970,15 +993,6 @@ fn link(path: &Path, target: &str) -> io::Result<()> {
         _ => {}
     }
     std::os::unix::fs::symlink(target, path)
-}
-
-/// Has the layers above `path`'s show no file there, as the overlay file system says it.
-fn hide(path: &Path) -> io::Result<()> {
-    // SAFETY: a NUL-terminated path.
-    match unsafe { libc::mknod(c_path(path).as_ptr(), libc::S_IFCHR, 0) } {
-        0 => Ok(()),
-        _ => Err(fail(&format!("hiding {}", path.display()))),
-    }
 }
 
 /// Puts a file DSL adds into its layer.
