@@ -97,6 +97,7 @@ pub mod png;
 pub mod process_states;
 pub mod resize_trace;
 pub mod sandbox;
+pub mod secret;
 #[cfg(target_os = "macos")]
 #[path = "security.macos.rs"]
 pub mod security;
