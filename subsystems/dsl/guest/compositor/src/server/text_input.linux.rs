@@ -126,7 +126,7 @@ impl State {
             return;
         };
         let mut editor = ImeEditor {
-            task_id: id,
+            window_id: id,
             kind: ImeInputKind::None as i32,
             ..Default::default()
         };
@@ -166,7 +166,7 @@ impl State {
                     (y + half) as i32,
                 );
                 self.tell_place(ImeCursor {
-                    task_id: id,
+                    window_id: id,
                     cursor: Some(at),
                 });
             }
@@ -180,7 +180,7 @@ impl State {
         let left = cursor.loc.x + place.0;
         let top = cursor.loc.y + place.1;
         let told = ImeCursor {
-            task_id: id,
+            window_id: id,
             cursor: Some(super::windows::rect(
                 pixels(left),
                 pixels(top),

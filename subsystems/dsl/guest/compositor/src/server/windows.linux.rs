@@ -272,7 +272,9 @@ impl State {
             bars::forget(&mut window, pictures);
         }
         if window.told.is_some() {
-            self.tell(Body::WindowRemoved(control::GuestWindowRemoved { task_id: id }));
+            self.tell(Body::WindowRemoved(control::GuestWindowRemoved {
+                window_id: id,
+            }));
         }
         window.frames.end(self.pictures.as_mut(), window.display);
         self.input_window_gone(id);
@@ -466,7 +468,9 @@ impl State {
                     let display = window.display;
                     let frames = std::mem::take(&mut window.frames);
                     frames.end(self.pictures.as_mut(), display);
-                    self.tell(Body::WindowRemoved(control::GuestWindowRemoved { task_id: id }));
+                    self.tell(Body::WindowRemoved(control::GuestWindowRemoved {
+                        window_id: id,
+                    }));
                     self.input_window_gone(id);
                     if let Some(Window {
                         role: Role::Toplevel(toplevel),
@@ -496,7 +500,7 @@ impl State {
         let (left, top) = window.place;
         let mut told = WindowUpdated {
             window: Some(control::GuestWindowUpdated {
-                task_id: id,
+                window_id: id,
                 bounds: Some(rect(left, top, left + width as i32, top + height as i32)),
                 focused: window.activated,
                 fullscreen: window.full_screen,
@@ -532,7 +536,7 @@ impl State {
                     (now.min_size, now.max_size)
                 });
                 limits(least, most);
-                about.package_name = app_of(toplevel);
+                about.app_id = app_of(toplevel);
                 told.process_id = self.process_of(&window.role);
                 with_states(toplevel.wl_surface(), |states| {
                     if let Some(data) = states.data_map.get::<XdgToplevelSurfaceData>() {
@@ -591,7 +595,7 @@ impl State {
                 );
                 told.process_id = self.process_of(&window.role);
                 about.label = x11.title();
-                about.package_name = x11.class();
+                about.app_id = x11.class();
                 if window.is_popup() {
                     let at = x11.geometry().loc;
                     let parent = self.windows.get(&window.parent);
@@ -617,7 +621,7 @@ impl State {
             });
         } else if let Some(button) = (told.window.as_ref())
             .filter(|about| window.draws_frame && !window.is_popup() && !about.non_resizeable)
-            .and_then(|about| self.maximize.of(&about.package_name))
+            .and_then(|about| self.maximize.of(&about.app_id))
         {
             let [left, top, right, bottom] = button
                 .area(f64::from(width) / scale)
@@ -672,7 +676,7 @@ impl State {
             let app = now
                 .window
                 .as_ref()
-                .map(|window| window.package_name.clone())
+                .map(|window| window.app_id.clone())
                 .unwrap_or_default();
             if let Some(described) = self.apps.describe(&app) {
                 self.tell(Body::AppDescribed(described));
@@ -968,7 +972,7 @@ impl State {
             .told
             .as_ref()
             .and_then(|told| told.window.as_ref())
-            .map(|window| window.package_name.clone())
+            .map(|window| window.app_id.clone())
         else {
             return;
         };

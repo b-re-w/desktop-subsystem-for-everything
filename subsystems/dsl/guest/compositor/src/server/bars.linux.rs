@@ -274,7 +274,7 @@ impl State {
         tool: PointerTool,
         action: PointerAction,
     ) -> bool {
-        let at = (event.task_id, f64::from(event.x), f64::from(event.y));
+        let at = (event.window_id, f64::from(event.x), f64::from(event.y));
         let down = match (tool, action) {
             (_, PointerAction::HoverExit | PointerAction::Cancel | PointerAction::Unspecified) => {
                 self.leave_bar();
@@ -308,7 +308,7 @@ impl State {
                 },
             );
             pointer.frame(self);
-            self.input.over = Some(event.task_id);
+            self.input.over = Some(event.window_id);
             self.tell_cursor(CursorShape::Default, None);
         }
         let before = std::mem::replace(&mut self.bars.down, down);

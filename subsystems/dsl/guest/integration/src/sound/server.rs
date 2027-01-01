@@ -531,7 +531,7 @@ impl Server {
                 let props = client_props(state, output.about.client, &inner.props);
                 AppAudioStream {
                     stream: self.line_name(output.about.index),
-                    package_name: app_id(&self.distribution, &props),
+                    app_id: app_id(&self.distribution, &props),
                     app_label: text(&props, Prop::ApplicationName).unwrap_or_default(),
                     volume: inner.level.loudest().min(1.0),
                     muted: inner.level.muted,

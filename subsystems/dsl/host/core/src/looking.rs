@@ -124,13 +124,13 @@ impl Looking {
             GuestEvent::Said(guest, Body::WindowUpdated(told)) => {
                 if let Some(window) = &told.window {
                     self.of(*guest, |open| {
-                        open.windows.insert((*guest, window.task_id));
+                        open.windows.insert((*guest, window.window_id));
                     });
                 }
             }
             GuestEvent::Said(guest, Body::WindowRemoved(gone)) => {
                 self.of(*guest, |open| {
-                    open.windows.remove(&(*guest, gone.task_id));
+                    open.windows.remove(&(*guest, gone.window_id));
                 });
             }
             // Its windows went with it.
@@ -205,7 +205,7 @@ pub mod tests {
 
     pub fn updated(guest: u32, task_id: i32) -> GuestEvent {
         let window = Some(GuestWindowUpdated {
-            task_id,
+            window_id: task_id,
             ..GuestWindowUpdated::default()
         });
         GuestEvent::Said(
@@ -218,7 +218,10 @@ pub mod tests {
     }
 
     pub fn removed(guest: u32, task_id: i32) -> GuestEvent {
-        GuestEvent::Said(guest, Body::WindowRemoved(GuestWindowRemoved { task_id }))
+        GuestEvent::Said(
+            guest,
+            Body::WindowRemoved(GuestWindowRemoved { window_id: task_id }),
+        )
     }
 
     #[test]

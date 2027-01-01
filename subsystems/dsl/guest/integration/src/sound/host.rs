@@ -176,7 +176,7 @@ pub fn apps_frame(streams: Vec<AppAudioStream>) -> Vec<u8> {
 pub fn app_volume(connection: &mut dyn Connection) -> Result<(String, f32, bool), String> {
     loop {
         if let Body::SetAppVolume(change) = receive(connection, None)? {
-            return Ok((change.package_name, change.volume, change.muted));
+            return Ok((change.app_id, change.volume, change.muted));
         }
     }
 }

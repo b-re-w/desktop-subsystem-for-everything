@@ -199,7 +199,7 @@ pub mod tests {
         let (mut mint, on_mint) = connect("mint");
         assert_ne!(on_ubuntu.id, on_mint.id);
 
-        let asked = Body::RequestFrame(RequestGuestWindowFrame { task_id: 7 });
+        let asked = Body::RequestFrame(RequestGuestWindowFrame { window_id: 7 });
         mint.send(&encode(asked.clone())).unwrap();
         match heard.recv_timeout(WAIT) {
             Ok(GuestEvent::Said(id, body)) => assert_eq!((id, body), (on_mint.id, asked)),

@@ -513,7 +513,7 @@ impl State {
     fn message(&mut self, body: Body) {
         match body {
             Body::WindowConfigure(configure) => self.configure(configure),
-            Body::CloseWindow(close) => self.close(close.task_id),
+            Body::CloseWindow(close) => self.close(close.window_id),
             Body::Pointer(event) => self.pointer_event(event),
             Body::CapturedPointer(event) => self.captured_pointer(event),
             Body::Key(key) => self.key(key),
@@ -533,10 +533,10 @@ impl State {
                 self.host_answered();
             }
             Body::RequestFrame(request) => {
-                if let Some(window) = self.windows.get_mut(&request.task_id) {
+                if let Some(window) = self.windows.get_mut(&request.window_id) {
                     window.frames.send_again();
                 }
-                self.draw(request.task_id);
+                self.draw(request.window_id);
             }
             Body::BufferReleased(released) => {
                 self.buffer_released(released.display_id, released.image)

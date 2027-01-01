@@ -475,7 +475,7 @@ impl Tasks {
         };
         Some(match body {
             Body::WindowUpdated(told) => self.updated(guest, told),
-            Body::WindowRemoved(gone) => match self.number_of(guest, gone.task_id) {
+            Body::WindowRemoved(gone) => match self.number_of(guest, gone.window_id) {
                 Some(number) => self.end(number),
                 None => Vec::new(),
             },
@@ -489,7 +489,7 @@ impl Tasks {
             }
             Body::AppDescribed(app) => self.described(guest, app),
             Body::ImeCursor(cursor) => {
-                let number = self.number_of(guest, cursor.task_id);
+                let number = self.number_of(guest, cursor.window_id);
                 let window = number.and_then(|number| self.windows.get(&number));
                 match (number, window, cursor.cursor) {
                     (Some(task_id), Some(window), Some(at)) => {
@@ -506,7 +506,7 @@ impl Tasks {
                 }
             }
             Body::ImeEditor(editor) => {
-                let number = self.number_of(guest, editor.task_id);
+                let number = self.number_of(guest, editor.window_id);
                 match (number, ImeEditor::from_control(&editor)) {
                     (Some(task_id), Ok((_, editor))) => {
                         if let Some(window) = self.windows.get_mut(&task_id) {
@@ -519,7 +519,7 @@ impl Tasks {
             }
             Body::PointerCapture(capture) => {
                 let captured = capture.captured;
-                (self.number_of(guest, capture.task_id).into_iter())
+                (self.number_of(guest, capture.window_id).into_iter())
                     .map(|task_id| Do::Change(TaskEvent::PointerCapture { task_id, captured }))
                     .collect()
             }
@@ -584,7 +584,7 @@ impl Tasks {
         if told.popup.is_none() || !self.places_popups() || self.number_of(guest, said).is_some() {
             return said;
         }
-        let id = told.window.as_ref().map(|window| window.task_id);
+        let id = told.window.as_ref().map(|window| window.window_id);
         let known = (id.and_then(|id| self.number_of(guest, id)))
             .and_then(|number| self.windows.get(&number))
             .filter(|window| window.popup)
@@ -610,7 +610,7 @@ impl Tasks {
         {
             return Vec::new();
         }
-        let id = about.task_id;
+        let id = about.window_id;
         let density = about.density_dpi.clamp(BASE / 4, BASE * 16);
         let popup = told.popup.is_some();
         let parent = (self.number_of(guest, told.parent_id))
@@ -647,7 +647,7 @@ impl Tasks {
                     self.last_window
                 };
                 // A menu or a dialog belongs to the program its window is in.
-                let package = parent.unwrap_or_else(|| self.package(guest, &about.package_name));
+                let package = parent.unwrap_or_else(|| self.package(guest, &about.app_id));
                 self.numbers.insert((guest, id), number);
                 let band = self.band_at(density);
                 let renderer_display = self.free_renderer_display(guest);
@@ -707,7 +707,7 @@ impl Tasks {
         if first && !self.apps.contains_key(&task.package_name) {
             // The window program shows the app's name before the guest says one.
             let window = &self.windows[&number];
-            let app = (window.told.window.as_ref()).map_or("", |about| &about.package_name);
+            let app = (window.told.window.as_ref()).map_or("", |about| &about.app_id);
             let named = AppDescribed {
                 app_id: app.to_owned(),
                 name: if app.is_empty() { &task.label } else { app }.to_owned(),
@@ -886,7 +886,9 @@ impl Tasks {
             match request {
                 TaskRequest::Close { task_id } => {
                     if let Some(window) = self.windows.get(&task_id) {
-                        let close = control::CloseGuestWindow { task_id: window.id };
+                        let close = control::CloseGuestWindow {
+                            window_id: window.id,
+                        };
                         done.push(Do::Tell(window.guest, Body::CloseWindow(close)));
                     }
                 }
@@ -978,7 +980,9 @@ impl Tasks {
                 }
                 TaskRequest::RequestFrame { task_id } => {
                     if let Some(window) = self.windows.get(&task_id) {
-                        let again = control::RequestGuestWindowFrame { task_id: window.id };
+                        let again = control::RequestGuestWindowFrame {
+                            window_id: window.id,
+                        };
                         done.push(Do::Tell(window.guest, Body::RequestFrame(again)));
                     }
                 }
@@ -1060,7 +1064,7 @@ impl Tasks {
         let bodies = match event {
             InputEvent::Pointer(pointer) => {
                 let mut told = pointer.to_control();
-                told.task_id = id;
+                told.window_id = id;
                 told.y -= window.band() as f32;
                 vec![Body::Pointer(told)]
             }
@@ -1075,7 +1079,7 @@ impl Tasks {
             }
             InputEvent::Capture(CaptureInput::Release { .. }) => {
                 vec![Body::PointerCapture(control::PointerCapture {
-                    task_id: id,
+                    window_id: id,
                     captured: false,
                 })]
             }
@@ -1110,7 +1114,7 @@ impl Tasks {
 fn typed(id: i32, editor: Option<&mut EditorText>, event: ImeEvent) -> Vec<Body> {
     let compose = |text: String| {
         Body::ImeComposition(control::ImeComposition {
-            task_id: id,
+            window_id: id,
             cursor: dsx_window::ime::utf16_len(&text) as u32,
             text,
         })
@@ -1122,12 +1126,12 @@ fn typed(id: i32, editor: Option<&mut EditorText>, event: ImeEvent) -> Vec<Body>
             },
             _,
         ) => vec![Body::ImeComposition(control::ImeComposition {
-            task_id: id,
+            window_id: id,
             text: text.clone(),
             cursor: *at,
         })],
         (ImeEvent::Commit { text, .. }, _) => vec![Body::ImeCommit(control::ImeCommit {
-            task_id: id,
+            window_id: id,
             text: text.clone(),
         })],
         (ImeEvent::DeleteSurrounding { before, after, .. }, _) => {
@@ -1155,7 +1159,10 @@ fn typed(id: i32, editor: Option<&mut EditorText>, event: ImeEvent) -> Vec<Body>
                 (text.units.get(from as usize..to as usize)).map(String::from_utf16_lossy)
             });
             match composed {
-                Some(text) => vec![Body::ImeCommit(control::ImeCommit { task_id: id, text })],
+                Some(text) => vec![Body::ImeCommit(control::ImeCommit {
+                    window_id: id,
+                    text,
+                })],
                 None => return Vec::new(),
             }
         }
@@ -1171,7 +1178,7 @@ fn typed(id: i32, editor: Option<&mut EditorText>, event: ImeEvent) -> Vec<Body>
 
 fn delete(id: i32, before: u32, after: u32) -> Body {
     Body::ImeDeleteSurrounding(control::ImeDeleteSurrounding {
-        task_id: id,
+        window_id: id,
         before_length: before,
         after_length: after,
     })
@@ -1188,14 +1195,14 @@ mod tests {
     fn window(id: i32, (width, height): (i32, i32)) -> WindowUpdated {
         WindowUpdated {
             window: Some(control::GuestWindowUpdated {
-                task_id: id,
+                window_id: id,
                 bounds: Some(control::Rect {
                     left: 0,
                     top: 0,
                     right: width,
                     bottom: height,
                 }),
-                package_name: "org.gnome.TextEditor".into(),
+                app_id: "org.gnome.TextEditor".into(),
                 label: "Notes".into(),
                 density_dpi: 96,
                 ..Default::default()
@@ -1223,7 +1230,7 @@ mod tests {
         let mut tasks = started();
         let number = open(&mut tasks, window(7, (700, 500)));
         let frames = control::GuestWindowFrames {
-            task_id: 7,
+            window_id: 7,
             display_id: number as u32,
         };
         assert_eq!(say(&mut tasks, Body::WindowFrames(frames)), []);
@@ -1314,7 +1321,7 @@ mod tests {
         assert_eq!(done[1], Do::Opened(number as u32));
         assert!(tasks.listed(&[number]).is_empty(), "once");
 
-        let gone = Body::WindowRemoved(control::GuestWindowRemoved { task_id: 7 });
+        let gone = Body::WindowRemoved(control::GuestWindowRemoved { window_id: 7 });
         assert_eq!(
             say(&mut tasks, gone),
             [
@@ -1493,7 +1500,7 @@ mod tests {
         let mut tasks = started();
         let number = open(&mut tasks, window(1, (640, 480)));
         let mut menu = window(2, (200, 300));
-        menu.window.as_mut().unwrap().package_name.clear();
+        menu.window.as_mut().unwrap().app_id.clear();
         menu.parent_id = 1;
         menu.popup = Some(
             Popup {
@@ -1671,7 +1678,7 @@ mod tests {
         };
         let dialog = |id: i32, app: &str, parent_id: i32| {
             let mut dialog = window(id, (300, 200));
-            dialog.window.as_mut().unwrap().package_name = app.into();
+            dialog.window.as_mut().unwrap().app_id = app.into();
             dialog.parent_id = parent_id;
             Body::WindowUpdated(dialog)
         };
@@ -1715,7 +1722,7 @@ mod tests {
         let [Do::Tell(GUEST_ID, Body::Pointer(told))] = &done[..] else {
             panic!("{done:?}");
         };
-        assert_eq!((told.task_id, told.x, told.y), (7, 12.0, 8.0));
+        assert_eq!((told.window_id, told.x, told.y), (7, 12.0, 8.0));
     }
 
     #[test]
@@ -1723,7 +1730,7 @@ mod tests {
         let mut tasks = started();
         let number = open(&mut tasks, window(7, (640, 480)));
         let editor = control::ImeEditor {
-            task_id: 7,
+            window_id: 7,
             kind: control::ImeInputKind::Text as i32,
             text: "say hanja".into(),
             text_start: 100,
@@ -1738,7 +1745,7 @@ mod tests {
             end: 109,
         }));
         let compose = Body::ImeComposition(control::ImeComposition {
-            task_id: 7,
+            window_id: 7,
             text: "hanja".into(),
             cursor: 5,
         });

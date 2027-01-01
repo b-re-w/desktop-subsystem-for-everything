@@ -389,7 +389,7 @@ impl State {
             return self.touched(&event, action);
         }
         if matches!(tool, PointerTool::Pen | PointerTool::Eraser) {
-            let at = (event.task_id, f64::from(event.x), f64::from(event.y));
+            let at = (event.window_id, f64::from(event.x), f64::from(event.y));
             let (id, x, y) = if matches!(action, PointerAction::Move | PointerAction::Up) {
                 self.where_pressed(at, self.input.pressed)
             } else {
@@ -401,7 +401,7 @@ impl State {
                 self.dismiss_popups_unless(under.0.is_some().then_some(id));
             }
             // The cursor the app asks for is shown in the window the host's pointer is in.
-            self.input.over = Some(event.task_id);
+            self.input.over = Some(event.window_id);
             if self.pen_event(&event, tool, action, under) {
                 return;
             }
@@ -440,13 +440,13 @@ impl State {
             _ => {}
         }
         let held = self.input.buttons != 0;
-        let (id, x, y) = self.window_under((event.task_id, x, y), held);
+        let (id, x, y) = self.window_under((event.window_id, x, y), held);
         if !held {
             self.input.pressed = Some(id);
         }
         // The cursor is shown in the window the host's pointer is in, also over a menu's shadow.
         let over = if self.input.pressed == Some(id) {
-            event.task_id
+            event.window_id
         } else {
             id
         };
@@ -584,7 +584,7 @@ impl State {
         let slot = TouchSlot::from(Some(event.pointer_id));
         let touch = self.touch.clone();
         let time = now();
-        let at = (event.task_id, f64::from(event.x), f64::from(event.y));
+        let at = (event.window_id, f64::from(event.x), f64::from(event.y));
         let (id, x, y) = if action == PointerAction::Down {
             let at = self.window_under(at, false);
             self.input.touched.insert(event.pointer_id, at.0);
@@ -635,7 +635,7 @@ impl State {
     pub fn captured_pointer(&mut self, event: control::CapturedPointer) {
         let scale = self
             .windows
-            .get(&event.task_id)
+            .get(&event.window_id)
             .map_or(1.0, |window| window.scale);
         let pointer = self.pointer.clone();
         let time = Duration::from(Clock::<Monotonic>::new().now());
@@ -693,7 +693,7 @@ impl State {
         });
         if locks && self.input.locked.replace(id) != Some(id) {
             self.tell(Body::PointerCapture(control::PointerCapture {
-                task_id: id,
+                window_id: id,
                 captured: true,
             }));
         }
@@ -730,7 +730,7 @@ impl State {
             });
         }
         self.tell(Body::PointerCapture(control::PointerCapture {
-            task_id: id,
+            window_id: id,
             captured: false,
         }));
     }

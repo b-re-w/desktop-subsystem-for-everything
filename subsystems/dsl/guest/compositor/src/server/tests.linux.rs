@@ -411,7 +411,7 @@ fn l_fr4_a_menu_turns_at_the_edge_of_the_monitor_and_its_shadow_does_not_count()
 
 fn mouse(id: i32, (x, y): (i32, i32), action: PointerAction, buttons: u32) -> PointerEvent {
     PointerEvent {
-        task_id: id,
+        window_id: id,
         x: x as f32,
         y: y as f32,
         tool: PointerTool::Mouse as i32,

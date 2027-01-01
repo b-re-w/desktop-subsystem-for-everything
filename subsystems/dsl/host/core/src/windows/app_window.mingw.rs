@@ -143,7 +143,7 @@ pub fn run(state: &Path, app: String) -> Result<(), String> {
     run_host(HostRun {
         connector: Box::new(Manager(names::hosts(state))),
         attach: Attach {
-            package_name: app,
+            app_id: app,
             process_id: std::process::id(),
             launch: false,
             shortcut_id: String::new(),

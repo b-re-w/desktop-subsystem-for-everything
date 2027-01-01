@@ -983,7 +983,7 @@ impl Manager {
                 }
             }
             Body::WindowUpdated(told) => {
-                let id = told.window.as_ref().map(|window| window.task_id);
+                let id = told.window.as_ref().map(|window| window.window_id);
                 let program = told.process_id;
                 let done = self.tasks.said(guest, Body::WindowUpdated(told));
                 self.carry_out(done.unwrap_or_default());
