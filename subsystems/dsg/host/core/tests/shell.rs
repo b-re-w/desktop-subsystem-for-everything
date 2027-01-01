@@ -20,6 +20,8 @@ struct Shell {
     stream: ShellStream,
     input: ShellInput,
     said: String,
+    /// All of it, for when something does not come.
+    all: String,
 }
 
 /// What a command said and how it ended.
@@ -58,6 +60,7 @@ impl Dsg {
             input: stream.input().unwrap(),
             stream,
             said: String::new(),
+            all: String::new(),
         }
     }
 
@@ -103,8 +106,12 @@ impl Shell {
                 return;
             }
             match self.stream.reply().unwrap() {
-                ShellReply::Output { data, .. } => self.said += &String::from_utf8_lossy(&data),
-                ended => panic!("{text:?} did not come before {ended:?}: {:?}", self.said),
+                ShellReply::Output { data, .. } => {
+                    let data = String::from_utf8_lossy(&data);
+                    self.said += &data;
+                    self.all += &data;
+                }
+                ended => panic!("{text:?} did not come before {ended:?}: {:?}", self.all),
             }
         }
     }
