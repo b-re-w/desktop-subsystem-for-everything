@@ -456,6 +456,9 @@ hosted_touch(x86_saved_state_t *state, uint64_t address, unsigned long access)
 
 	registers->isf.cs = USER64_CS;
 	(void)ml_set_interrupts_enabled(TRUE);
+	if (__improbable(hosted_tells)) {
+		hosted_tell_fault(state, T_PAGE_FAULT, address, access);
+	}
 	if (access & HOSTED_ACCESS_REFUSED) {
 		/* The page may be there, and the host had no memory to show it with. */
 		for (;;) {

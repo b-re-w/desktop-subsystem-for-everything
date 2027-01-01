@@ -15,6 +15,8 @@
 #include <i386/seg.h>
 #include <i386/thread.h>
 #include <mach/i386/syscall_sw.h>
+#include <vm/pmap.h>
+#include <i386/pmap_internal.h>
 #include <vm/vm_map_internal.h>
 #include <vm/vm_map_lock_internal.h>
 #include <vm/vm_map_xnu.h>
@@ -99,6 +101,49 @@ hosted_tell_answer(const x86_saved_state_t *state)
 		    from->isf.rflags & 1 ? ", an error" : "");
 		tell(what, "");
 	}
+}
+
+/*
+ * One that comes again and again is told of at its second time and then ever more seldom. What the kernel's
+ * tables say of the page then is what the fault before made of them.
+ */
+void
+hosted_tell_fault(const x86_saved_state_t *state, unsigned int trap, uint64_t address, unsigned long access)
+{
+	static uint64_t last_address, last_code, times;
+	const uint64_t code = state->ss_64.isf.rip;
+	vm_map_t map = current_map();
+	const pt_entry_t *at;
+	vm_map_entry_t entry;
+	char what[256];
+	uint64_t start = 0, end = 0;
+	unsigned int may = 0, may_ever = 0, copies = 0;
+
+	if (address == last_address && code == last_code) {
+		times++;
+	} else {
+		last_address = address;
+		last_code = code;
+		times = 1;
+	}
+	if ((times & (times - 1)) != 0) {
+		return;
+	}
+	at = address < hosted_table->user_end ? pmap_pte(map->pmap, address) : NULL;
+	vm_map_ilk_lock_shared(map);
+	entry = vm_map_lookup(map, address);
+	if (entry != VM_MAP_ENTRY_NULL) {
+		start = entry->vme_start;
+		end = entry->vme_end;
+		may = entry->protection;
+		may_ever = entry->max_protection;
+		copies = entry->needs_copy;
+	}
+	vm_map_ilk_unlock_shared(map);
+	(void)snprintf(what, sizeof(what), "fault %u at %llx for %llx, access %#lx, time %llu; its entry is %llx; "
+	    "%llx to %llx may %x of %x%s", trap, code, address, access, times, at == NULL ? 0 : (uint64_t)*at,
+	    start, end, may, may_ever, copies ? ", to be copied" : "");
+	tell(what, "");
 }
 
 /* Where in its file the code at `at` is, for a thread of `task`. */

@@ -208,6 +208,8 @@ extern void hosted_programs_gone(void);
 extern bool hosted_tells;
 extern void hosted_tell_call(x86_saved_state_t *state);
 extern void hosted_tell_answer(const x86_saved_state_t *state);
+/* A touch of a page that the program did not have, and with another number a fault of its code. */
+extern void hosted_tell_fault(const x86_saved_state_t *state, unsigned int trap, uint64_t address, unsigned long access);
 
 /* What programs' threads did, for whoever reads the host process's output. */
 extern void hosted_programs_report(void);
