@@ -110,11 +110,15 @@ class Bundles(unittest.TestCase):
         kernel.mkdir()
         for name in KERNEL:
             (kernel / name).write_text(f"{name} of the kernel\n")
+        system = cls.folder / "system"
+        system.mkdir()
+        for name in ("zsh.txt", "dyld.txt"):
+            (system / name).write_text(f"{name} of the system\n")
         for host, options in {**HOSTS, **{name: options for name, (_, options) in OTHERS.items()}}.items():
             if host.endswith("linux"):
                 options = [*options, "--glibc", str(glibc)]
             if host.startswith("dsg"):
-                options = [*options, "--kernel", str(kernel)]
+                options = [*options, "--kernel", str(kernel), "--system", str(system)]
             subprocess.run([sys.executable, str(SCRIPT), str(cls.folder / host), "--version", "0.0.1", *options],
                            check=True)
 
@@ -143,6 +147,8 @@ class Bundles(unittest.TestCase):
                          "Nothing of Apple's corecrypto is in the kernel"):
                 self.assertIn(part, notice, host)
             self.assertLessEqual(set(KERNEL), self.names(host), host)
+            for name in ("zsh.txt", "dyld.txt"):
+                self.assertIn(f"{name} of the system", self.read(host, "system.txt"), host)
         self.assertIn("GNU C Library", self.read("dsg-linux", "NOTICE.txt"))
         # What is not in it is not named as if it were.
         for host in OTHERS:

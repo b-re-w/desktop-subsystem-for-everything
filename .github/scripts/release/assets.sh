@@ -17,6 +17,7 @@
 #             DSG-v<v>-win-x64-setup.exe                   dsg-windows-x64
 #             DSG-v<v>-linux-x64.deb and .rpm              dsg-linux-x64
 #             DSG-v<v>-kernel-source-x64.tar.gz            the source of XNU as DSG's kernel has it
+#             DSG-v<v>-system-source-x64.tar.gz            the source of the guest's system in them
 #             DSG-v<v>-glibc-source-x64.tar                as DSL's, for dsg-process
 #           The three licences ask for the sources (NOTICE.txt in every package), so a release
 #           without one of them is not published.
@@ -89,11 +90,13 @@ listed() {
             dsg-windows-x64)
                 echo "DSG-v$version-win-$arch-setup.exe dsg-windows-$arch dsg-setup-$version-$arch.exe"
                 echo "DSG-v$version-kernel-source-$arch.tar.gz dsg-kernel-source-$guest kernel-source.tar.gz"
+                echo "DSG-v$version-system-source-$arch.tar.gz dsg-system-source-$guest system-source.tar.gz"
                 ;;
             dsg-linux-x64)
                 echo "DSG-v$version-linux-$arch.deb dsg-linux-amd64 dsg_${version}_amd64.deb"
                 echo "DSG-v$version-linux-$arch.rpm dsg-linux-amd64 dsg-$version-1.$guest.rpm"
                 echo "DSG-v$version-kernel-source-$arch.tar.gz dsg-kernel-source-$guest kernel-source.tar.gz"
+                echo "DSG-v$version-system-source-$arch.tar.gz dsg-system-source-$guest system-source.tar.gz"
                 echo "DSG-v$version-glibc-source-$arch.tar dsg-linux-amd64-glibc-source *"
                 ;;
             *) die "there is no installer for $host" ;;

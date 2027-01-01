@@ -73,6 +73,8 @@ artifacts() {
         mkdir -p "$from/$arch"
         echo source > "$from/$arch/kernel-source.tar.gz"
     done
+    mkdir -p "$from/dsg-system-source-x86_64"
+    echo source > "$from/dsg-system-source-x86_64/system-source.tar.gz"
     mkdir -p "$from"/{dsw-windows-x64,dsg-windows-x64,dsg-linux-amd64,dsg-linux-amd64-glibc-source}
     for arch in dsw dsg; do echo 0.0.1 > "$from/$arch-windows-x64/$arch-setup-0.0.1-x64.exe"; done
     echo 0.0.1 > "$from/dsg-linux-amd64/dsg_0.0.1_amd64.deb"
@@ -94,7 +96,7 @@ a_release_has_every_file_and_no_other() {
     # Every subsystem has an installer, for each host that its kernel starts on.
     names="$(bash $scripts/assets.sh names --version 0.0.1)"
     for file in DSW-v0.0.1-win-x64-setup.exe DSG-v0.0.1-win-x64-setup.exe DSG-v0.0.1-linux-x64.{deb,rpm} \
-        DSG-v0.0.1-kernel-source-x64.tar.gz DSG-v0.0.1-glibc-source-x64.tar DSL-v0.0.1-win-x64-setup.exe; do
+        DSG-v0.0.1-{kernel,system}-source-x64.tar.gz DSG-v0.0.1-glibc-source-x64.tar DSL-v0.0.1-win-x64-setup.exe; do
         grep -qxF "$file" <<< "$names" || fail "a release has no $file"
     done
     refused bash $scripts/assets.sh names --version 0.0.1 --hosts dsw-linux-x64

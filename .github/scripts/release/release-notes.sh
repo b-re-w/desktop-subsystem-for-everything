@@ -106,16 +106,15 @@ fi
 if [[ -n "$dsg_rows" ]]; then
     cat <<END
 
-### DSG: to look at, no app runs yet
+### DSG: a shell, no app with a window yet
 
 | File | For |
 | --- | --- |
 $dsg_rows
 
-Then \`dsg-kernel\` in a new terminal starts the real XNU, which prints what it does and runs a first
-small program of ours. When that program has ended, the kernel stops with a panic, as it has nothing
-more to run. On Windows it needs Windows Hypervisor Platform. The kernel is built without the
-protection that keeps its types apart, so it is not for a program you do not trust.
+Then \`dsg\` in a new terminal opens a shell (zsh) on the real XNU, with the tools that Apple publishes.
+What you write stays in the folder DSG of your local application data, or in \`~/.local/share/dsg\`. DSG
+runs while a shell is open. On Windows it needs Windows Hypervisor Platform.
 END
 fi
 cat <<END
@@ -153,6 +152,9 @@ for file in "$folder/$begin-glibc-source-"*; do
 done
 for file in "$folder/$dsg-kernel-source-"*; do
     [[ ! -f "$file" ]] || echo "- **$(basename "$file")**: XNU as DSG's kernel has it (Apple Public Source License 2.0), with this project's changes and how to build it. Apple's corecrypto is neither in it nor in the kernel."
+done
+for file in "$folder/$dsg-system-source-"*; do
+    [[ ! -f "$file" ]] || echo "- **$(basename "$file")**: the guest's system of DSG (Apple Public Source License 2.0 and others), with this project's changes and how to build it."
 done
 for file in "$folder/$dsg-glibc-source-"*; do
     [[ ! -f "$file" ]] || echo "- **$(basename "$file")**: the GNU C Library inside \`dsg-process\` of the Linux packages (LGPL 2.1)."

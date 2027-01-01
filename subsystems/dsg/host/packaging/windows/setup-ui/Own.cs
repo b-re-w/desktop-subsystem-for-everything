@@ -8,10 +8,10 @@ namespace Dsx.Setup
     {
         public const string Title = "DSG";
 
-        public const string Command = "dsg-kernel";
+        public const string Command = "dsg";
 
-        /// <summary>DSG keeps nothing of a user yet.</summary>
-        public static readonly string Kept = null;
+        /// <summary>The user's disk.</summary>
+        public static readonly string Kept = @"%LOCALAPPDATA%\DSG";
     }
 
     /// <summary>DSG's green in the light and the dark theme: the main button, the progress bar, the badge

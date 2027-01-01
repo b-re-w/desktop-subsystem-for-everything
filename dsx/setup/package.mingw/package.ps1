@@ -22,7 +22,8 @@ function Invoke-Wix([string]$what, [string[]]$with) {
     if ($warnings) { throw "$what gave $($warnings.Count) warning(s): $($warnings -join '; ')" }
 }
 
-# The files the package $msi installs, by their paths in its folder INSTALLFOLDER, with their sizes.
+# The files the package $msi installs, by their paths in its folder INSTALLFOLDER, with their sizes. The profiles for
+# the terminal are in a folder of the terminal's, and are not among them.
 function Get-PackagedFiles([string]$msi) {
     $call = { param($of, $name, $how, $with) $of.GetType().InvokeMember($name, $how, $null, $of, $with) }
     # The package's file is held until the last of these is let go.
@@ -50,10 +51,11 @@ function Get-PackagedFiles([string]$msi) {
         foreach ($row in & $read 'SELECT `File`.`FileName`, `File`.`FileSize`, `Component`.`Directory_` FROM `File`, `Component` WHERE `File`.`Component_` = `Component`.`Component`' 3) {
             $path = ($row[0] -split '\|')[-1]
             for ($at = $row[2]; $at -ne 'INSTALLFOLDER'; $at = $above[$at]) {
+                if ($at -eq 'CommonAppDataFolder') { break }
                 if (-not $at) { throw "$msi installs $path outside its folder" }
                 $path = "$($named[$at])\$path"
             }
-            "$path $($row[1])"
+            if ($at -eq 'INSTALLFOLDER') { "$path $($row[1])" }
         }
     } finally {
         & $free $database
@@ -164,6 +166,7 @@ function Assert-Packaged([string]$Msi, [string]$Stage) {
 #   PackageCode, BundleCode
 #                 the upgrade codes, by which Windows knows a newer version of the same: never to be changed
 #   Comments      what the list of installed apps says of it
+#   Terminal      a file with profiles for Windows Terminal, which every user has then
 #   Certificate, Timestamp
 #                 as in Set-Signature
 function New-SubsystemSetup {
@@ -179,6 +182,7 @@ function New-SubsystemSetup {
         [Parameter(Mandatory)][guid]$BundleCode,
         [Parameter(Mandatory)][string]$Comments,
         [Parameter(Mandatory)][string]$Out,
+        [string]$Terminal,
         [string]$Certificate,
         [string]$Timestamp
     )
@@ -218,7 +222,8 @@ function New-SubsystemSetup {
     $msi = Join-Path $Out "$file-$Version-x64.msi"
     $setup = Join-Path $Out "$file-setup-$Version-x64.exe"
     $common = @("-arch", "x64", "-d", "Version=$packageVersion", "-d", "Name=$Name")
-    Invoke-Wix "building the package" (@("build") + $common + @("-d", "Comments=$Comments", "-d", "UpgradeCode=$PackageCode",
+    $profiles = if ($Terminal) { @("-d", "Terminal=$Terminal") } else { @() }
+    Invoke-Wix "building the package" (@("build") + $common + $profiles + @("-d", "Comments=$Comments", "-d", "UpgradeCode=$PackageCode",
         "-d", "SourceDir=$Stage", "-d", "Command=$Command", "-d", "Actions=$actions", "$here\package.wxs", "-o", $msi))
     Assert-Packaged $msi $Stage
     Set-Signature @signing $msi

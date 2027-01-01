@@ -619,7 +619,7 @@ jobs:
       matrix:
         include:
           - { name: DSW, of: dsw, part: dsw-drivers, with: "-Drivers .scratch/part" }
-          - { name: DSG, of: dsg, part: dsg-kernel-x86_64, with: "-Kernel .scratch/part" }
+          - { name: DSG, of: dsg, part: dsg-kernel-x86_64, with: "-Kernel .scratch/part -System .scratch/system" }
     runs-on: windows-latest
     timeout-minutes: 45
     defaults:
@@ -642,6 +642,13 @@ jobs:
         with:
           name: ${{ matrix.part }}
           path: .scratch/part
+
+      - name: Download the guest's system
+        if: matrix.of == 'dsg'
+        uses: actions/download-artifact@v4
+        with:
+          name: dsg-system-x86_64
+          path: .scratch/system
 
       - name: Install WiX 5
         run: dotnet tool install --global wix --version 5.0.2
@@ -713,6 +720,12 @@ jobs:
           name: dsg-kernel-x86_64
           path: .scratch/kernel
 
+      - name: Download the guest's system
+        uses: actions/download-artifact@v4
+        with:
+          name: dsg-system-x86_64
+          path: .scratch/system
+
       - name: Download dsg-process
         uses: actions/download-artifact@v4
         with:
@@ -724,21 +737,21 @@ jobs:
           for version in $VERSION $NEXT; do
             programs="$PWD/.scratch/programs-$version" licenses=".scratch/licenses-$version"
             python3 subsystems/dsl/host/packaging/licenses/notices.py "$licenses" --of dsg --version "$version" \
-              --host x86_64-unknown-linux-gnu --kernel .scratch/kernel/licences --glibc ".scratch/guest-process/$version/glibc"
+              --host x86_64-unknown-linux-gnu --kernel .scratch/kernel/licences --system .scratch/system/licences --glibc ".scratch/guest-process/$version/glibc"
             bash .github/scripts/installer/build-programs.sh "$version" "$programs" ".scratch/guest-process/$version/dsg-process" dsg
             bash subsystems/dsg/host/packaging/linux/build-packages.sh --version "$version" --out ".scratch/packages-$version" \
-              --programs "$programs" --kernel .scratch/kernel --licenses "$licenses"
+              --programs "$programs" --kernel .scratch/kernel --system .scratch/system --licenses "$licenses"
           done
 
       # A package with a part missing has to fail here, not on a user's computer.
       - name: Check that a missing part fails the build
         run: |
-          rm .scratch/kernel/first-program
+          rm .scratch/system/system.hfs
           if bash subsystems/dsg/host/packaging/linux/build-packages.sh --version 0.0.9 --out .scratch/packages-missing \
-              --programs ".scratch/programs-$VERSION" --kernel .scratch/kernel --licenses ".scratch/licenses-$VERSION" 2> why; then
-            echo "a package without its first program was built"; exit 1
+              --programs ".scratch/programs-$VERSION" --kernel .scratch/kernel --system .scratch/system --licenses ".scratch/licenses-$VERSION" 2> why; then
+            echo "a package without the guest's system was built"; exit 1
           fi
-          grep -F "would be without the guest's first program" why
+          grep -F "would be without the guest's system" why
 
       - name: Upload the packages
         uses: actions/upload-artifact@v4

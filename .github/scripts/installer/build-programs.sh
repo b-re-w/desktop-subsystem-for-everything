@@ -33,8 +33,9 @@ case "$subsystem" in
         ;;
     dsg)
         export DSG_VERSION="$version"
+        cargo build --release --locked -p dsg-host-core --bins
         cargo build --release --locked -p dsg-host-kernel --bin dsg-kernel
-        cp target/release/dsg-kernel "$folder"
+        cp target/release/{dsg,dsg-hostd,dsg-kernel} "$folder"
         ;;
     *) echo "$usage" >&2; exit 2 ;;
 esac

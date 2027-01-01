@@ -5,7 +5,7 @@
                [--windows] [--glibc <folder>]
     notices.py <folder> --of dsw --version <version> --host <target> --windows
     notices.py <folder> --of dsg --version <version> --host <target> --kernel <folder>
-               [--windows] [--glibc <folder>]
+               --system <folder> [--windows] [--glibc <folder>]
 
 For DSL it writes:
 
@@ -29,7 +29,7 @@ For DSL it writes:
                     own notices, from the folder build-guest-process.sh writes (--glibc)
 
 For the others it writes what of that they have, and for DSG the licences that the build of its kernel
-puts beside the kernel (--kernel).
+puts beside the kernel (--kernel), and system.txt with all those of the guest's system (--system).
 
 The crates are the ones Cargo resolves for the programs that are installed, for the targets those
 are built for. One whose licence is not among ALLOWED fails the package, and so does one that has to
@@ -68,7 +68,7 @@ OTHERS = {
     },
     "dsg": {
         "dsx": {"windows": ["dsx-setup-actions"]},
-        "subsystems/dsg": {"host": ["dsg-host-kernel"]},
+        "subsystems/dsg": {"host": ["dsg-host-core", "dsg-host-kernel"]},
     },
 }
 TEXTS = ("licen", "copying", "notice", "unlicense", "copyright")
@@ -312,8 +312,14 @@ def dsg_notice(version: str) -> list:
         "    Monocypher, Copyright (c) Loup Vaillant, under the BSD-2-Clause licence or CC0 (monocypher.md).",
         "    Headers of minidarwin, under the MIT licence (minidarwin.txt).",
         "",
-        "The first program (dsg-first-program)",
-        "    This project's own, which says one line and ends (Apache License 2.0).",
+        "The guest's system (dsg-system and dsg-data)",
+        "    Programs and libraries that Apple publishes the source of, with changes of this project's, and",
+        "    zsh, ncurses, LLVM's runtime libraries, openlibm, BearSSL and libxo. They contain Original Code",
+        "    and Modifications of Original Code under the Apple Public Source License, version 2.0. system.txt",
+        "    has the licences of all of them, and where each is from. Nothing in it is under the GPL.",
+        "    The whole source, as it was changed, is offered beside this package:",
+        *beside(version, f"DSG-v{version}-system-source-x64.tar.gz"),
+        "    Nothing of Apple's corecrypto is in the system or in that source.",
         "",
     ]
 
@@ -404,13 +410,14 @@ def main():
     parser.add_argument("--host", required=True, help="the target of the host's programs")
     parser.add_argument("--guest", help="the target of the guest's programs")
     parser.add_argument("--kernel", type=Path, help="the folder of the licences of DSG's kernel")
+    parser.add_argument("--system", type=Path, help="the folder of the licences of DSG's system")
     parser.add_argument("--windows", action="store_true", help="also what only setup.exe has")
     parser.add_argument("--glibc", type=Path, help="what build-guest-process.sh says of the C library")
     options = parser.parse_args()
     if (options.of == "dsl") != (options.guest is not None):
         sys.exit("notices.py: --guest is for DSL, and DSL needs it")
-    if (options.of == "dsg") != (options.kernel is not None):
-        sys.exit("notices.py: --kernel is for DSG, and DSG needs it")
+    if (options.of == "dsg") != (options.kernel is not None) or (options.kernel is None) != (options.system is None):
+        sys.exit("notices.py: --kernel and --system are for DSG, and DSG needs them")
     if ("linux" in options.host) != (options.glibc is not None):
         sys.exit("notices.py: --glibc is for the packages of Linux, where the program of a guest's process has glibc inside it")
     glibc = (options.glibc / "source").read_text(encoding="utf-8").strip() if options.glibc else ""
@@ -455,6 +462,11 @@ def main():
             sys.exit(f"notices.py: {options.kernel} has no licence of the kernel")
         for text in texts:
             shutil.copyfile(text, options.folder / text.name)
+    if options.system:
+        texts = [text.read_text(encoding="utf-8") for text in sorted(options.system.iterdir())]
+        if not texts:
+            sys.exit(f"notices.py: {options.system} has no licence of the system")
+        write("system.txt", ("\n\n" + "#" * 80 + "\n\n").join(texts))
     if options.glibc:
         shutil.copyfile(HERE / "lgpl-2.1.txt", options.folder / "lgpl-2.1.txt")
         shutil.copyfile(options.glibc / "copyright", options.folder / "glibc.txt")

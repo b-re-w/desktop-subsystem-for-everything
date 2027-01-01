@@ -4,6 +4,8 @@
 #   kernel (Linux, x86_64) fetches the pinned source, compiles and links the kernel, and keeps the
 #     logs, the linker's map and the list of what nothing defines, also when the build fails
 #     With kernel_source it keeps the source too, which a release has beside its packages
+#   system (Linux, x86_64) builds the guest's system, dyld, libSystem, zsh and the tools, and with
+#     kernel_source keeps its source too
 #   boot (Windows and Linux, x86_64) starts the kernel with DSG's own program, as a host process,
 #     and checks its version line and that it stopped where its machine layer ends
 name: DSG kernel test
@@ -186,9 +188,91 @@ jobs:
           path: .scratch/xnu/ccache
           key: ${{ steps.ccache.outputs.cache-primary-key }}
 
+  system:
+    name: Build the guest's system (x86_64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      DSX_DSG_WORK: ${{ github.workspace }}/.scratch/dsg-userland/work
+      CCACHE_DIR: ${{ github.workspace }}/.scratch/dsg-userland/ccache
+      CCACHE_COMPILERCHECK: content
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: false
+
+      - name: Install the tools
+        run: |
+          bash .github/scripts/ci/apt-update.sh -q
+          sudo apt-get install -y -q clang-20 lld-20 llvm-20 ccache tcsh bison flex m4 unifdef perl gawk rpcsvc-proto
+
+      - name: Check what makes the guest's side of the messages
+        run: uv run --no-project python subsystems/dsg/protocol/tests/c_codec_test.py
+
+      - name: Restore the compiler's cache
+        id: ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: .scratch/dsg-userland/ccache
+          key: dsg-userland-objects-${{ hashFiles('subsystems/dsg/userland/**', 'patches/**') }}
+          restore-keys: dsg-userland-objects-
+
+      - name: Build and check the system
+        run: uv run --no-project python subsystems/dsg/userland/build.py system
+
+      - name: Put what a package takes together
+        run: |
+          mkdir -p .scratch/system
+          cp -r .scratch/dsg-userland/work/out/{system.hfs,data.hfs,licences} .scratch/system/
+
+      - name: Upload the system with its licences
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsg-system-x86_64
+          path: .scratch/system
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Upload the logs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsg-system-logs-x86_64
+          path: |
+            .scratch/dsg-userland/work/out/summary.txt
+            .scratch/dsg-userland/work/out/logs/*.log
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 3
+
+      - name: Pack the system's source
+        if: inputs.kernel_source
+        run: bash .github/scripts/kernel/source-bundle-dsg-system.sh "$RUNNER_TEMP/system-source.tar.gz"
+
+      - name: Upload the system's source
+        if: inputs.kernel_source
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsg-system-source-x86_64
+          path: ${{ runner.temp }}/system-source.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+      - name: Keep the compiler's cache
+        if: ${{ !cancelled() && steps.ccache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: .scratch/dsg-userland/ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
+
   boot:
     name: Start the kernel (${{ matrix.name }})
-    needs: kernel
+    needs: [kernel, system]
     if: ${{ !inputs.without_boot }}
     strategy:
       fail-fast: false
@@ -301,6 +385,35 @@ jobs:
           [ "${held:-262144}" -lt 262144 ] || { echo "::error::the addresses take memory: ${held:-unknown} KiB"; failed=1; }
           [ "$code" = 2 ] || { echo "::error::it ended with $code and not with 2, as a panic does"; failed=1; }
           [ "$failed" = 0 ]
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: dsg-system-x86_64
+          path: system
+
+      # As it is installed: the command starts the service, which starts the kernel with the system's disk
+      # and the user's, and the shell's words, outputs and exit codes come back.
+      - name: Run commands in the guest's shell
+        run: |
+          cd subsystems/dsg
+          cargo build --locked -p dsg-host-core --bins
+          programs=target/debug
+          cp ../../kernel/kernel "$programs/dsg-xnu"
+          cp ../../system/system.hfs "$programs/dsg-system"
+          cp ../../system/data.hfs "$programs/dsg-data"
+          dsg() { timeout 120 "$programs/dsg${{ matrix.suffix }}" "$@" < /dev/null; }
+          logs() {
+            for state in "${LOCALAPPDATA:-}/DSG" "$HOME/.local/share/dsg"; do cat "$state/kernel.log" 2> /dev/null || true; done
+          }
+          is() {
+            [ "$1" = "$2" ] || { echo "::error::it says '$1' and not '$2'"; logs; exit 1; }
+          }
+          is "$(dsg -- /bin/sh -c 'echo one two | tr a-z A-Z')" 'ONE TWO'
+          is "$(dsg -- /usr/bin/uname -s)" Darwin
+          dsg -- /bin/sh -c 'echo kept > /var/root/kept; exit 7' || is "$?" 7
+          # The guest ended with the last shell, and what was written is there at the next start.
+          is "$(dsg -- /bin/cat /var/root/kept)" kept
+          logs
 
       # The release's program has no test in it, and starts what is beside it.
       - name: Test DSG's own code

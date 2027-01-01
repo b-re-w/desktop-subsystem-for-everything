@@ -10,6 +10,8 @@
   Build variables (-d): Version, Name (such as DSX), Comments (what the list of installed apps says),
   UpgradeCode, SourceDir (the folder with everything the package installs), Command (the program there
   that the user starts) and Actions (the library with the package's own action, which ..\actions is).
+  Terminal, which may be left out, is a file with profiles for Windows Terminal: it goes where the terminal
+  reads those of every user.
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
     <Package Name="$(Name)"
@@ -54,6 +56,21 @@
             </Component>
         </ComponentGroup>
 
+        <?ifdef Terminal?>
+        <StandardDirectory Id="CommonAppDataFolder">
+            <Directory Id="TerminalMicrosoft" Name="Microsoft">
+                <Directory Id="TerminalApp" Name="Windows Terminal">
+                    <Directory Id="TerminalFragments" Name="Fragments">
+                        <Directory Id="TerminalOwn" Name="$(Name)" />
+                    </Directory>
+                </Directory>
+            </Directory>
+        </StandardDirectory>
+        <Component Id="Terminal" Directory="TerminalOwn" Guid="*">
+            <File Id="Terminal" Source="$(Terminal)" Name="profiles.json" KeyPath="yes" />
+        </Component>
+        <?endif?>
+
         <Binary Id="Actions" SourceFile="$(Actions)" />
         <SetProperty Id="StopPrograms" Value="[INSTALLFOLDER]" Sequence="execute" Before="StopPrograms" />
         <CustomAction Id="StopPrograms" BinaryRef="Actions" DllEntry="StopPrograms" Execute="deferred" Impersonate="no" Return="ignore" />
@@ -64,6 +81,9 @@
 
         <Feature Id="Main" Title="$(Name)" Level="1">
             <ComponentGroupRef Id="Programs" />
+            <?ifdef Terminal?>
+            <ComponentRef Id="Terminal" />
+            <?endif?>
         </Feature>
     </Package>
 </Wix>
