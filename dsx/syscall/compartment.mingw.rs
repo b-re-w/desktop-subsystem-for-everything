@@ -26,6 +26,17 @@ fn check(call: &'static str, code: i32) -> Result<(), Error> {
     }
 }
 
+/// Whether `code` says that the computer has no room for something of the hypervisor's now.
+fn no_room(code: i32) -> bool {
+    /// How a code of Windows' own looks as the platform gives it (`HRESULT_FROM_WIN32`).
+    const WINDOWS: u32 = 0x8007_0000;
+    let code = code as u32;
+    code & 0xFFFF_0000 == WINDOWS
+        && dsx_memory::refusal::is_refusal(&std::io::Error::from_raw_os_error(
+            (code & 0xFFFF) as i32,
+        ))
+}
+
 /// The most virtual processors Windows gives a partition. A partition's processor count is
 /// fixed before it is set up, and the 241st processor is refused with 0xC035000E whatever the
 /// count says (measured on Windows 11 build 26300).
@@ -230,6 +241,92 @@ unsafe impl Send for Partition {}
 unsafe impl Sync for Partition {}
 
 impl Partition {
+    fn made(trap: SyscallTrap) -> Result<Self, Error> {
+        let mut handle: WHV_PARTITION_HANDLE = 0;
+        let steps = Steps::default();
+        // SAFETY: the calls take the handle and plain values that live across each call.
+        unsafe {
+            steps.time("WHvCreatePartition", || {
+                check("WHvCreatePartition", WHvCreatePartition(&mut handle))
+            })?;
+            let inside = trap == SyscallTrap::Inside;
+            let numbers = if inside && has_numbers() { MOST } else { 0 };
+            let made = Partition {
+                handle,
+                first: Mutex::new(None),
+                inside,
+                pairs: (0..numbers).map(|_| AtomicU16::new(0)).collect(),
+                programs: AtomicU32::new(0),
+                forgot_at: (0..if controls() & IBPB != 0 { MOST } else { 0 })
+                    .map(|_| AtomicU32::new(0))
+                    .collect(),
+                steps,
+            };
+            made.steps.time("processor count", || {
+                made.property(WHvPartitionPropertyCodeProcessorCount, &MOST)
+            })?;
+            if controls() != 0 {
+                // What a partition has by itself, and those controls. Nothing a program sees changes: its
+                // `cpuid` is answered here.
+                let mut features = Features::default();
+                let mut written = 0u32;
+                check(
+                    "WHvGetPartitionProperty",
+                    WHvGetPartitionProperty(
+                        handle,
+                        WHvPartitionPropertyCodeProcessorFeaturesBanks,
+                        (&raw mut features).cast(),
+                        size_of::<Features>() as u32,
+                        &mut written,
+                    ),
+                )?;
+                features.words = 2;
+                features.features[0] |= controls();
+                made.steps.time("features", || {
+                    made.property(WHvPartitionPropertyCodeProcessorFeaturesBanks, &features)
+                })?;
+            }
+            // Every exception leaves the compartment: there is no handler inside it, but for a page
+            // fault where the guest's kernel has a place (`crate::door`). Bit 2 of
+            // the extended exits asks for that, for the exceptions the bitmap names. The
+            // invalid opcode exception must be among them when `syscall` is left undefined.
+            let mut can_exit = 0u64;
+            let mut written = 0u32;
+            made.steps.time("WHvGetCapability", || {
+                check(
+                    "WHvGetCapability",
+                    WHvGetCapability(
+                        WHvCapabilityCodeExceptionExitBitmap,
+                        (&mut can_exit as *mut u64).cast(),
+                        size_of::<u64>() as u32,
+                        &mut written,
+                    ),
+                )
+            })?;
+            let handled = match trap {
+                SyscallTrap::Inside => 1 << crate::door::PAGE_FAULT,
+                _ => 0,
+            };
+            let exceptions = can_exit & EXCEPTIONS & !handled;
+            if trap == SyscallTrap::Undefined && exceptions & (1 << INVALID_OPCODE) == 0 {
+                return Err(Error {
+                    call: "WHvGetCapability",
+                    code: E_NOTIMPL,
+                });
+            }
+            // Bit 0 asks for `cpuid` to leave the compartment, so the code gets the host
+            // processor's own answers rather than the hypervisor's.
+            made.steps.time("exits", || {
+                made.property(WHvPartitionPropertyCodeExtendedVmExits, &5u64)?;
+                made.property(WHvPartitionPropertyCodeExceptionExitBitmap, &exceptions)
+            })?;
+            made.steps.time("WHvSetupPartition", || {
+                check("WHvSetupPartition", WHvSetupPartition(handle))
+            })?;
+            Ok(made)
+        }
+    }
+
     unsafe fn property<T>(
         &self,
         code: WHV_PARTITION_PROPERTY_CODE,
@@ -795,90 +892,20 @@ unsafe impl partition::Hypervisor for Partition {
         MOST
     }
 
+    /// The hypervisor takes physical memory for a partition, and a computer that is short of it right now has
+    /// it again in a moment. Nobody else's program is to end for that: it waits for Windows to say so, and
+    /// not without end, as the guest's kernel may have a processor wait for the program meanwhile.
     fn new(trap: SyscallTrap) -> Result<Self, Error> {
-        let mut handle: WHV_PARTITION_HANDLE = 0;
-        let steps = Steps::default();
-        // SAFETY: the calls take the handle and plain values that live across each call.
-        unsafe {
-            steps.time("WHvCreatePartition", || {
-                check("WHvCreatePartition", WHvCreatePartition(&mut handle))
-            })?;
-            let inside = trap == SyscallTrap::Inside;
-            let numbers = if inside && has_numbers() { MOST } else { 0 };
-            let made = Partition {
-                handle,
-                first: Mutex::new(None),
-                inside,
-                pairs: (0..numbers).map(|_| AtomicU16::new(0)).collect(),
-                programs: AtomicU32::new(0),
-                forgot_at: (0..if controls() & IBPB != 0 { MOST } else { 0 })
-                    .map(|_| AtomicU32::new(0))
-                    .collect(),
-                steps,
-            };
-            made.steps.time("processor count", || {
-                made.property(WHvPartitionPropertyCodeProcessorCount, &MOST)
-            })?;
-            if controls() != 0 {
-                // What a partition has by itself, and those controls. Nothing a program sees changes: its
-                // `cpuid` is answered here.
-                let mut features = Features::default();
-                let mut written = 0u32;
-                check(
-                    "WHvGetPartitionProperty",
-                    WHvGetPartitionProperty(
-                        handle,
-                        WHvPartitionPropertyCodeProcessorFeaturesBanks,
-                        (&raw mut features).cast(),
-                        size_of::<Features>() as u32,
-                        &mut written,
-                    ),
-                )?;
-                features.words = 2;
-                features.features[0] |= controls();
-                made.steps.time("features", || {
-                    made.property(WHvPartitionPropertyCodeProcessorFeaturesBanks, &features)
-                })?;
-            }
-            // Every exception leaves the compartment: there is no handler inside it, but for a page
-            // fault where the guest's kernel has a place (`crate::door`). Bit 2 of
-            // the extended exits asks for that, for the exceptions the bitmap names. The
-            // invalid opcode exception must be among them when `syscall` is left undefined.
-            let mut can_exit = 0u64;
-            let mut written = 0u32;
-            made.steps.time("WHvGetCapability", || {
-                check(
-                    "WHvGetCapability",
-                    WHvGetCapability(
-                        WHvCapabilityCodeExceptionExitBitmap,
-                        (&mut can_exit as *mut u64).cast(),
-                        size_of::<u64>() as u32,
-                        &mut written,
-                    ),
-                )
-            })?;
-            let handled = match trap {
-                SyscallTrap::Inside => 1 << crate::door::PAGE_FAULT,
-                _ => 0,
-            };
-            let exceptions = can_exit & EXCEPTIONS & !handled;
-            if trap == SyscallTrap::Undefined && exceptions & (1 << INVALID_OPCODE) == 0 {
-                return Err(Error {
-                    call: "WHvGetCapability",
-                    code: E_NOTIMPL,
-                });
-            }
-            // Bit 0 asks for `cpuid` to leave the compartment, so the code gets the host
-            // processor's own answers rather than the hypervisor's.
-            made.steps.time("exits", || {
-                made.property(WHvPartitionPropertyCodeExtendedVmExits, &5u64)?;
-                made.property(WHvPartitionPropertyCodeExceptionExitBitmap, &exceptions)
-            })?;
-            made.steps.time("WHvSetupPartition", || {
-                check("WHvSetupPartition", WHvSetupPartition(handle))
-            })?;
-            Ok(made)
-        }
+        const AT_MOST: std::time::Duration = std::time::Duration::from_secs(4);
+        let until = std::time::Instant::now() + AT_MOST;
+        dsx_memory::refusal::until_there_is_room(
+            || Self::made(trap),
+            |why| no_room(why.code),
+            || {
+                let left = until.saturating_duration_since(std::time::Instant::now());
+                dsx_memory::refusal::physical_comes(left)
+            },
+        )
     }
 
     unsafe fn map(&self, at: u64, memory: *mut u8, len: u64, write: bool) -> Result<(), Error> {
@@ -2796,6 +2823,18 @@ mod tests {
         code.extend((0x12_3456_0000u64 + DATA + LEFT).to_le_bytes());
         code.extend([0x48, 0x89, 0x30, 0x48, 0x89, 0x50, 0x08, 0xC3]);
         code
+    }
+
+    #[test]
+    fn x_nfr5_only_a_want_of_memory_has_a_partition_tried_again() {
+        for (code, room) in [
+            (0x8007_05AAu32, true),
+            (0x8007_000E, true),
+            (0x8007_0057, false),
+            (0xC035_0005, false),
+        ] {
+            assert_eq!(no_room(code as i32), room, "{code:#x}");
+        }
     }
 
     /// The kernel may have a small stack for the way in, with something else right below it.
