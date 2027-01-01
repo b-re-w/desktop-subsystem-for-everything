@@ -7,7 +7,7 @@
 # (licences).
 # -System is the folder with the guest's system that subsystems/dsg/userland/build.py made there: system.hfs,
 # data.hfs and its licences (licences).
-# -Certificate signs every program and package, as dsx\setup\package.mingw\package.ps1 says.
+# -Certificate signs every program and package, as apps\setup\package.mingw\package.ps1 says.
 #
 # It needs Rust, the .NET SDK, uv or Python, and WiX 5 (dotnet tool install wix --version 5.0.2).
 param(
@@ -21,7 +21,7 @@ $ErrorActionPreference = 'Stop'
 
 $dsg = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
 $root = (Resolve-Path (Join-Path $dsg '..\..')).Path
-. "$root\dsx\setup\package.mingw\package.ps1"
+. "$root\apps\setup\package.mingw\package.ps1"
 $null = Get-PackageVersion $Version
 
 $out = Join-Path $dsg 'target\installer'

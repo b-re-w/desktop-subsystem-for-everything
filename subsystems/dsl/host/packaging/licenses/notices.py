@@ -63,11 +63,11 @@ PROGRAMS = {
 # The same for the subsystems whose guest has no program of this repository's.
 OTHERS = {
     "dsw": {
-        "dsx": {"windows": ["dsx-setup-actions"]},
+        "apps/setup": {"windows": ["dsx-setup-actions"]},
         "subsystems/dsw": {"host": ["dsw-host", "dsw-host-kernel"]},
     },
     "dsg": {
-        "dsx": {"windows": ["dsx-setup-actions"]},
+        "apps/setup": {"windows": ["dsx-setup-actions"]},
         "subsystems/dsg": {"host": ["dsg-host-core", "dsg-host-kernel"]},
     },
 }

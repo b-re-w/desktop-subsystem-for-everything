@@ -198,9 +198,9 @@ class Bundles(unittest.TestCase):
             self.assertLessEqual(set(offered), published, host)
 
     def test_x_nfr6_every_dotnet_package_is_known(self):
-        projects = [*(PACKAGING / "windows").rglob("*.csproj"), *(ROOT / "dsx/setup").rglob("*.csproj"), *(ROOT / "apps/settings/windows").rglob("*.csproj"),
-                    *(ROOT / "apps/settings/windows").rglob("*.props"), *(ROOT / "dsx/settings").rglob("*.csproj"),
-                    *(ROOT / "dsx/settings").rglob("*.props")]
+        projects = [*(PACKAGING / "windows").rglob("*.csproj"), *(ROOT / "apps/setup").rglob("*.csproj"), *(ROOT / "apps/settings/windows").rglob("*.csproj"),
+                    *(ROOT / "apps/settings/windows").rglob("*.props"), *(ROOT / "apps/settings/common").rglob("*.csproj"),
+                    *(ROOT / "apps/settings/common").rglob("*.props")]
         found = set()
         for project in projects:
             if ".Tests" not in project.name:

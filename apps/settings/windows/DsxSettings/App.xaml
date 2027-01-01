@@ -10,7 +10,7 @@
                 <ui:ThemesDictionary Theme="Light" />
                 <ui:ControlsDictionary />
                 <!-- The look that the settings apps of every subsystem share, after the library's styles it
-                     extends (dsx/settings/window.mingw). -->
+                     extends (apps/settings/common/window.mingw). -->
                 <ResourceDictionary Source="/TitleBarStyle.xaml" />
                 <ResourceDictionary Source="/Theme.xaml" />
             </ResourceDictionary.MergedDictionaries>
