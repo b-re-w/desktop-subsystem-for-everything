@@ -32,9 +32,9 @@ use windows_sys::Win32::System::Threading::{
     OpenProcess, TerminateProcess, UpdateProcThreadAttribute, WaitForMultipleObjects,
     WaitForSingleObject, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, DETACHED_PROCESS,
     EXTENDED_STARTUPINFO_PRESENT, INFINITE, PROCESS_CREATE_PROCESS, PROCESS_INFORMATION,
-    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_PARENT_PROCESS,
-    PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, STARTF_FORCEOFFFEEDBACK, STARTF_USESTDHANDLES,
-    STARTUPINFOEXW, STARTUPINFOW,
+    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST,
+    PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
+    STARTF_FORCEOFFFEEDBACK, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW,
 };
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
@@ -119,6 +119,8 @@ pub struct Elsewhere<'a> {
     pub desktop: Option<&'a str>,
     /// Who may do what with its process, as text (SDDL).
     pub rights: Option<&'a str>,
+    /// The job that it is in from its first instant, and with it all that it starts.
+    pub job: Option<BorrowedHandle<'a>>,
 }
 
 /// The console a started program is in.
@@ -418,17 +420,24 @@ struct Attributes {
     handles: Box<[HANDLE]>,
     /// The process the child is under, which the list points at.
     under: Option<Box<(HANDLE, OwnedHandle)>>,
+    /// The job it is in, in the same way.
+    job: Option<Box<HANDLE>>,
 }
 
 impl Attributes {
-    fn new(handles: Vec<HANDLE>, console: Console, under: Option<u32>) -> io::Result<Attributes> {
+    fn new(
+        handles: Vec<HANDLE>,
+        console: Console,
+        under: Option<u32>,
+        job: Option<BorrowedHandle<'_>>,
+    ) -> io::Result<Attributes> {
         let mut size = 0usize;
         // SAFETY: asks only for the size; it fails with the size filled in.
-        unsafe { InitializeProcThreadAttributeList(std::ptr::null_mut(), 3, 0, &mut size) };
+        unsafe { InitializeProcThreadAttributeList(std::ptr::null_mut(), 4, 0, &mut size) };
         let words = size.div_ceil(std::mem::size_of::<usize>());
         let mut memory = vec![0usize; words.max(1)];
         // SAFETY: memory of the size asked for.
-        if unsafe { InitializeProcThreadAttributeList(memory.as_mut_ptr().cast(), 3, 0, &mut size) }
+        if unsafe { InitializeProcThreadAttributeList(memory.as_mut_ptr().cast(), 4, 0, &mut size) }
             == 0
         {
             return Err(io::Error::last_os_error());
@@ -438,6 +447,7 @@ impl Attributes {
             memory,
             handles,
             under: None,
+            job: None,
         };
         // Windows takes no empty list of handles. A start without any inherits nothing at all.
         if !list.handles.is_empty() {
@@ -459,6 +469,12 @@ impl Attributes {
             let at: *const HANDLE = &under.0;
             let size = std::mem::size_of::<HANDLE>();
             list.set(PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, at.cast(), size)?;
+        }
+        if let Some(job) = job {
+            let job = list.job.insert(Box::new(job.as_raw_handle() as HANDLE));
+            let at: *const HANDLE = &**job;
+            let size = std::mem::size_of::<HANDLE>();
+            list.set(PROC_THREAD_ATTRIBUTE_JOB_LIST, at.cast(), size)?;
         }
         Ok(list)
     }
@@ -592,7 +608,7 @@ pub fn start_elsewhere(
     let raw = |stream: &OwnedHandle| stream.as_raw_handle() as HANDLE;
     let handles: Vec<HANDLE> = streams.iter().flatten().map(raw).collect();
     let inherits = i32::from(!handles.is_empty());
-    let mut attributes = Attributes::new(handles, start.console, start.under)?;
+    let mut attributes = Attributes::new(handles, start.console, start.under, elsewhere.job)?;
     // A child has the rights of the process it is under, unless they are said.
     let own = match (start.token, start.under) {
         (None, Some(_)) => Some(user::own_token()?),
@@ -752,7 +768,12 @@ mod tests {
         };
         let rights = Some("D:P(A;;GA;;;SY)(A;;0x100000;;;OW)");
         let desktop = Some(r"winsta0\default");
-        let child = begin(&Elsewhere { desktop, rights }).unwrap();
+        let place = Elsewhere {
+            desktop,
+            rights,
+            job: None,
+        };
+        let child = begin(&place).unwrap();
         let said = of(&child);
         child.kill().unwrap();
         // All that there is for a process, in the numbers of its own kind.
@@ -767,6 +788,42 @@ mod tests {
             ..Elsewhere::default()
         };
         assert!(begin(&wrong).is_err());
+        drop(end);
+    }
+
+    #[test]
+    fn w_fr5_a_program_is_in_the_job_that_is_said_and_no_other_is() {
+        use windows_sys::Win32::System::JobObjects::{CreateJobObjectW, IsProcessInJob};
+        // SAFETY: a job without a name, which is this test's own.
+        let job = owned(unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) });
+        let (input, end) = pipe().unwrap();
+        let program = PathBuf::from(std::env::var("ComSpec").unwrap());
+        for is_said in [true, false] {
+            let start = Start {
+                program: &program,
+                line: "cmd /q",
+                folder: None,
+                env: &[],
+                streams: [Some(input.as_handle()), None, None],
+                console: Console::Unseen,
+                token: None,
+                under: None,
+            };
+            let elsewhere = Elsewhere {
+                job: is_said.then(|| job.as_handle()),
+                ..Elsewhere::default()
+            };
+            let child = start_elsewhere(&start, &elsewhere).unwrap();
+            let mut is_in = 0;
+            // SAFETY: a process and a job of this test's, and a place for the answer.
+            let asked = unsafe {
+                let process = child.raw_handle() as HANDLE;
+                IsProcessInJob(process, job.as_raw_handle() as HANDLE, &mut is_in)
+            };
+            child.kill().unwrap();
+            assert_ne!(asked, 0);
+            assert_eq!(is_in != 0, is_said);
+        }
         drop(end);
     }
 
