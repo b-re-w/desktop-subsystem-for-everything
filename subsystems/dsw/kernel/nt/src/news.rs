@@ -144,6 +144,7 @@ mod tests {
             let setup = Hive::read(file).unwrap().key("Setup").unwrap();
             setup.text("CmdLine").unwrap()
         };
+        assert!(line(&with).ends_with("&&dswservice anew"));
         assert!(line(&with).contains("dswservice first)") && line(&with).len() < 260);
         let without = has(false);
         assert!(!line(&without).contains("dswservice"));

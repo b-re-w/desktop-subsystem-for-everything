@@ -34,6 +34,8 @@
 //!                          such as `csrss.exe:3` for the third one, and `--until-end <program>` just before
 //!                          the first one of that name ends. It then says of each program that comes and of whoever
 //!                          ends one, and with `--inside <program>`, as with `--for`, where that one's threads are
+//!                          `--logs <folder>` copies there what the guest wrote down of its start: how its first one
+//!                          ended, and Windows' own records of what began, what did not, and who was not logged on.
 //!                          `--picture <file>` leaves the last picture that the guest showed in that file (PNG), at the end
 //!                          and whenever it says how it stands
 //!                          `--windows <folder>` leaves the last picture of each window there is in that folder at the end
@@ -78,6 +80,9 @@ mod heard;
 mod input;
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 mod inside;
+#[cfg(all(target_arch = "x86_64", windows))]
+#[path = "left.mingw.rs"]
+mod left;
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 mod news;
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
@@ -123,7 +128,7 @@ const MEMORY: u64 = 2048;
 
 const USAGE: &str = "usage: dsw-kernel [--system <folder> | --settings <image>] [--symbols <file>] [--memory <MiB>] \
     [--options <words>] [--for <seconds>] [--show <place>[:<structure>]]... [--trace <depth> [--from <function>[#<time>]]] \
-    [--account <name>] [--serve] [--no-disk] [--again] [--picture <file>] [--windows <folder>] [--do <seconds>:<what>]... [--threads] [--until <program>[:<time>]] [--until-end <program>] [--inside <program>]... [--names <folder>] [--touches <function>+<begin>~<end>[#<time>]] [--add <place>:<structure>.<field>]... [--word <place>=<value>]... [--mark <place>:<structure>[-<field>,...]]... [--reads <place>:<structure>]... | dsw-kernel [--system <folder>] --call <library> <function> [<number>]... | \
+    [--account <name>] [--serve] [--no-disk] [--again] [--picture <file>] [--logs <folder>] [--windows <folder>] [--do <seconds>:<what>]... [--threads] [--until <program>[:<time>]] [--until-end <program>] [--inside <program>]... [--names <folder>] [--touches <function>+<begin>~<end>[#<time>]] [--add <place>:<structure>.<field>]... [--word <place>=<value>]... [--mark <place>:<structure>[-<field>,...]]... [--reads <place>:<structure>]... | dsw-kernel [--system <folder>] --call <library> <function> [<number>]... | \
     dsw-kernel [--system <folder>] --about | dsw-kernel --holds";
 
 /// What the words ask for.
@@ -147,6 +152,7 @@ struct Asked {
     no_disk: bool,
     again: bool,
     picture: Option<PathBuf>,
+    logs: Option<PathBuf>,
     windows: Option<PathBuf>,
     does: Vec<input::Done>,
     inside: Vec<String>,
@@ -194,6 +200,7 @@ fn read(words: &[String]) -> Option<Asked> {
             "--no-disk" => asked.no_disk = true,
             "--again" => asked.again = true,
             "--picture" => asked.picture = Some(words.next()?.into()),
+            "--logs" => asked.logs = Some(words.next()?.into()),
             "--windows" => asked.windows = Some(words.next()?.into()),
             "--do" => asked.does.push(input::Done::read(words.next()?)?),
             "--inside" => asked.inside.push(words.next()?.clone()),
@@ -268,7 +275,9 @@ const DRIVER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dswdisk.sys"));
 
 /// The disk of the guest: of this computer's own system, where that is a guest's. It gets ready while the kernel does.
 #[cfg(windows)]
-fn first_disk(settings: Option<&std::path::Path>) -> Result<Option<impl Disk>, String> {
+fn first_disk(
+    settings: Option<&std::path::Path>,
+) -> Result<Option<dsw_system::disk::First>, String> {
     if DRIVER.is_empty() {
         println!("this program was built without a driver for the guest's disk, so there is none");
         return Ok(None);
@@ -373,14 +382,33 @@ fn start(asked: &mut Asked) -> Result<(), String> {
     }
     let asked = &*asked;
     let serving = serving(asked)?;
-    let mut begun = std::time::Instant::now();
+    let begun = std::time::Instant::now();
     let disk = match asked.symbols.is_some() && asked.system.is_none() && !asked.no_disk {
         true => first_disk(asked.settings.as_deref())?,
         false => None,
     };
+    let ended = starts(asked, &*files, disk.as_ref(), begun, &serving);
+    #[cfg(all(target_arch = "x86_64", windows))]
+    if let Some((disk, folder)) = disk.as_ref().zip(asked.logs.as_deref()) {
+        // Why it ended is what was asked, and this only tells more of it.
+        if let Err(why) = left::keep(disk, folder) {
+            println!("what the guest left: {why}");
+        }
+    }
+    ended
+}
+
+/// Starts the guest, and again as often as it asks for that, the first time from `begun` on.
+fn starts<D: Disk>(
+    asked: &Asked,
+    files: &dyn Files,
+    disk: Option<&D>,
+    mut begun: std::time::Instant,
+    serving: &Serving,
+) -> Result<(), String> {
     let first = std::time::Instant::now();
     // A computer that is started anew has nothing left but its disk.
-    while once(asked, &*files, disk.as_ref(), begun, &serving)? {
+    while once(asked, files, disk, begun, serving)? {
         println!(
             "the guest starts again, as it asked to after {:?}",
             begun.elapsed()
@@ -395,7 +423,7 @@ fn start(asked: &mut Asked) -> Result<(), String> {
             begun = std::time::Instant::now();
             continue;
         }
-        if let Some(settings) = disk.as_ref().and_then(|disk| disk.settings()) {
+        if let Some(settings) = disk.and_then(|disk| disk.settings()) {
             if is_first_start(&settings?)? {
                 return Err("the guest's first start did not come to its end".to_owned());
             }
@@ -478,11 +506,14 @@ enum Why {
     /// One of the looks of a run with an end, and its last.
     Look,
     Over,
+    /// The guest was to end by itself, and did not.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Late,
 }
 
 /// Who is told when somebody asks. The guest may start more than once, and one thread hears for all of its starts.
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
-type Stops = Box<dyn Fn() -> bool + Send>;
+type Stops = Box<dyn Fn(Why) -> bool + Send>;
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 static STOPS: std::sync::Mutex<Option<Stops>> = std::sync::Mutex::new(None);
 
@@ -496,7 +527,7 @@ fn stop_when_asked(
     let stop = move |why| says.send(why).is_ok() && stopper.stop().is_ok();
     let asked = stop.clone();
     let stops = || STOPS.lock().unwrap_or_else(|it| it.into_inner());
-    let before = stops().replace(Box::new(move || asked(Why::Asked)));
+    let before = stops().replace(Box::new(asked));
     if before.is_none() {
         std::thread::spawn(move || {
             for line in std::io::stdin().lines() {
@@ -505,7 +536,7 @@ fn stop_when_asked(
                 }
                 // Between two starts there is nothing to stop.
                 if let Some(stop) = &*stops() {
-                    stop();
+                    stop(Why::Asked);
                 }
             }
         });
@@ -521,6 +552,13 @@ fn stop_when_asked(
             }
         });
     }
+}
+
+/// Ends the guest that runs, as when its power is cut. Whether there was one to end: between two starts there is none.
+#[cfg(all(target_arch = "x86_64", windows))]
+fn end_guest() -> bool {
+    let stops = STOPS.lock().unwrap_or_else(|it| it.into_inner());
+    stops.as_ref().is_some_and(|stop| stop(Why::Late))
 }
 
 /// Ends the way to the guest's programs when it goes.
@@ -556,6 +594,7 @@ fn run(
     };
     #[cfg(not(windows))]
     let (picture, _) = (picture::Picture::default(), serving);
+    let is_late = std::cell::Cell::new(false);
     let mut stands = |ran: &Ran| {
         let Ended::Stopped(_, standing) = &ran.ended else {
             return true;
@@ -582,6 +621,10 @@ fn run(
                     picture.tell(asked.picture.as_deref());
                 }
                 Why::Over => goes_on = false,
+                Why::Late => {
+                    is_late.set(true);
+                    goes_on = false;
+                }
             }
         }
         goes_on
@@ -732,8 +775,18 @@ fn run(
         }
         // Somebody asked for that.
         Ended::Stopped(why, _) if asked.serve && why == OFF => Ok(false),
+        Ended::Stopped(_, standing) if is_late.get() => {
+            println!("the guest did not end by itself, and was ended. What it was doing:");
+            let all = programs::all(ready, symbols, memory, standing.tables);
+            programs::tell_steps(&all.unwrap_or_default());
+            Ok(false)
+        }
         Ended::Stopped(why, standing) => {
             let place = stopped::told(ready, symbols, memory, &ran, standing);
+            if asked.seconds.is_some() {
+                let all = programs::all(ready, symbols, memory, standing.tables);
+                programs::tell_steps(&all.unwrap_or_default());
+            }
             if asked.threads {
                 threads::tell(ready, symbols, memory, standing);
                 devices::tell(ready, symbols, memory, standing.tables);
@@ -797,6 +850,8 @@ mod tests {
         let asked = read(&words("--account me --serve")).unwrap();
         assert!(asked.serve && asked.account.as_deref() == Some("me"));
         assert!(read(&words("--account a/b")).is_none());
+        let asked = read(&words("--for 300 --logs l")).unwrap();
+        assert_eq!(asked.logs, Some("l".into()));
         let asked = read(&words("--do 5:key=enter --do 6:wheel=1")).unwrap();
         assert_eq!(asked.does.len(), 2);
         assert!(read(&words("--do 5:key=nothing")).is_none());

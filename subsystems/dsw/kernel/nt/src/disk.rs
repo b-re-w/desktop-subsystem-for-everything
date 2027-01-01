@@ -311,8 +311,11 @@ pub fn with_versions_of(file: &[u8], own: &[u8], below: &str) -> Result<Vec<u8>,
 }
 
 /// What ends the first start: it is no installer any more, and the next start is an ordinary one. The programs are the
-/// system's own. Windows starts anew when this has ended. The second is done only after the first, so a start that is
-/// broken off in between ends as a first one again.
+/// system's own. Each is done only after the one before, so a start that is broken off in between ends as a first one
+/// again.
+///
+/// The last has the computer start anew. Windows does not do so itself behind an installer that says it is done: it goes on
+/// to log somebody on, and refuses everybody, since it read what the computer is a member of when it began.
 ///
 /// Before that it says which workgroup the computer is in ([`first_file`]), and the service that tells of the windows makes
 /// the account that the apps run in, which a start says the name of. What came of it is in a file beside that one,
@@ -322,7 +325,7 @@ const END_OF_FIRST: [&str; 2] = [
     concat!(
         r")>first.log 2>&1",
         r"&reg add HKLM\SYSTEM\Setup /v SystemSetupInProgress /t REG_DWORD /d 0 /f",
-        r"&&reg add HKLM\SYSTEM\Setup /v SetupType /t REG_DWORD /d 0 /f"
+        r"&&reg add HKLM\SYSTEM\Setup /v SetupType /t REG_DWORD /d 0 /f&&"
     ),
 ];
 
@@ -372,7 +375,7 @@ fn first_start(hive: &Hive<'_>, more: &mut Settings, set: &str, has_service: boo
         ("OOBEInProgress", 0),
         ("RestartSetup", 0),
         ("SetupPhase", 0),
-        // A program is run before anybody can log on, and the computer is started anew behind it.
+        // A program is run before anybody can log on.
         ("SetupType", 1),
         ("SystemSetupInProgress", 1),
     ];
@@ -381,11 +384,11 @@ fn first_start(hive: &Hive<'_>, more: &mut Settings, set: &str, has_service: boo
         setup.number(name, number);
     }
     // Of a program that is not there, this one would ask somebody what to do.
-    let account = match has_service {
-        true => "&start /b /wait dswservice first",
-        false => "",
+    let (account, anew) = match has_service {
+        true => ("&start /b /wait dswservice first", "dswservice anew"),
+        false => ("", "shutdown /r /t 0"),
     };
-    setup.text("CmdLine", &END_OF_FIRST.join(account));
+    setup.text("CmdLine", &(END_OF_FIRST.join(account) + anew));
     // An image that was made to be copied says that a copy is to be made one of its own first, by a program of the
     // maker's. This system is new, and has nothing of another computer.
     const COPIED: &str = "Respecialize";
@@ -715,6 +718,8 @@ mod tests {
         let end = setup.text("CmdLine").unwrap();
         let ends = |name: &str| end.find(&format!(r"\Setup /v {name} /t REG_DWORD /d 0 /f"));
         assert!(ends("SystemSetupInProgress").unwrap() < ends("SetupType").unwrap());
+        // Windows would go on to log somebody on, and refuse everybody.
+        assert!(end.ends_with("&&shutdown /r /t 0"), "{end}");
         // As long as a path may be, which is what a program's name has room for in many places.
         assert!(end.len() < 260);
         // What was there is there still.

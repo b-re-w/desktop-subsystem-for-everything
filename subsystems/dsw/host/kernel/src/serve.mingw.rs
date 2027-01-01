@@ -37,6 +37,10 @@ use crate::turns::{of_text, Step, Turns};
 const BEGINS: Duration = Duration::from_secs(30);
 /// How large the guest's screen is where the host has none that is known.
 const SIZE: (u32, u32) = (1280, 800);
+/// How long a guest has to end by itself. Windows gives its own programs and services less than this.
+const ENDS: Duration = Duration::from_secs(60);
+/// How long until a guest is ended that is just between two starts.
+const AGAIN: Duration = Duration::from_secs(1);
 /// How many programs may wait for the guest or for what they had opened.
 const MOST: usize = 256;
 
@@ -153,6 +157,7 @@ impl Serving {
                 }
                 Ok(Body::StopSystem(stop)) => {
                     let own = stop.request_id;
+                    end_late(own, says.clone());
                     self.asks(number, own, &says, |request_id| {
                         Body::StopSystem(StopSystem { request_id })
                     });
@@ -309,6 +314,31 @@ impl Serving {
             self.looks();
         }
         self.guest_ended();
+    }
+}
+
+/// Ends the guest when it is still there after [`ENDS`], and tells whoever asked for its end, by the number `request_id`.
+/// This process ends with the guest, so there is nothing to call off.
+fn end_late(request_id: u32, says: Sender<Body>) {
+    let thread = std::thread::Builder::new().name("dsw-end".to_owned());
+    let waits = thread.spawn(move || {
+        std::thread::sleep(ENDS);
+        let error = format!(
+            "the guest did not end in {} seconds, and is ended as it is",
+            ENDS.as_secs()
+        );
+        println!("{error}");
+        let _ = says.send(Body::ProgramOpened(ProgramOpened {
+            request_id,
+            error,
+            ..ProgramOpened::default()
+        }));
+        while !crate::end_guest() {
+            std::thread::sleep(AGAIN);
+        }
+    });
+    if let Err(why) = waits {
+        println!("a guest that does not end by itself goes on: {why}");
     }
 }
 

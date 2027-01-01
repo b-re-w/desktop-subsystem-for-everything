@@ -79,16 +79,16 @@ impl Guest {
         }
     }
 
-    /// Has the guest's system end, and returns when it did.
-    pub fn stop(mut self) -> Result<(), String> {
+    /// Has the guest's system end, and returns when it did. `told` is given what there is to say of it meanwhile: why it
+    /// does not want to, or that it was ended, as it did not end by itself.
+    pub fn stop(mut self, mut told: impl FnMut(&str)) -> Result<(), String> {
         send(&mut *self.0, Body::StopSystem(StopSystem { request_id: 1 }))
             .map_err(|why| why.to_string())?;
         loop {
             match self.0.recv(None) {
                 Ok(frame) => {
-                    // The only answer there is says why not.
-                    if let Ok(Body::ProgramOpened(told)) = decode(&frame) {
-                        return Err(told.error);
+                    if let Ok(Body::ProgramOpened(says)) = decode(&frame) {
+                        told(&says.error);
                     }
                 }
                 Err(_) => return Ok(()),
