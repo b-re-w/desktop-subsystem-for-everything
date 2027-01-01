@@ -166,3 +166,13 @@ and iOS are trademarks of Apple Inc., registered in the U.S. and other countries
 trademark or registered trademark of Cisco in the U.S. and other countries and is used
 under license. Ubuntu is a registered trademark of Canonical Ltd. Android is a trademark
 of Google LLC. DSX is not affiliated with, endorsed by or sponsored by any of them.
+
+## Star history
+
+<a href="https://www.star-history.com/#thisisthepy/desktop-subsystem-for-everything&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=thisisthepy/desktop-subsystem-for-everything&type=Date&theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=thisisthepy/desktop-subsystem-for-everything&type=Date" />
+    <img alt="Star history of thisisthepy/desktop-subsystem-for-everything" src="https://api.star-history.com/svg?repos=thisisthepy/desktop-subsystem-for-everything&type=Date" width="720" />
+  </picture>
+</a>

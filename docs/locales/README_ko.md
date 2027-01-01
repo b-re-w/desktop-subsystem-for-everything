@@ -160,3 +160,13 @@ Microsoft 그룹의 상표입니다. Apple, macOS, iOS는 미국과 그 밖의 �
 상표입니다. iOS는 미국과 그 밖의 나라에서 Cisco의 상표 또는 등록 상표이며 라이선스를 받아
 사용합니다. Ubuntu는 Canonical Ltd.의 등록 상표입니다. Android는 Google LLC의 상표입니다.
 DSX는 이들 중 누구와도 제휴하거나 보증, 후원을 받지 않습니다.
+
+## 스타 추이
+
+<a href="https://www.star-history.com/#thisisthepy/desktop-subsystem-for-everything&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=thisisthepy/desktop-subsystem-for-everything&type=Date&theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=thisisthepy/desktop-subsystem-for-everything&type=Date" />
+    <img alt="thisisthepy/desktop-subsystem-for-everything의 스타 추이" src="https://api.star-history.com/svg?repos=thisisthepy/desktop-subsystem-for-everything&type=Date" width="720" />
+  </picture>
+</a>
