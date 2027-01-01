@@ -273,8 +273,6 @@ fn g_fr1_a_shell_of_the_guest_works_as_on_a_mac() {
             shell.until("code-130");
         });
     });
-    // Not with a program that reads the terminal: what is typed for the shell wakes its read in the kernel
-    // although it is stopped, and on a Mac too it hears of that as an interrupted call once it goes on.
     wrong.part("Ctrl+Z and fg", |_| {
         terminal(&|shell| {
             shell.types("sh -c 'echo ready; sleep 100'\n");
@@ -287,6 +285,23 @@ fn g_fr1_a_shell_of_the_guest_works_as_on_a_mac() {
             shell.types("\x03");
             shell.types("echo code-$?\n");
             shell.until("code-130");
+        });
+    });
+    // A read of the terminal that was stopped is an interrupted call on a Mac too once it goes on, and its
+    // cat ends with that (https://go.dev/issue/37329, and step 4 of Go's signal_cgo_test.go).
+    wrong.part("Ctrl+Z and fg of what reads the terminal", |_| {
+        terminal(&|shell| {
+            shell.types("cat\n");
+            shell.types("first\n");
+            shell.until("first");
+            shell.until("first");
+            shell.types("\x1a");
+            shell.until("suspended");
+            shell.types("fg\n");
+            shell.until("continued");
+            shell.until("Interrupted system call");
+            shell.types("echo code-$?\n");
+            shell.until("code-1");
         });
     });
     wrong.part("Ctrl+D", |_| {
