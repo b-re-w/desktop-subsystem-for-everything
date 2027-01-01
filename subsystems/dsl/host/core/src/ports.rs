@@ -15,11 +15,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use dsx_api::guest_ports::{asked, rows, rule, Choice, Choices, Listener, Port, Whose};
+use dsx_api::guest_ports::{asked, rows, rule, told, Choice, Choices, Listener, Port, Whose};
 use dsx_process::link_listener::{Carries, LinkListener};
-use dsx_protocol::host_api::types::{
-    envelope::Body, Envelope, GuestPort, GuestPorts, ListeningPort, LocalhostPorts, SetGuestPort,
-};
+use dsx_protocol::host_api::types::{GuestPort, ListeningPort, LocalhostPorts, SetGuestPort};
+use dsx_protocol::host_api::Said;
 use dsx_protocol::{kernel_memory, listening_ports};
 use dsx_transport::accept_wait::accept_until_stopped;
 use dsx_transport::{Closer, Connection, FrameSender, Stop, TransportError};
@@ -148,9 +147,7 @@ impl Now {
 }
 
 fn frame(ports: Vec<GuestPort>) -> Vec<u8> {
-    dsx_protocol::host_api::encode(&Envelope {
-        body: Some(Body::GuestPorts(GuestPorts { ports })),
-    })
+    told(ports).frame()
 }
 
 impl Ports {
@@ -337,6 +334,7 @@ impl Part for Channels {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dsx_protocol::host_api::types::{envelope::Body, Envelope};
     use dsx_protocol::host_api::{client_connect, decode, local_hello, types::Role};
     use dsx_transport::memory::connection_pair;
 
@@ -391,8 +389,8 @@ mod tests {
 
     fn rows_of(connection: &mut dyn Connection) -> Vec<GuestPort> {
         match decode(&connection.recv(None).unwrap()).unwrap().body {
-            Some(Body::GuestPorts(told)) => told.ports,
-            other => panic!("{other:?}"),
+            Some(frame) => dsx_api::guest_ports::of_told(frame).expect("the list of ports"),
+            None => panic!("an empty frame"),
         }
     }
 

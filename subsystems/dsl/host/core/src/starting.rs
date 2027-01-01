@@ -7,12 +7,11 @@
 use std::path::Path;
 use std::time::Duration;
 
-use dsx_api::client::{Client, ClientError, UNTIL_CLOSED};
+use dsx_api::client::{Client, ClientError, LocalApi, UNTIL_CLOSED};
+use dsx_api::guest_ports;
 use dsx_api::status::StatusNews;
 use dsx_process::link_listener::{connect, Carries};
-use dsx_protocol::host_api::types::{
-    envelope::Body, request, GuestPort, SetGuestPort, WatchGuestPorts,
-};
+use dsx_protocol::host_api::types::{request, GuestPort, SetGuestPort};
 use dsx_protocol::host_api::{decode, HandshakeError};
 use dsx_transport::{Connection, Connector, Listener, TransportError};
 
@@ -41,6 +40,11 @@ const PROCESS_START: Duration = Duration::from_secs(30);
 /// Whose service the core's client reaches.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Dsl;
+
+/// DSL adds nothing to the local API.
+impl LocalApi for Dsl {
+    const SCHEMA: [u8; 32] = dsx_protocol::host_api::SCHEMA_HASH;
+}
 
 /// A connection to the service, which runs: the core's client, with DSL's words.
 pub struct Service(Client<Dsl>);
@@ -109,7 +113,7 @@ impl Service {
     /// Gives the distributions' ports from now on. The connection is for them alone, so this is
     /// used up.
     pub fn watch_ports(mut self) -> Result<PortsWatch, String> {
-        ended((self.0).done(request::Body::WatchGuestPorts(WatchGuestPorts {})))?;
+        ended((self.0).done(guest_ports::watch()))?;
         Ok(PortsWatch(self.0.into_connection()))
     }
 
@@ -157,8 +161,8 @@ impl Iterator for PortsWatch {
     fn next(&mut self) -> Option<Vec<GuestPort>> {
         loop {
             let told = decode(&self.0.recv(None).ok()?).ok()?;
-            if let Body::GuestPorts(told) = told.body? {
-                return Some(told.ports);
+            if let Some(ports) = guest_ports::of_told(told.body?) {
+                return Some(ports);
             }
         }
     }
@@ -331,7 +335,7 @@ mod tests {
     use super::*;
     use dsx_process::session::SessionState;
     use dsx_protocol::host_api::types::{
-        response, Done, Envelope, Error, ErrorCode, Request, Response, Role,
+        envelope::Body, response, Done, Envelope, Error, ErrorCode, Request, Response, Role,
     };
     use dsx_protocol::host_api::{encode, local_hello, send, service_accept};
     use dsx_transport::memory::{connection_pair, MemoryConnection};
