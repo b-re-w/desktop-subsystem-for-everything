@@ -27,7 +27,7 @@ use crate::integration::is_sandbox;
 use crate::kernels::{Guest, Kernels, Starts};
 use crate::looking::{Looking, Looks};
 use crate::programs::Programs;
-use crate::session::{KeptOff, KernelEnd, Left, NoStart, Session};
+use crate::session::{Ended, KeptOff, KernelEnd, Left, NoStart, Session};
 use crate::shells::Shells;
 use crate::systems::kernel_of;
 use crate::{install, layout, own_settings, system_pieces};
@@ -326,12 +326,27 @@ impl Power {
     }
 
     /// Ends the distribution `id`, and waits until it is off. The others go on.
-    pub fn stop(&self, id: &str, force: bool) {
+    ///
+    /// A kernel that does not go on hears nobody. Whoever ends it by force has its process ended then, or as
+    /// soon as they ask for that once more. Anybody else is told of it: what the guest did not write to its
+    /// disks yet goes with the process.
+    pub fn stop(&self, id: &str, force: bool) -> Result<(), String> {
         let end = self.session.begin_end(id, force);
-        if end.begins {
+        let guest = self.kernels.of(id);
+        if end.again {
+            guest.iter().for_each(|guest| guest.end_now());
+        } else if end.begins {
             self.tell_stop(id, force);
         }
+        if self.session.wait_while_it_goes_on(&end) == Ended::Off {
+            return Ok(());
+        }
+        if !force {
+            return Err(stands_still(id));
+        }
+        guest.iter().for_each(|guest| guest.end_now());
         self.session.wait_until_off(&end);
+        Ok(())
     }
 
     /// Ends the distribution `id`, and has whatever kernel has them let go of all of its files. It starts for
@@ -345,7 +360,10 @@ impl Power {
                 false => Err(why),
             };
         }
-        self.stop(id, false);
+        if let Err(why) = self.stop(id, false) {
+            self.session.let_start(id);
+            return Err(why);
+        }
         // Its own kernel went with it, unless another system runs there.
         let done = self.kernels.of(id).map_or(Ok(()), |guest| {
             let closed = self.close_disks(&guest, id)?;
@@ -397,7 +415,10 @@ impl Power {
         if let Err(why) = kept {
             return ready(&mut *to, Err(why));
         }
-        self.stop(id, false);
+        if let Err(why) = self.stop(id, false) {
+            self.session.let_start(id);
+            return ready(&mut *to, Err(why));
+        }
         if !self.session.begin_export(id) {
             self.session.let_start(id);
             return self.session.wait_until_stopped();
@@ -572,6 +593,14 @@ impl Power {
     }
 }
 
+/// What whoever ends the distribution `id` is told when its kernel does not go on.
+fn stands_still(id: &str) -> String {
+    format!(
+        "{id} does not answer: its kernel stands still. `dsl stop {id} --force` ends it all the same, and what its \
+         programs did not save yet is lost"
+    )
+}
+
 #[cfg(test)]
 pub mod tests {
     use super::*;
@@ -700,7 +729,7 @@ pub mod tests {
         power.session.up("b");
         let stopping = {
             let power = Arc::clone(&power);
-            std::thread::spawn(move || power.stop("b", false))
+            std::thread::spawn(move || power.stop("b", false).unwrap())
         };
         let Body::StopDistribution(stop) = told(&mut other) else {
             panic!("the guest was told something else");
@@ -713,7 +742,7 @@ pub mod tests {
         ends("the end of b", stopping);
         assert!(power.session.is_on("a"));
         // One that is off is not asked to end, so the next word is of `a`.
-        power.stop("b", true);
+        power.stop("b", true).unwrap();
         power.ended("a", "");
         assert!(matches!(told(&mut guest), Body::PowerOff(_)));
         assert!(off(&power, &a), "it was the last");
@@ -755,10 +784,68 @@ pub mod tests {
         power.shells.guest_is_there("b", Some(way));
         let stopping = {
             let power = Arc::clone(&power);
-            std::thread::spawn(move || power.stop("b", false))
+            std::thread::spawn(move || power.stop("b", false).unwrap())
         };
         ends("the end of b, which is on again", stopping);
         assert!(power.session.is_on("b"), "the other one has it");
+        std::fs::remove_dir_all(state).unwrap();
+    }
+
+    #[test]
+    fn l_fr13_whoever_ends_a_distribution_whose_kernel_stands_still_hears_that() {
+        let (power, kernels, state) = power("still");
+        let (a, mut guest) = there(&power, &kernels);
+        started(&mut guest);
+        power.session.up("a");
+        // What it said before nobody asked for is no answer to this.
+        power.session.kernel_stands_still("a");
+        let stop = |force| {
+            let power = Arc::clone(&power);
+            std::thread::spawn(move || power.stop("a", force))
+        };
+        let stopping = stop(false);
+        assert!(matches!(told(&mut guest), Body::StopDistribution(_)));
+        // Another one's is none either.
+        power.session.kernel_stands_still("b");
+        assert!(!stopping.is_finished());
+        power.session.kernel_stands_still("a");
+        let why = ends("a wait for a kernel that stands still", stopping).unwrap_err();
+        assert!(why.contains("dsl stop a --force"), "{why}");
+        assert!(!a.orders.is_pressed(), "its process was ended");
+
+        // By force it is asked, and ended once it says so again.
+        let forced = stop(true);
+        assert!(matches!(told(&mut guest), Body::StopDistribution(stop) if stop.force));
+        assert!(!a.orders.is_pressed());
+        power.session.kernel_stands_still("a");
+        while !a.orders.is_pressed() {
+            std::thread::yield_now();
+        }
+        assert!(off(&power, &a), "it was the last");
+        ends("the end of a", forced).unwrap();
+        std::fs::remove_dir_all(state).unwrap();
+    }
+
+    #[test]
+    fn l_fr13_one_that_is_ended_by_force_twice_is_ended_without_being_asked() {
+        let (power, kernels, state) = power("twice");
+        let (a, mut guest) = there(&power, &kernels);
+        started(&mut guest);
+        power.session.up("a");
+        let stop = || {
+            let power = Arc::clone(&power);
+            std::thread::spawn(move || power.stop("a", true).unwrap())
+        };
+        let first = stop();
+        assert!(matches!(told(&mut guest), Body::StopDistribution(_)));
+        assert!(!a.orders.is_pressed());
+        let second = stop();
+        while !a.orders.is_pressed() {
+            std::thread::yield_now();
+        }
+        assert!(off(&power, &a));
+        ends("the first", first);
+        ends("the second", second);
         std::fs::remove_dir_all(state).unwrap();
     }
 
@@ -771,7 +858,7 @@ pub mod tests {
         let (b, mut other) = kernels.recv().unwrap();
         let stopping = {
             let power = Arc::clone(&power);
-            std::thread::spawn(move || power.stop("b", true))
+            std::thread::spawn(move || power.stop("b", true).unwrap())
         };
         while !power.session.is_ending("b") {
             std::thread::yield_now();

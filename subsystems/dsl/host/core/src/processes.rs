@@ -15,6 +15,7 @@ use dsx_process::ending::starts_again;
 use dsx_transport::Closer;
 
 use crate::control::Control;
+use crate::cut::{self, Cut};
 use crate::held::{self, Held};
 use crate::kernel::{self, Start};
 use crate::kernels::{Guest, Starts};
@@ -182,6 +183,12 @@ impl Processes {
             .running
             .start(state, &mut command)
             .map_err(|why| format!("starting {}: {why}", plan.program.display()))?;
+        let cut = Cut::of(&process).map_err(|why| {
+            let _ = process.kill();
+            format!("{}: {why}", plan.program.display())
+        })?;
+        let cut = Arc::new(cut);
+        guest.runs(Arc::clone(&cut));
         if let Some(input) = process.stdin.take() {
             guest.orders.runs(input);
         }
@@ -193,7 +200,7 @@ impl Processes {
             code: Arc::clone(&self.code),
             state: state.to_owned(),
         };
-        std::thread::spawn(move || ends.wait(process, own));
+        std::thread::spawn(move || ends.wait(process, &cut, own));
         Ok(())
     }
 }
@@ -209,9 +216,11 @@ struct Ends {
 }
 
 impl Ends {
-    fn wait(self, mut process: Child, own: ForKernel) {
-        let errors = process.stderr.take().map(pass_on);
-        let ended = process.wait();
+    fn wait(self, mut process: Child, cut: &Cut, own: ForKernel) {
+        let (session, kernel) = (Arc::clone(&self.session), self.guest.kernel.clone());
+        let stands_still = move || session.kernel_stands_still(&kernel);
+        let errors = (process.stderr.take()).map(|errors| pass_on(errors, stands_still));
+        let ended = cut.wait(&mut process);
         self.running.ended(&self.state, process.id());
         // Its places are closed before the next kernel of the distribution can start.
         drop(own);
@@ -246,13 +255,17 @@ impl Ends {
     }
 }
 
-/// Says what a kernel's program says of errors, and gives the last of it at its end.
-fn pass_on(errors: ChildStderr) -> JoinHandle<String> {
+/// Says what a kernel's program says of errors, and gives the last of it at its end. `stands_still` is called each
+/// time that it says that the kernel does not go on.
+fn pass_on(errors: ChildStderr, stands_still: impl Fn() + Send + 'static) -> JoinHandle<String> {
     std::thread::spawn(move || {
         let (mut errors, mut line, mut last) = (BufReader::new(errors), Vec::new(), String::new());
         while errors.read_until(b'\n', &mut line).unwrap_or(0) != 0 {
             let text = String::from_utf8_lossy(&line).trim_end().to_owned();
             eprintln!("{text}");
+            if cut::stands_still(&text) {
+                stands_still();
+            }
             if !text.is_empty() {
                 last = text;
             }

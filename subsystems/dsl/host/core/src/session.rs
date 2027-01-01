@@ -81,6 +81,10 @@ struct Now {
     /// only once it is gone.
     kernels: BTreeSet<String>,
     closing: BTreeMap<String, BTreeSet<String>>,
+    /// The ones that are ended by force.
+    forced: Vec<String>,
+    /// How often each kernel said that it does not go on.
+    still: BTreeMap<String, u64>,
     /// How often each one went off.
     offs: BTreeMap<String, u64>,
     /// Why each one that ended by itself did.
@@ -153,8 +157,20 @@ pub struct End {
     id: String,
     /// Whether its guest is to be told. It is not when it is off or ending already.
     pub begins: bool,
+    /// Whether somebody had it ended by force already, and it still runs.
+    pub again: bool,
     /// How often it had gone off before.
     offs: u64,
+    /// How often its kernel had said before that it does not go on.
+    still: u64,
+}
+
+/// What became of an [`End`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ended {
+    Off,
+    /// Its kernel said since that it does not go on: nothing that runs there hears anybody.
+    StandsStill,
 }
 
 /// What a kernel leaves.
@@ -188,6 +204,8 @@ impl Session {
             kept_off: BTreeMap::new(),
             kernels: first.iter().map(|id| kernel_of(id).to_owned()).collect(),
             closing: BTreeMap::new(),
+            forced: Vec::new(),
+            still: BTreeMap::new(),
             offs: BTreeMap::new(),
             failures: BTreeMap::new(),
             disks: BTreeMap::new(),
@@ -391,29 +409,60 @@ impl Session {
     pub fn begin_end(&self, id: &str, force: bool) -> End {
         let starts = |now: &mut Now| !force && now.starts(id);
         drop(self.1.wait_while(self.now(), starts));
-        let (mut begins, mut offs) = (false, 0);
+        let (mut begins, mut again, mut offs, mut still) = (false, false, 0, 0);
         self.change(|now| {
             offs = now.went_off(id);
+            still = now.said_still(id);
             let ends = now.ending.iter().any(|one| one == id);
             begins = !now.is_over() && now.is_on(id) && (force || !ends);
             if begins && !ends {
                 now.ending.push(id.to_owned());
             }
+            again = now.forced.iter().any(|one| one == id);
+            if force && !again && (now.is_on(id) || now.goes(id)) {
+                now.forced.push(id.to_owned());
+            }
         });
-        let id = id.to_owned();
-        End { id, begins, offs }
+        End {
+            id: id.to_owned(),
+            begins,
+            again: again && force,
+            offs,
+            still,
+        }
     }
 
     /// Sleeps until the distribution whose `end` was asked for is off, and its kernel gone when nothing
     /// else runs on that. Somebody else may have it start again before this wakes: that it went off is what
     /// counts, and not whether it is off now.
     pub fn wait_until_off(&self, end: &End) {
+        self.wait(end, false);
+    }
+
+    /// As [`Session::wait_until_off`], until its kernel says that it does not go on.
+    pub fn wait_while_it_goes_on(&self, end: &End) -> Ended {
+        self.wait(end, true)
+    }
+
+    fn wait(&self, end: &End, hears_still: bool) -> Ended {
+        let stands = |now: &Now| hears_still && now.said_still(&end.id) != end.still;
         let on = |now: &mut Now| {
             now.status.state != SessionState::Stopped
                 && now.went_off(&end.id) == end.offs
                 && (now.is_on(&end.id) || now.goes(&end.id))
         };
-        drop(self.1.wait_while(self.now(), on));
+        let goes_on = |now: &mut Now| on(now) && !stands(now);
+        let mut now =
+            (self.1.wait_while(self.now(), goes_on)).unwrap_or_else(PoisonError::into_inner);
+        match on(&mut now) {
+            true => Ended::StandsStill,
+            false => Ended::Off,
+        }
+    }
+
+    /// The kernel of the distribution `kernel` said that one of its processors does not go on.
+    pub fn kernel_stands_still(&self, kernel: &str) {
+        self.change(|now| *now.still.entry(kernel.to_owned()).or_default() += 1);
     }
 
     /// The file systems of the distribution `id` are there, and it starts.
@@ -447,7 +496,12 @@ impl Session {
                 now.failures.insert(id.to_owned(), failure.to_owned());
             }
             now.arrived(id);
-            for gone in [&mut now.up, &mut now.there, &mut now.ending] {
+            for gone in [
+                &mut now.up,
+                &mut now.there,
+                &mut now.ending,
+                &mut now.forced,
+            ] {
                 gone.retain(|one| one != id);
             }
             if now.kept_off.get(id) == Some(&KeptOff::Exporting) {
@@ -481,6 +535,7 @@ impl Session {
                 &mut now.up,
                 &mut now.there,
                 &mut now.ending,
+                &mut now.forced,
             ] {
                 gone.retain(|id| !is_its(id));
             }
@@ -561,6 +616,11 @@ fn told(distributions: Vec<Distribution>) -> Vec<u8> {
 }
 
 impl Now {
+    /// How often the kernel of `id` said that it does not go on.
+    fn said_still(&self, id: &str) -> u64 {
+        self.still.get(kernel_of(id)).copied().unwrap_or(0)
+    }
+
     /// Whether DSL stops, or did.
     fn is_over(&self) -> bool {
         self.status.is_over()

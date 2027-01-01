@@ -532,10 +532,16 @@ fn x_fr9_a_window_whose_app_draws_no_title_bar_has_one_of_the_guests() {
             assert_eq!(state.pointer.current_focus(), None);
         }
         assert!(state.windows[&window].waiting.is_empty());
-        // A drag of it is the host's, which moves the window.
-        state.pointer_event(mouse(window, (30, 10), PointerAction::Down, 1));
-        state.pointer_event(mouse(window, (50, 12), PointerAction::Move, 1));
+        // Its buttons are there without anything that draws words, which nobody asked for here.
+        let [left, top, right, bottom] = crate::bar::maximize(200.0);
+        let button = (((left + right) / 2.0) as i32, ((top + bottom) / 2.0) as i32);
+        state.pointer_event(mouse(window, button, PointerAction::Down, 1));
+        state.pointer_event(mouse(window, button, PointerAction::Up, 0));
+        // A drag of it is the host's, which moves the window. It begins away from the press before, as a
+        // second one at the same place soon after is a double click.
+        state.pointer_event(mouse(window, (60, 10), PointerAction::Down, 1));
+        state.pointer_event(mouse(window, (80, 12), PointerAction::Move, 1));
         let calls = &state.windows[&window].waiting;
-        assert_eq!(calls.as_slice(), [Call::Move(true)]);
+        assert_eq!(calls.as_slice(), [Call::Maximize(true), Call::Move(true)]);
     });
 }

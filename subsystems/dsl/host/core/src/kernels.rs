@@ -10,6 +10,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use dsl_base_protocol::types::{DiskDone, DistributionMemory};
 
+use crate::cut::Cut;
 use crate::held::Held;
 use crate::orders::Kernel;
 use crate::systems::kernel_of;
@@ -46,6 +47,7 @@ pub struct Guest {
     /// The way to its process.
     pub orders: Kernel,
     held: OnceLock<Held>,
+    cut: OnceLock<Arc<Cut>>,
     now: Mutex<Now>,
     /// The first program came, or the kernel went.
     changed: Condvar,
@@ -58,6 +60,7 @@ impl Guest {
             number,
             orders: Kernel::default(),
             held: OnceLock::new(),
+            cut: OnceLock::new(),
             now: Mutex::default(),
             changed: Condvar::new(),
         }
@@ -71,6 +74,19 @@ impl Guest {
     /// The process has these folders. Once, before it starts.
     pub fn hold(&self, held: Held) {
         let _ = self.held.set(held);
+    }
+
+    /// Its process runs, and can be ended with `cut`. Once.
+    pub fn runs(&self, cut: Arc<Cut>) {
+        let _ = self.cut.set(cut);
+    }
+
+    /// Ends its process without a word to the guest, which does not answer. It is no failure of its own then.
+    pub fn end_now(&self) {
+        self.orders.press();
+        if let Some(cut) = self.cut.get() {
+            cut.now();
+        }
     }
 
     pub fn held(&self) -> Option<&Held> {
