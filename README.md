@@ -23,9 +23,13 @@ with that system's real kernel and real libraries underneath. It sits between a 
 and a compatibility layer: it is not a virtual machine, and it does not reimplement the
 guest the way Wine does.
 
-DSX is at its first pre-release, [v0.0.1](https://github.com/thisisthepy/desktop-subsystem-for-everything/releases/tag/v0.0.1).
+**Status.** DSX is at its first pre-release, [v0.0.1](https://github.com/thisisthepy/desktop-subsystem-for-everything/releases/tag/v0.0.1).
 DSL runs Linux apps. DSW and DSG run no app yet: their installers are there to look at, and
 `dsw-kernel` and `dsg-kernel` start their kernels in a terminal.
+
+**DSA 2.0 is here.** It has a new architecture with no virtual machine: apps run as ordinary host
+processes on the real Linux kernel and use the host's own memory, files and devices. The paper on the
+architecture will be published on arXiv.
 
 ## Guests
 
@@ -37,7 +41,7 @@ DSL runs Linux apps. DSW and DSG run no app yet: their installers are there to l
   </tr>
   <tr>
     <td align="center"><sub>hosts:&nbsp;Windows,&nbsp;macOS,&nbsp;Linux,&nbsp;Android,&nbsp;WASM</sub></td>
-    <td align="center"><sub>hosts:&nbsp;Windows,&nbsp;macOS,&nbsp;Linux,&nbsp;Android</sub></td>
+    <td align="center"><sub>hosts:&nbsp;Windows,&nbsp;macOS,&nbsp;Linux,&nbsp;Android,&nbsp;WASM</sub></td>
     <td align="center"><sub>hosts:&nbsp;Windows,&nbsp;macOS,&nbsp;Linux,&nbsp;Android,&nbsp;WASM</sub></td>
   </tr>
 </table>
@@ -132,6 +136,8 @@ fix in hand.
 - **Found a bug or have an idea?** [Open an issue](https://github.com/thisisthepy/desktop-subsystem-for-everything/issues/new). Say what you did and
   what happened, with the subsystem (DSL, DSW or DSG), your host system and its version, and
   the guest version.
+- **Tag who looks after it.** In a bug report, mention the person for the part it is about:
+  [@b-re-w](https://github.com/b-re-w) (DSX Core, DSA), [@sung0911](https://github.com/sung0911) (DSA), [@nrono](https://github.com/nrono) (DSW), [@jookite](https://github.com/jookite) (DSG).
 - **Want to ask first or just talk it through?** Come to the
   [Discord](https://discord.gg/MtpQnR4eQQ). Questions, what you are trying to run, and early feedback are all
   welcome there.

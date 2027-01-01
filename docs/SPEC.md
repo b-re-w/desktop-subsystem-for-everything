@@ -26,7 +26,7 @@ ID 앞에 대상을 붙인다. `X-`는 공유 core의 번호이고, DSA와 DSX�
 
 | 용어 | 정의 |
 |---|---|
-| 호스트 | 사용자의 데스크톱 OS: Windows, macOS, Linux, 그리고 Android와 웹 브라우저(WASM, DSL과 DSG만) |
+| 호스트 | 사용자의 데스크톱 OS: Windows, macOS, Linux, 그리고 Android와 웹 브라우저(WASM) |
 | 인스턴스 | 설치한 운영체제 하나. 자기 커널 프로세스가 있다 |
 | DE | 인스턴스의 커널 위에서 바꿔 끼우는 사용자 환경. 예: GNOME, Zorin OS, Android, macOS, iOS |
 | 게스트 | DSX가 돌리는 진짜 OS: Linux(DSL), Windows(DSW), XNU 기반 macOS 사용자 영역(DSG) |

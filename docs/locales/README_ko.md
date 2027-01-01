@@ -21,9 +21,13 @@ DSX는 다른 운영체제의 앱을 앱마다 호스트 창 하나로 데스크
 운영체제의 진짜 커널과 진짜 라이브러리가 있습니다. DSX는 하이퍼바이저와 호환 레이어 사이에
 있습니다. 가상 머신이 아니고, Wine처럼 게스트를 다시 구현하지도 않습니다.
 
-DSX는 첫 사전 릴리스인 [v0.0.1](https://github.com/thisisthepy/desktop-subsystem-for-everything/releases/tag/v0.0.1)이 나왔습니다.
+**상태.** DSX는 첫 사전 릴리스인 [v0.0.1](https://github.com/thisisthepy/desktop-subsystem-for-everything/releases/tag/v0.0.1)이 나왔습니다.
 DSL은 Linux 앱을 돌립니다. DSW와 DSG는 아직 앱을 돌리지 못합니다. 살펴볼 수 있도록 설치 파일은 있고,
 터미널에서 `dsw-kernel`과 `dsg-kernel`로 각자의 커널을 켭니다.
+
+**DSA 2.0이 나왔습니다.** 가상 머신이 없는 새로운 아키텍처를 적용했습니다. 앱이 진짜 Linux 커널 위에서
+평범한 호스트 프로세스로 돌고, 호스트의 메모리와 파일, 장치를 그대로 씁니다. 아키텍처를 발표하는 논문은
+arXiv에 공개할 예정입니다.
 
 ## 게스트
 
@@ -35,7 +39,7 @@ DSL은 Linux 앱을 돌립니다. DSW와 DSG는 아직 앱을 돌리지 못합�
   </tr>
   <tr>
     <td align="center"><sub>호스트:&nbsp;Windows,&nbsp;macOS,&nbsp;Linux,&nbsp;Android,&nbsp;WASM</sub></td>
-    <td align="center"><sub>호스트:&nbsp;Windows,&nbsp;macOS,&nbsp;Linux,&nbsp;Android</sub></td>
+    <td align="center"><sub>호스트:&nbsp;Windows,&nbsp;macOS,&nbsp;Linux,&nbsp;Android,&nbsp;WASM</sub></td>
     <td align="center"><sub>호스트:&nbsp;Windows,&nbsp;macOS,&nbsp;Linux,&nbsp;Android,&nbsp;WASM</sub></td>
   </tr>
 </table>
@@ -128,6 +132,8 @@ DSX는 아직 초기이고 안정화 중이라, 고칠 방법을 몰라도 알�
 - **버그를 찾았거나 아이디어가 있나요?** [이슈를 올려 주세요](https://github.com/thisisthepy/desktop-subsystem-for-everything/issues/new). 무엇을
   했고 어떻게 되었는지와 함께 서브시스템(DSL, DSW, DSG), 호스트 운영체제와 그 버전, 게스트
   버전을 적어 주세요.
+- **담당자를 태그해 주세요.** 버그를 올릴 때 해당하는 부분의 담당자를 태그해 주세요.
+  [@b-re-w](https://github.com/b-re-w)(DSX Core, DSA), [@sung0911](https://github.com/sung0911)(DSA), [@nrono](https://github.com/nrono)(DSW), [@jookite](https://github.com/jookite)(DSG)입니다.
 - **먼저 물어보거나 이야기 나누고 싶나요?** [Discord](https://discord.gg/MtpQnR4eQQ)에 남겨 주세요. 궁금한
   점, 돌려 보려는 앱, 써 본 소감 모두 반갑습니다.
 - **변경을 보내 주시나요?** 작업은 `develop` 브랜치에서 하고, 릴리스는 `preview`에서
