@@ -263,10 +263,13 @@ impl Kernels {
         self.all().iter().for_each(|guest| guest.orders.press());
     }
 
-    /// Has the kernel `kernel` let go of what nothing uses.
-    pub fn let_go(&self, kernel: &str) {
+    /// Somebody looks at the kernel `kernel` again, or nobody does any more: it lets go of what nothing uses then.
+    pub fn looked_at(&self, kernel: &str, is_looked_at: bool) {
         if let Some(guest) = self.of(kernel) {
-            guest.orders.let_go();
+            match is_looked_at {
+                true => guest.orders.looked_at(),
+                false => guest.orders.let_go(),
+            }
         }
     }
 }

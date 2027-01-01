@@ -46,6 +46,11 @@ impl Kernel {
         let _ = self.orders.let_go();
     }
 
+    /// Somebody looks at the guest again. One that only starts was told of nobody yet.
+    pub fn looked_at(&self) {
+        let _ = self.orders.looked_at();
+    }
+
     /// The user opened an app, so the guest starts a program next. One that does not run yet starts
     /// many before it.
     pub fn app_opens(&self) {
@@ -93,9 +98,13 @@ mod tests {
         assert_eq!(input.orders(), []);
         kernel.let_go();
         assert_eq!(input.orders(), [Some(Order::LetGo(Quiet::Rests))]);
+        kernel.looked_at();
+        let both = [Some(Order::LetGo(Quiet::Rests)), Some(Order::LookedAt)];
+        assert_eq!(input.orders(), both);
         kernel.press();
         kernel.let_go();
-        assert_eq!(input.orders(), [Some(Order::LetGo(Quiet::Rests))]);
+        kernel.looked_at();
+        assert_eq!(input.orders(), both);
     }
 
     #[test]

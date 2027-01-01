@@ -1,7 +1,9 @@
 //! Whether somebody looks at a distribution: a shell is open in it, or a window of one of its apps.
 //! Those of one kernel ([`kernel_of`]) count together, as the kernel is what lets go.
 //!
-//! When the last of them ends, that kernel is told once to let go of what nothing uses. Nothing in
+//! When the last of them ends, that kernel is told once to let go of what nothing uses, and when one comes
+//! after that, that somebody looks again. In between what sleeps in it costs less and takes a moment longer to
+//! wake, except for programs that somebody may call over a socket. Nothing in
 //! it is stopped: its services, containers and jobs go on. An open shell counts although nothing
 //! is typed in it. All of this follows what the shells and the compositors do; nothing here waits
 //! or asks. The guest keeps the files that were used just before, for a script's next command, and
@@ -45,27 +47,27 @@ type Changed = Box<dyn Fn(&str, bool) + Send + Sync>;
 pub struct Looking {
     now: Mutex<Now>,
     changed: Changed,
-    nobody: Box<dyn Fn(&str) + Send + Sync>,
 }
 
 impl Looking {
     /// `nobody` is called with a kernel each time the last one that looked at it is gone.
+    #[cfg(test)]
     pub fn new(nobody: impl Fn(&str) + Send + Sync + 'static) -> Looking {
-        Looking {
-            now: Mutex::default(),
-            changed: Box::new(|_, _| {}),
-            nobody: Box::new(nobody),
-        }
+        Looking::telling(move |kernel, is_looked_at| {
+            if !is_looked_at {
+                nobody(kernel);
+            }
+        })
     }
 
-    /// For a program that shows windows beside the service, which has to hear of it from there
-    /// ([`Looking::windows`]). `changed` is called with a kernel and whether somebody looks at it each time
-    /// that changes, in that order. It must not wait: whoever comes to look waits for it.
+    /// `changed` is called with a kernel and whether somebody looks at it each time that changes, in that order: a
+    /// kernel that was told the two the other way round would rest while somebody looks. It must not
+    /// wait: whoever comes to look waits for it. A program that shows windows beside the service tells
+    /// the service so ([`Looking::windows`]).
     pub fn telling(changed: impl Fn(&str, bool) + Send + Sync + 'static) -> Looking {
         Looking {
             now: Mutex::default(),
             changed: Box::new(changed),
-            nobody: Box::new(|_| {}),
         }
     }
 
@@ -74,23 +76,16 @@ impl Looking {
     }
 
     fn change(&self, kernel: &str, change: impl FnOnce(&mut Open)) {
-        let is_over = {
-            let mut now = self.now();
-            let mut open = now.open.remove(kernel).unwrap_or_default();
-            let before = open.is_looked_at();
-            change(&mut open);
-            let after = open.is_looked_at();
-            if after {
-                now.open.insert(kernel.to_owned(), open);
-            }
-            if after != before {
-                (self.changed)(kernel, after);
-            }
-            before && !after
-        };
-        // Whoever comes to look meanwhile does not wait for this.
-        if is_over {
-            (self.nobody)(kernel);
+        let mut now = self.now();
+        let mut open = now.open.remove(kernel).unwrap_or_default();
+        let before = open.is_looked_at();
+        change(&mut open);
+        let after = open.is_looked_at();
+        if after {
+            now.open.insert(kernel.to_owned(), open);
+        }
+        if after != before {
+            (self.changed)(kernel, after);
         }
     }
 
@@ -282,6 +277,24 @@ pub mod tests {
         assert_eq!(asked.load(Ordering::SeqCst), 1);
         drop(shell);
         assert_eq!(asked.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn x_nfr5_a_kernel_hears_when_somebody_looks_again() {
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let tells = Arc::clone(&told);
+        let looking = Arc::new(Looking::telling(move |kernel: &str, is_looked_at| {
+            tells
+                .lock()
+                .unwrap()
+                .push((kernel.to_owned(), is_looked_at));
+        }));
+        let first = looking.shell("a");
+        drop(looking.shell("a"));
+        drop(first);
+        drop(looking.windows("a"));
+        let told: Vec<bool> = told.lock().unwrap().iter().map(|(_, is)| *is).collect();
+        assert_eq!(told, [true, false, true, false]);
     }
 
     #[test]
