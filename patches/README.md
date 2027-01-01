@@ -12,6 +12,7 @@ pinned revision and applies the patches.
 | `Libinfo/` | Apple's Libinfo | `subsystems/dsg/userland/` |
 | `mesa/` | Mesa's gfxstream driver, the guest's Vulkan driver | `subsystems/dsl/guest/graphics/` |
 | `objc4/` | Apple's Objective-C runtime | `subsystems/dsg/userland/` |
+| `text_cmds/` | Apple's text_cmds, for `grep` | `subsystems/dsg/userland/` |
 | `xnu-libsyscall/` | `libsyscall` of Apple's XNU, which is the library `libsystem_kernel` | `subsystems/dsg/userland/` |
 
 `aemu/`, `gfxstream/` and `mesa/` are the same as in the repository of Desktop Subsystem for Android,

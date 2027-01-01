@@ -3,7 +3,7 @@
 
     build.py fetch      the sources at the pinned revisions, with this repository's patches
     build.py headers    also the kernel folder's tools and the headers everything is compiled with
-    build.py build      also dyld, libSystem and its members, libc++, libobjc and the first program
+    build.py build      also dyld, libSystem and its members, libc++, libobjc, the shell and the tools
     build.py check      also what is checked of the files (tools/check.py)
     build.py system     also the guest's system as the kernel takes it, <work>/out/system.hfs
 
@@ -35,6 +35,7 @@ from check import Check  # noqa: E402
 from headers import Headers  # noqa: E402
 import licences  # noqa: E402
 from libraries import Libraries  # noqa: E402
+from programs import Programs  # noqa: E402
 import system  # noqa: E402
 
 KERNEL = REPOSITORY / "dsx/kernel/xnu"
@@ -42,7 +43,7 @@ STAGES = ("fetch", "headers", "build", "check", "system")
 # What is not fetched whole: most of these projects is not needed, and some is large.
 FOLDERS = {"Libm": "Source"}
 # Which source a folder of patches/ is for.
-PATCHED = {"dyld": "dyld", "Libinfo": "Libinfo", "objc4": "objc4", "xnu-libsyscall": "xnu"}
+PATCHED = {"dyld": "dyld", "Libinfo": "Libinfo", "objc4": "objc4", "text_cmds": "text_cmds", "xnu-libsyscall": "xnu"}
 
 
 def pins(path):
@@ -161,7 +162,7 @@ def main():
     if stage == "fetch":
         return 0
 
-    missing = [name for name in ("clang-20", "rpcgen", "unifdef", "perl", "patch")
+    missing = [name for name in ("clang-20", "rpcgen", "unifdef", "perl", "patch", "bison", "make", "tic", "cc")
                if not shutil.which(name)]
     if missing:
         print("not found:", *missing, file=sys.stderr)
@@ -186,17 +187,20 @@ def main():
 
     libraries = Libraries(builder, {**theirs, **ours}, kernel)
     libraries.make()
+    programs = Programs(builder, {**theirs, **ours})
+    programs.make()
     # Whoever is given the files is given these.
     for name in licences.write(work / "src", {**theirs, **ours}, builder.out / "licences"):
         builder.fail("licences", name, "error: neither the source nor a file of it names a licence")
     wrong = None
     if stage in ("check", "system"):
         try:
-            wrong = Check(builder, libraries.members).make()
+            wrong = Check(builder, libraries.members).make(programs.files())
         except Exception:  # noqa: BLE001: the summary of the build is still written
             wrong = [traceback.format_exc()]
     failed = finish(builder, wrong)
-    if stage == "system" and not failed:
+    # What failed is said and is a failure of the whole, and what there is can be looked at all the same.
+    if stage == "system" and all((builder.root / name).exists() for name in ("usr/lib/dyld", "sbin/launchd")):
         system.image(REPOSITORY, system.assemble(HERE, builder.root, work / "system"),
                      builder.out / "system.hfs")
     return failed

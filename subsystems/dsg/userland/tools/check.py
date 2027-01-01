@@ -14,7 +14,8 @@ import macho
 from libraries import NOT_MADE, SYSTEM
 
 LIBSYSTEM = "/usr/lib/libSystem.B.dylib"
-ABOVE = ["/usr/lib/libc++.1.dylib", "/usr/lib/libc++abi.dylib", "/usr/lib/libobjc.A.dylib"]
+ABOVE = ["/usr/lib/libc++.1.dylib", "/usr/lib/libc++abi.dylib", "/usr/lib/libobjc.A.dylib",
+         "/usr/lib/libncurses.5.4.dylib"]
 # Only these run something of their own when they are loaded. libSystem's members are started by
 # libSystem, in its order. libobjc is started by libdispatch, and ends the program when it finds
 # that a compiler gave it a static initializer.
@@ -175,7 +176,7 @@ class Check:
         if left:
             self.say(name, f"needs names nobody has: {' '.join(left)}")
 
-    def make(self):
+    def make(self, programs):
         """Checks everything, and writes what each file has and needs to out/lists."""
         lists = self.b.out / "lists"
         lists.mkdir(parents=True, exist_ok=True)
@@ -201,6 +202,6 @@ class Check:
         self.libsystem()
         self.math()
         self.dyld()
-        for name in ("hello", "sbin/launchd"):
+        for name in ("hello", *programs):
             self.program(name)
         return self.wrong

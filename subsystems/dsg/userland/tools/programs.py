@@ -1,0 +1,267 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The shell and the tools: zsh, and what Apple publishes of macOS's commands (most of it from the
+BSDs). Nothing under the GPL is built or taken."""
+
+import os
+import pathlib
+import re
+import shutil
+
+from builder import Unit
+from libraries import PRIVATE
+
+BISON = "bison"
+
+# Where each tool is on a Mac, by the project it is from. The files are read from the project.
+TOOLS = {
+    "file_cmds": {
+        "bin": "chmod cp dd df ln ls mkdir mv rm rmdir",
+        "usr/bin": "chflags cksum du mkfifo stat touch truncate xattr",
+        "usr/sbin": "chown",
+    },
+    "shell_cmds": {
+        "bin": "date echo expr hostname kill pwd realpath sleep test",
+        "usr/bin": "basename dirname env false find getopt hexdump id killall mktemp nice printenv "
+                   "printf renice seq tee time true uname whereis which xargs yes",
+    },
+    "text_cmds": {
+        "bin": "cat ed",
+        "usr/bin": "col column comm cut expand fmt fold grep head join look nl paste rev sed sort "
+                   "split tail tr unexpand uniq wc",
+    },
+    "adv_cmds": {
+        "bin": "ps stty",
+        "usr/bin": "locale tty",
+    },
+}
+# What differs from the others, as the projects' own settings have it.
+DEFINES = {
+    "ls": ["-DCOLORLS"],
+    "sort": ['-DSORT_VERSION="199"', "-DWITHOUT_NLS", "-DSORT_THREADS"],
+    "expr": ["-fwrapv"],
+    "stat": ["-DHAVE_CONFIG_H=0"],
+    "ps": ["-DPS_ENTITLED"],
+    "grep": ["-DWITHOUT_COMPRESSION"],
+}
+NEEDS = {
+    "df": "util xo", "wc": "xo", "dd": "util", "du": "util", "ls": "util ncurses",
+    "truncate": "util", "split": "util", "tail": "util",
+}
+# Another name of a tool, which it looks at.
+NAMES = {
+    "bin/[": "test", "usr/bin/egrep": "grep", "usr/bin/fgrep": "grep", "usr/bin/od": "hexdump",
+    "usr/bin/readlink": "stat", "usr/bin/whoami": "id", "usr/bin/groups": "id",
+    "usr/bin/chgrp": "../sbin/chown", "usr/bin/sum": "cksum", "bin/link": "ln", "bin/unlink": "rm",
+}
+# The terminals that a host's terminal program says it is.
+TERMINALS = """ansi dumb linux screen screen-256color tmux tmux-256color vt100 vt220 xterm
+    xterm-256color""".split()
+# zsh's functions for its own commands. Two files of others' are under the GPL, and any that says so
+# is left out.
+GPL = re.compile(r"GNU General Public|\bGPL", re.I)
+
+
+class Programs:
+    def __init__(self, builder, pins):
+        self.b = builder
+        self.pins = pins
+        self.src = builder.src
+        self.root = builder.root
+        self.made = builder.obj / "made"
+        self.system = str(builder.root / "usr/lib/libSystem.B.dylib")
+        self.tree = f"-Wl,-syslibroot,{builder.root}"
+        self.libraries = {}
+
+    def project(self, name, target):
+        from pbxproj import Project
+        project = Project(self.src / name / f"{name}.xcodeproj/project.pbxproj")
+        for path, flags in project.sources(target):
+            yield project.folder / path, flags.split()
+
+    def compiler(self):
+        """A compiler and linker for a configure script, which knows nothing of this folder's ways."""
+        path = self.made / "dsg-cc"
+        flags = " ".join(self.b.target())
+        path.write_text(f"""#!/usr/bin/env bash
+link=1
+for word in "$@"; do
+    case "$word" in -c | -E | -S | -M | -MM) link= ;; esac
+done
+command=({self.b.ccache or ''} {self.b.tool('clang')} {flags} -w)
+if [[ -n "$link" ]]; then
+    exec "${{command[@]}}" -fuse-ld=lld -nostdlib -Wl,-w -Wl,-adhoc_codesign -Wl,-fixup_chains {self.tree} \\
+        "$@" {self.system}
+fi
+exec "${{command[@]}}" -ffile-prefix-map={self.b.work}= "$@"
+""")
+        path.chmod(0o755)
+        return path
+
+    def configured(self, library, folder, options, variables, goals):
+        """Configures and makes a project in a copy of its own. Whether that went well."""
+        into = self.b.obj / library
+        shutil.rmtree(into, ignore_errors=True)
+        shutil.copytree(folder, into, symlinks=True)
+        environment = {
+            "CC": str(self.compiler()), "CPP": f"{self.compiler()} -E", "CFLAGS": "-Os",
+            "AR": self.b.tool("llvm-ar"), "RANLIB": self.b.tool("llvm-ranlib"),
+            "NM": self.b.tool("llvm-nm"), "STRIP": self.b.tool("llvm-strip"), **variables,
+        }
+        if not self.b.run(library, "configure", ["sh", "configure", "--build=x86_64-pc-linux-gnu",
+                                                 "--host=x86_64-apple-darwin25", *options],
+                          cwd=into, env=environment):
+            # Why a question of its was answered as it was.
+            log = into / "config.log"
+            self.b.log(library, log.read_text(errors="replace") if log.exists() else "")
+            return None
+        for goal in goals:
+            if not self.b.run(library, f"make {' '.join(goal)}", ["make", f"-j{self.b.jobs}", *goal],
+                              cwd=into, env=environment):
+                return None
+        return into
+
+    def ncurses(self):
+        folder = self.configured("ncurses", self.src / "ncurses/ncurses", [
+            "--enable-widec", "--with-normal", "--without-shared", "--without-debug", "--without-ada",
+            "--without-cxx", "--without-cxx-binding", "--without-manpages", "--without-progs",
+            "--without-tests", "--without-gpm", "--without-dlsym", "--disable-mixed-case",
+            "--disable-db-install", "--disable-stripping", "--with-build-cc=cc",
+            "--with-default-terminfo-dir=/usr/share/terminfo", "--with-terminfo-dirs=/usr/share/terminfo",
+        ], {"BUILD_CC": "cc"}, [["-C", "include"], ["-C", "ncurses"]])
+        if folder is None:
+            return
+        self.headers = folder / "include"
+        install = "/usr/lib/libncurses.5.4.dylib"
+        self.b.dylib("ncurses", [], self.root, install, [
+            "-Wl,-all_load", str(folder / "lib/libncursesw.a"), self.tree, "-Wl,-undefined,error",
+            self.system], "5.4", "5.4")
+        for name in ("libncurses.dylib", "libcurses.dylib", "libtermcap.dylib"):
+            self.link_to(f"usr/lib/{name}", "libncurses.5.4.dylib")
+        self.libraries["ncurses"] = [str(self.root / install[1:])]
+
+        # The build computer's tic writes the same format, in folders named by a letter. macOS names
+        # them by the letter's number, as its file system does not tell a from A.
+        letters = self.made / "terminfo"
+        shutil.rmtree(letters, ignore_errors=True)
+        letters.mkdir()
+        self.b.run("ncurses", "the descriptions of terminals", [
+            "tic", "-x", "-e", ",".join(TERMINALS), "-o", letters,
+            self.src / "ncurses/ncurses/misc/terminfo.src"])
+        for path in letters.glob("?/*"):
+            target = self.root / f"usr/share/terminfo/{ord(path.parent.name):02x}/{path.name}"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, target)
+
+    def small(self):
+        """What tools have in themselves of libraries that are not whole here."""
+        util = [Unit(self.src / "libutil" / f"{name}.c", [])
+                for name in ("expand_number", "humanize_number", "getmntopts")]
+        objects = self.b.compile("util", util, ["-Os", "-std=gnu17", *PRIVATE])
+        self.libraries["util"] = [str(self.b.archive("util", objects, self.b.obj / "libutil.a"))]
+        root = self.src / "libxo"
+        # Its sources name the header as the one of a folder, and so does wc.
+        xo = [Unit(root / "libxo" / f"{name}.c", []) for name in (
+            "libxo", "xo_encoder", "xo_format", "xo_syslog", "xo_tolower", "xo_toupper", "xo_utf8")]
+        objects = self.b.compile("xo", xo, [
+            "-Os", "-std=gnu17", "-I", str(self.b.here / "lib"), "-I", str(root), "-I", str(root / "libxo"),
+            '-DXO_ENCODERDIR=""', '-DXO_FILTERDIR=""', '-DXO_SHAREDIR=""'])
+        self.libraries["xo"] = [str(self.b.archive("xo", objects, self.b.obj / "libxo.a"))]
+
+    def link_to(self, name, target):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.unlink(missing_ok=True)
+        path.symlink_to(target)
+
+    def tool(self, project, name, where):
+        folders, units = set(), []
+        for path, flags in self.project(project, name):
+            if path.suffix == ".y":
+                # bison's, as yacc's, puts the parser where it is told.
+                parser = self.made / f"{name}-{path.stem}.c"
+                if not self.b.run(name, f"the parser of {path.name}", [BISON, "-y", "-o", parser, path]):
+                    return
+                folders.add(path.parent)
+                path = parser
+            elif path.suffix not in (".c", ".m"):
+                continue
+            folders.add(path.parent)
+            units.append(Unit(path, flags))
+        if not units:
+            self.b.fail(name, project, f"error: {project} has no sources of {name}")
+            return
+        includes = [flag for folder in sorted(folders) for flag in ("-I", str(folder))]
+        if name in NEEDS:
+            includes += ["-I", str(self.src / "libxo")]
+        if "ncurses" in NEEDS.get(name, ""):
+            if "ncurses" not in self.libraries:
+                return
+            includes += ["-I", str(self.headers)]
+        objects = self.b.compile(f"tool-{name}", units, [
+            "-Os", "-std=gnu17", "-fno-common", "-D__FBSDID=__RCSID", "-D_DARWIN_USE_64_BIT_INODE",
+            *DEFINES.get(name, []), *includes, *PRIVATE])
+        libraries = [part for need in NEEDS.get(name, "").split() for part in self.libraries.get(need, [])]
+        self.b.link(f"tool-{name}", objects, self.root / where / name, [
+            self.tree, "-Wl,-dead_strip", "-Wl,-undefined,error", *libraries, self.system])
+
+    def tools(self):
+        for project, places in TOOLS.items():
+            for where, names in places.items():
+                for name in names.split():
+                    self.tool(project, name, where)
+        for name, target in NAMES.items():
+            self.link_to(name, target)
+
+    def zsh(self):
+        if "ncurses" not in self.libraries:
+            self.b.fail("zsh", "ncurses", "error: there is no ncurses to build it with")
+            return
+        source = self.src / "zsh"
+        cache = self.made / "zsh.cache"
+        # What a script that cannot run a program of the guest's would get wrong, as Apple answers it.
+        shutil.copyfile(source / "configure.cache-embedded", cache)
+        staged = self.b.obj / "zsh-installed"
+        shutil.rmtree(staged, ignore_errors=True)
+        folder = self.configured("zsh", source / "zsh", [
+            "--prefix=/usr", "--bindir=/bin", "--mandir=/usr/share/man", "--with-tcsetpgrp",
+            "--enable-multibyte", "--enable-unicode9", "--enable-max-function-depth=700",
+            "--disable-dynamic", "--disable-gdbm", "--with-term-lib=ncurses", f"--cache-file={cache}",
+        ], {
+            "CPPFLAGS": f"-DUSE_GETCWD -I{self.headers}",
+            "LDFLAGS": f"-L{self.root}/usr/lib",
+        }, [[], ["install.bin", "install.fns", f"DESTDIR={staged}"]])
+        if folder is None:
+            return
+        (self.root / "bin").mkdir(exist_ok=True)
+        shutil.copyfile(staged / "bin/zsh", self.root / "bin/zsh")
+        (self.root / "bin/zsh").chmod(0o755)
+        # It is a POSIX shell under this name.
+        self.link_to("bin/sh", "zsh")
+        functions = staged / "usr/share/zsh"
+        left = []
+        for path in list(functions.rglob("*")):
+            if path.is_file() and GPL.search(path.read_text(errors="replace")):
+                left.append(path.name)
+                path.unlink()
+        self.b.log("zsh", f"left out for their licence: {' '.join(sorted(left))}\n")
+        shutil.copytree(functions, self.root / "usr/share/zsh", symlinks=True, dirs_exist_ok=True)
+        etc = self.root / "private/etc"
+        etc.mkdir(parents=True, exist_ok=True)
+        for name in ("zprofile", "zshrc"):
+            shutil.copyfile(source / name, etc / name)
+
+    def make(self):
+        for step in (self.ncurses, self.small, self.tools, self.zsh):
+            print(f"programs: {step.__name__}", flush=True)
+            try:
+                step()
+            except Exception as error:  # noqa: BLE001: the others are still built
+                self.b.log("programs", f"### {step.__name__}\n{error!r}\n")
+                self.b.fail("programs", step.__name__, f"error: {error!r}")
+
+    def files(self):
+        """Every program of the root, for the checks."""
+        for folder in ("bin", "sbin", "usr/bin", "usr/sbin"):
+            for path in sorted((self.root / folder).glob("*")):
+                if path.is_file() and not path.is_symlink():
+                    yield str(path.relative_to(self.root))

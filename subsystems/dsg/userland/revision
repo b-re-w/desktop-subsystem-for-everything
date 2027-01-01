@@ -67,6 +67,26 @@ llvm_revision=87f0227cb60147a26a1eeb4fb06e3b505e9c7261
 llvm_version=20.1.8
 llvm_folders=libcxx/include libcxx/src libcxx/vendor libcxxabi/include libcxxabi/src libunwind compiler-rt/lib/builtins libc/shared libc/src libc/hdr libc/include/llvm-libc-macros libc/include/llvm-libc-types
 
+# The shell and the tools. zsh has its own licence, ncurses MIT's, and the others are of the BSDs,
+# with parts under APSL 2.0.
+zsh_url=https://github.com/apple-oss-distributions/zsh
+zsh_revision=666e91a595af505ef61d5f9b87df7a014a4937c6
+ncurses_url=https://github.com/apple-oss-distributions/ncurses
+ncurses_revision=1d2f7b26157890a542d967be0d1236e7a97f8f5b
+file_cmds_url=https://github.com/apple-oss-distributions/file_cmds
+file_cmds_revision=659a8a301e2acf0343f8b8673a154a2ca4d07084
+shell_cmds_url=https://github.com/apple-oss-distributions/shell_cmds
+shell_cmds_revision=298787009e5432c5e4c378a077f98267077e3495
+text_cmds_url=https://github.com/apple-oss-distributions/text_cmds
+text_cmds_revision=592aaf8a50aa5810ee8183df20f0ba48bb23aa7e
+# Without jq, which is in the same repository.
+text_cmds_folders=text_cmds.xcodeproj cat col column comm cut ed expand fmt fold grep head join look nl paste rev sed sort split tail tr unexpand uniq wc
+adv_cmds_url=https://github.com/apple-oss-distributions/adv_cmds
+adv_cmds_revision=6bed8737a34dbb54782a18f47dccf933a9967a12
+# It is inside the tools that write their numbers with it (BSD-2-Clause).
+libxo_url=https://github.com/Juniper/libxo
+libxo_revision=9a1dfaf7928f1238cbf9ab7b8588dd02d6c99223
+
 # The mathematical functions (BSD, ISC and MIT).
 openlibm_url=https://github.com/JuliaMath/openlibm
 openlibm_revision=9fbeafcd4f1b6ef6aa3946c1c8faead50f38a94d

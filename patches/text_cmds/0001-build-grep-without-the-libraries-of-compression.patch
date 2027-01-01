@@ -1,0 +1,53 @@
+Build grep without the libraries of compression
+
+Licence: BSD-2-Clause, as the file it changes.
+
+diff --git a/grep/file.c b/grep/file.c
+index e8a58c3..c1e00bc 100644
+--- a/grep/file.c
++++ b/grep/file.c
+@@ -50,7 +50,7 @@ __FBSDID("$FreeBSD$");
+ #include <wchar.h>
+ #include <wctype.h>
+ 
+-#ifdef __APPLE__
++#if defined(__APPLE__) && !defined(WITHOUT_COMPRESSION)
+ #include <zlib.h>
+ #include <lzma.h>
+ #include <bzlib.h>
+@@ -61,7 +61,7 @@ __FBSDID("$FreeBSD$");
+ #define	MAXBUFSIZ	(32 * 1024)
+ #define	LNBUFBUMP	80
+ 
+-#ifdef __APPLE__
++#if defined(__APPLE__) && !defined(WITHOUT_COMPRESSION)
+ static gzFile gzbufdesc;
+ static lzma_stream lstrm = LZMA_STREAM_INIT;
+ static lzma_action laction;
+@@ -86,7 +86,7 @@ grep_refill(struct file *f)
+ 	if ((refillbehave = filebehave) == FILE_MMAP)
+ 		return (0);
+ 
+-#ifdef __APPLE__
++#if defined(__APPLE__) && !defined(WITHOUT_COMPRESSION)
+ 	/*
+ 	 * Fallback to plain old read() if BZ2_bzRead() tossed BZ_DATA_ERROR_MAGIC
+ 	 * below.  We can't change filebehave without losing pertinent information
+@@ -99,7 +99,7 @@ grep_refill(struct file *f)
+ 	bufrem = 0;
+ 
+ 	switch (refillbehave) {
+-#ifdef __APPLE__
++#if defined(__APPLE__) && !defined(WITHOUT_COMPRESSION)
+ 	case FILE_GZIP:
+ 		nr = gzread(gzbufdesc, buffer, MAXBUFSIZ);
+ 		break;
+@@ -312,7 +312,7 @@ grep_open(const char *path)
+ 		buffer = grep_malloc(MAXBUFSIZ);
+ 
+ 	switch (filebehave) {
+-#ifdef __APPLE__
++#if defined(__APPLE__) && !defined(WITHOUT_COMPRESSION)
+ 	case FILE_GZIP:
+ 		if ((gzbufdesc = gzdopen(f->fd, "r")) == NULL)
+ 			goto error2;

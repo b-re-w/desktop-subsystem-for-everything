@@ -5,7 +5,7 @@ stands on: the dynamic linker `dyld`, `libSystem` with its members, the C++ libr
 first program that writes one line. The versions are those of macOS 26.5, whose kernel
 `dsx/kernel/xnu/` builds. No Mac, no Xcode and no SDK takes part.
 
-Status: the files are not started anywhere yet. That waits for the kernel to run programs.
+Status: being brought up on the kernel. `dsx/kernel/xnu/README.md` says how far it is.
 
 ## Building
 
@@ -55,6 +55,9 @@ be used of Apple's published sources.
 | `libobjc` | objc4 |
 | `libc++`, `libc++abi`, `libunwind`, `libcompiler_rt` | LLVM |
 | `libsystem_m` | openlibm, with macOS's own forms of `fenv.h` and the classification functions from `lib/`. Of Apple's Libm only four headers are used: most of its files for Intel name no licence |
+| `libncurses` | ncurses, with the descriptions of the terminals that a host's terminal program says it is |
+| `zsh`, which is `sh` too | zsh, without the functions that are under the GPL |
+| the tools | file_cmds, shell_cmds, text_cmds and adv_cmds. `tools/programs.py` says which, and that `df` and `wc` have libxo in them |
 | `libxpc`, `libsystem_trace`, `libsystem_notify`, `libsystem_asl`, `libsystem_sandbox`, `libsystem_configuration`, `libsystem_sanitizers` | `lib/`: they start, and answer that the service is not there |
 | `libcorecrypto` | `lib/crypto.c`: the names that are called, over the digests of BearSSL, which the kernel's cryptography is too. The random numbers are the kernel's |
 
