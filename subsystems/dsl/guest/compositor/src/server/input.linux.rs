@@ -157,7 +157,7 @@ pub struct Input {
     /// The window the keys go to.
     pub focus: Option<i32>,
     /// The window the pointer is in.
-    over: Option<i32>,
+    pub over: Option<i32>,
     /// The window the buttons that are down were pressed in, or the pointer was in last.
     pressed: Option<i32>,
     click: Option<Click>,
@@ -266,14 +266,17 @@ pub type Under = (
 );
 
 /// A place in a window, in the pixels of what the host shows of it.
-type At = (i32, f64, f64);
+pub type At = (i32, f64, f64);
 
 impl State {
     /// Where the corner of what the host shows of a window is on its desktop, in its pixels.
     fn corner(&self, id: i32) -> (f64, f64) {
-        let around = self.around(id);
-        let scale = self.windows.get(&id).map_or(1.0, |window| window.scale);
-        let mut corner = (f64::from(around.x) * scale, f64::from(around.y) * scale);
+        let around = |id: i32| {
+            let around = self.around(id);
+            let scale = self.windows.get(&id).map_or(1.0, |window| window.scale);
+            (f64::from(around.x) * scale, f64::from(around.y) * scale)
+        };
+        let mut corner = around(id);
         let mut at = Some(id);
         while let Some(window) = at.and_then(|id| self.windows.get(&id)) {
             match &window.role {
@@ -290,8 +293,10 @@ impl State {
                     break;
                 }
                 _ => {
-                    corner.0 += f64::from(window.place.0);
-                    corner.1 += f64::from(window.place.1);
+                    // The host's corner is the title bar's, where one is drawn above the app.
+                    let bar = at.map_or((0.0, 0.0), around);
+                    corner.0 += f64::from(window.place.0) - bar.0;
+                    corner.1 += f64::from(window.place.1) - bar.1;
                     break;
                 }
             }
@@ -342,7 +347,12 @@ impl State {
     }
 
     /// A place in the window a press began in (`pressed`), which hears of it until it ends.
-    fn where_pressed(&self, at: At, pressed: Option<i32>) -> At {
+    /// Whether an app has this finger.
+    pub fn is_touched(&self, finger: u32) -> bool {
+        self.input.touched.contains_key(&finger)
+    }
+
+    pub fn where_pressed(&self, at: At, pressed: Option<i32>) -> At {
         match pressed.filter(|id| self.windows.contains_key(id)) {
             Some(id) if id != at.0 => self.seen_from(at, id),
             _ => at,
@@ -372,6 +382,9 @@ impl State {
         }
         let tool = PointerTool::try_from(event.tool).unwrap_or_default();
         let action = PointerAction::try_from(event.action).unwrap_or_default();
+        if self.bar_event(&event, tool, action) {
+            return;
+        }
         if tool == PointerTool::Touch {
             return self.touched(&event, action);
         }
@@ -543,6 +556,7 @@ impl State {
     /// not say when they come up.
     pub fn release_buttons(&mut self) {
         let pointer = self.pointer.clone();
+        self.bars.press = None;
         self.buttons(0, now());
         pointer.frame(self);
         let touch = self.touch.clone();
@@ -861,7 +875,7 @@ impl State {
         }
     }
 
-    fn tell_cursor(&mut self, shape: CursorShape, image: Option<CursorImage>) {
+    pub fn tell_cursor(&mut self, shape: CursorShape, image: Option<CursorImage>) {
         if let Some(id) = self.input.over {
             self.tell(Body::WindowCursor(WindowCursor {
                 window_id: id,

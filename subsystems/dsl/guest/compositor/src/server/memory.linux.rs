@@ -8,6 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io;
+use std::sync::Arc;
 
 use dsx_guest_windows::types::envelope::Body;
 use dsx_guest_windows::types::{LentBuffer, LentBufferGone, MemoryFrame, MemoryLayer};
@@ -21,6 +22,7 @@ use smithay::wayland::single_pixel_buffer::get_single_pixel_buffer;
 
 use super::frames::shm_format;
 use super::link::{Host, Key};
+use super::own::{Drew, Own};
 use super::pictures::{Rows, Screen};
 use super::windows::rect;
 use crate::gfx::{upload_format, Blend, ComposeLayer, Composed, Rect};
@@ -30,9 +32,11 @@ pub struct Memory {
     host: Host,
     key: Key,
     page: u64,
-    loans: Loans<WlBuffer, MemoryFrame>,
+    loans: Loans<Drew, MemoryFrame>,
     /// The images the apps' buffers are.
     buffers: HashMap<ObjectId, (u32, Weak<WlBuffer>)>,
+    /// The pictures of this program's own.
+    own: HashMap<u32, Arc<Own>>,
     /// The images of one color, which need no memory.
     colors: HashMap<u32, u32>,
     /// The frames that are laid out and not sent, by the image they stand for.
@@ -47,6 +51,8 @@ pub enum Pixels {
     Color(u32),
     /// A buffer of this size and DRM format.
     Buffer(WlBuffer, (u32, u32), u32),
+    /// A picture of this program's own.
+    Own(Arc<Own>),
 }
 
 fn other(error: impl std::fmt::Display) -> io::Error {
@@ -58,7 +64,27 @@ fn told(at: Rect) -> dsx_protocol::control::Rect {
 }
 
 /// The message that says where a buffer is in the app's memory, as it is mapped here now.
-fn described(image: u32, buffer: &WlBuffer, page: u64) -> io::Result<LentBuffer> {
+fn described(image: u32, buffer: &Drew, page: u64) -> io::Result<LentBuffer> {
+    let buffer = match buffer {
+        Drew::App(buffer) => buffer,
+        Drew::Own(own) => {
+            let (size, stride) = (own.size(), own.stride() as u32);
+            let bytes = own.bytes();
+            let (at, room) = (bytes.as_ptr() as u64, bytes.len() as u64);
+            let pages = pages(at, room, stride, size, 4, page)
+                .ok_or_else(|| other("a picture that does not lie in its memory"))?;
+            return Ok(LentBuffer {
+                image,
+                address: pages.address,
+                length: pages.length,
+                offset: pages.offset,
+                stride,
+                width: size.0,
+                height: size.1,
+                fourcc: Own::DRM,
+            });
+        }
+    };
     with_buffer_contents(buffer, |start, length, about| {
         let fourcc = shm_format(about.format).ok_or_else(|| other("a format nobody shows"))?;
         let pixel = upload_format(fourcc).map_or(4, |(_, _, bytes)| bytes);
@@ -94,6 +120,7 @@ impl Memory {
             page: u64::try_from(page).unwrap_or(4096),
             loans: Loans::default(),
             buffers: HashMap::new(),
+            own: HashMap::new(),
             colors: HashMap::new(),
             laid: HashMap::new(),
             known: HashSet::new(),
@@ -104,6 +131,9 @@ impl Memory {
     pub fn pixels(&self, image: u32) -> Option<Pixels> {
         if let Some(color) = self.colors.get(&image) {
             return Some(Pixels::Color(*color));
+        }
+        if let Some(own) = self.own.get(&image) {
+            return Some(Pixels::Own(Arc::clone(own)));
         }
         let (_, buffer) = self.buffers.values().find(|(known, _)| *known == image)?;
         let buffer = buffer.upgrade().ok()?;
@@ -119,6 +149,16 @@ impl Memory {
     fn lend_next(&mut self) {
         self.lend_one();
         self.send_ready();
+    }
+
+    /// Nobody draws in a lent buffer again: the host lets go of it once it read its frames.
+    fn gone(&mut self, image: u32) {
+        if self.loans.gone(image) == Gone::Now {
+            self.host.send(Body::LentBufferGone(LentBufferGone {
+                image,
+                never_lent: false,
+            }));
+        }
     }
 
     fn send_ready(&mut self) {
@@ -191,7 +231,7 @@ impl Screen for Memory {
             self.colors
                 .insert(image, u32::from_le_bytes(one.rgba8888()));
         } else {
-            self.loans.lend(image, buffer.clone());
+            self.loans.lend(image, Drew::App(buffer.clone()));
             self.lend_next();
         }
         Some(image)
@@ -201,12 +241,22 @@ impl Screen for Memory {
         let Some((image, _)) = self.buffers.remove(buffer) else {
             return;
         };
-        if self.colors.remove(&image).is_none() && self.loans.gone(image) == Gone::Now {
-            self.host.send(Body::LentBufferGone(LentBufferGone {
-                image,
-                never_lent: false,
-            }));
+        if self.colors.remove(&image).is_none() {
+            self.gone(image);
         }
+    }
+
+    fn reads_own(&mut self, own: &Arc<Own>) -> Option<u32> {
+        let image = self.loans.name();
+        self.own.insert(image, Arc::clone(own));
+        self.loans.lend(image, Drew::Own(Arc::clone(own)));
+        self.lend_next();
+        Some(image)
+    }
+
+    fn own_gone(&mut self, image: u32) {
+        self.own.remove(&image);
+        self.gone(image);
     }
 
     fn close(&mut self, image: u32) -> io::Result<()> {

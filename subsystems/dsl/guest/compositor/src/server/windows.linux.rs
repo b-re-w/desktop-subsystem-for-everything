@@ -35,12 +35,15 @@ use smithay::wayland::xdg_activation::{
     XdgActivationHandler, XdgActivationState, XdgActivationToken, XdgActivationTokenData,
 };
 use smithay::wayland::xdg_toplevel_icon::{ToplevelIconCachedState, XdgToplevelIconHandler};
+use smithay::xwayland::xwm::WmWindowType;
 use smithay::xwayland::X11Surface;
 
 use dsx_base::process_states::Said;
 
+use super::bars::{self, Bar};
 use super::frames::Frames;
 use super::State;
+use crate::bar;
 use crate::frame::units;
 use crate::maximize::Button;
 
@@ -71,6 +74,8 @@ pub struct Window {
     pub suspended: bool,
     /// The app draws the title bar and the buttons itself.
     pub draws_frame: bool,
+    /// What is drawn for one that does not.
+    pub bar: Option<Bar>,
     /// The app asked for the pointer and the keyboard for its menu.
     pub grabs: bool,
     /// The parent's window; 0 for none.
@@ -80,7 +85,7 @@ pub struct Window {
     /// What the host was last told.
     told: Option<WindowUpdated>,
     /// What the app asked before the host had the window.
-    waiting: Vec<Call>,
+    pub(super) waiting: Vec<Call>,
     pub frames: Frames,
 }
 
@@ -98,6 +103,7 @@ impl Window {
             activated: false,
             suspended: false,
             draws_frame: true,
+            bar: None,
             grabs: false,
             parent: 0,
             new_icon: true,
@@ -113,6 +119,37 @@ impl Window {
             Role::Popup(popup) => Some(popup.wl_surface().clone()),
             Role::X11(window) => window.wl_surface(),
         }
+    }
+
+    /// How high the title bar is that is drawn above what the app draws, in units.
+    pub fn bar_height(&self) -> i32 {
+        let has_bar = !self.draws_frame
+            && !self.full_screen
+            && match &self.role {
+                Role::Toplevel(_) => true,
+                Role::Popup(_) => false,
+                // As a window manager of X11 has it: a splash screen, a panel and the like have none.
+                Role::X11(window) => {
+                    !window.is_override_redirect()
+                        && matches!(
+                            window.window_type(),
+                            None | Some(
+                                WmWindowType::Normal | WmWindowType::Dialog | WmWindowType::Utility
+                            )
+                        )
+                }
+            };
+        if has_bar {
+            bar::HEIGHT
+        } else {
+            0
+        }
+    }
+
+    /// The size its app is to have for the host's `pixels`.
+    fn inside(&self, pixels: (u32, u32)) -> Size<i32, Logical> {
+        let (width, height) = units(pixels, self.scale);
+        (width, (height - self.bar_height()).max(1)).into()
     }
 
     pub fn is_popup(&self) -> bool {
@@ -228,9 +265,12 @@ impl State {
     }
 
     pub fn remove_window(&mut self, id: i32) {
-        let Some(window) = self.windows.remove(&id) else {
+        let Some(mut window) = self.windows.remove(&id) else {
             return;
         };
+        if let Some(pictures) = self.pictures.as_mut() {
+            bars::forget(&mut window, pictures);
+        }
         if window.told.is_some() {
             self.tell(Body::WindowRemoved(control::TaskRemoved { task_id: id }));
         }
@@ -306,14 +346,19 @@ impl State {
     pub fn picture(&self, id: i32) -> Option<Rectangle<i32, Logical>> {
         let window = self.windows.get(&id)?;
         let Role::Popup(popup) = &window.role else {
-            return self.geometry(id);
+            let mut all = self.geometry(id)?;
+            let bar = window.bar_height();
+            all.loc.y -= bar;
+            all.size.h += bar;
+            return Some(all);
         };
         let drawn = bbox_from_surface_tree(popup.wl_surface(), (0, 0));
         Some(drawn).filter(|drawn| !drawn.is_empty())
     }
 
     /// Where the corner of what the host shows of a window is from the window's own, in its
-    /// units: up and to the left by the shadow a popup draws there.
+    /// units: up and to the left by the shadow a popup draws there, and up by the title bar that is drawn
+    /// for an app that draws none.
     pub fn around(&self, id: i32) -> Point<i32, Logical> {
         match (self.picture(id), self.geometry(id)) {
             (Some(picture), Some(own)) => picture.loc - own.loc,
@@ -458,16 +503,25 @@ impl State {
                 density_dpi: (96.0 * scale).round() as u32,
                 ..Default::default()
             }),
-            app_draws_frame: window.draws_frame,
+            // Whoever draws its title bar is of the guest.
+            app_draws_frame: true,
             parent_id: window.parent,
             ..Default::default()
         };
         let about = told.window.as_mut()?;
         let mut limits = |least: Size<i32, Logical>, most: Size<i32, Logical>| {
             about.min_width = pixels(least.w, scale);
-            about.min_height = pixels(least.h, scale);
+            // No size at all is no limit.
+            let bar = |units: i32| {
+                if units > 0 {
+                    units + window.bar_height()
+                } else {
+                    0
+                }
+            };
+            about.min_height = pixels(bar(least.h), scale);
             about.max_width = pixels(most.w, scale);
-            about.max_height = pixels(most.h, scale);
+            about.max_height = pixels(bar(most.h), scale);
             about.non_resizeable = !least.is_empty() && least == most;
         };
         match &window.role {
@@ -554,7 +608,14 @@ impl State {
                 }
             }
         }
-        if let Some(button) = (told.window.as_ref())
+        if window.bar_height() > 0 {
+            let resizable = (told.window.as_ref()).is_some_and(|about| !about.non_resizeable);
+            told.maximize_button = resizable.then(|| {
+                let [left, top, right, bottom] = bar::maximize(f64::from(width) / scale)
+                    .map(|side| (side * scale).round() as i32);
+                rect(left, top, right, bottom)
+            });
+        } else if let Some(button) = (told.window.as_ref())
             .filter(|about| window.draws_frame && !window.is_popup() && !about.non_resizeable)
             .and_then(|about| self.maximize.of(&about.package_name))
         {
@@ -660,6 +721,7 @@ impl State {
         let hidden_or_not = window.suspended != now.suspended;
         let activated = !window.activated && now.activated;
         let deactivated = window.activated && !now.activated;
+        let looks_other = activated || deactivated || window.maximized != now.maximized;
         let moved = window.place != (now.left, now.top);
         window.display = now.display_id;
         if let Some(pictures) = self.pictures.as_mut() {
@@ -683,7 +745,7 @@ impl State {
                 window.scale = scale;
                 let size = match chosen.flatten() {
                     Some(size) => Some(size),
-                    None => window.asked.map(|asked| units(asked, scale).into()),
+                    None => window.asked.map(|asked| window.inside(asked)),
                 };
                 toplevel.with_pending_state(|state| {
                     state.size = size;
@@ -729,10 +791,10 @@ impl State {
                     // An X11 window has the size it was last given, by the host or by its app.
                     let size = (window.asked)
                         .filter(|_| !now.keeps_size)
-                        .map_or(x11.geometry().size, |asked| units(asked, scale).into());
+                        .map_or(x11.geometry().size, |asked| window.inside(asked));
                     let at = Point::from((
                         (f64::from(now.left) / scale).round() as i32,
-                        (f64::from(now.top) / scale).round() as i32,
+                        (f64::from(now.top) / scale).round() as i32 + window.bar_height(),
                     ));
                     let done = [
                         x11.configure(Rectangle::new(at, size))
@@ -763,7 +825,11 @@ impl State {
         if deactivated {
             self.dismiss_popups_unless(None);
         }
-        if first || shown_again {
+        let bar = self
+            .windows
+            .get(&id)
+            .is_some_and(|window| window.bar_height() > 0);
+        if first || shown_again || (bar && looks_other) {
             self.draw(id);
         }
     }
@@ -827,6 +893,7 @@ impl State {
                     id = window.parent;
                     window = self.windows.get(&id)?;
                 }
+                offset.y -= self.around(id).y;
                 let output = self.output_of(id)?;
                 let area = self
                     .monitors
@@ -857,6 +924,7 @@ impl State {
             window.draws_frame = draws;
         }
         self.announce(id);
+        self.draw_whole(id);
     }
 
     /// The picture an app gave its window itself.
@@ -1034,13 +1102,14 @@ impl XdgShellHandler for State {
             return;
         };
         let scale = self.windows.get(&id).map_or(1.0, |window| window.scale);
+        let bar = (self.windows.get(&id)).map_or(0, |window| window.bar_height());
         // The place is counted from the window's corner, without the app's shadow.
         self.release_buttons();
         self.call(
             id,
             Call::Menu(MenuPlace {
                 x: (f64::from(location.x) * scale).round() as i32,
-                y: (f64::from(location.y) * scale).round() as i32,
+                y: (f64::from(location.y + bar) * scale).round() as i32,
             }),
         );
     }
@@ -1071,7 +1140,11 @@ impl XdgShellHandler for State {
     }
 
     fn title_changed(&mut self, surface: ToplevelSurface) {
+        let id = self.id_of(&Role::Toplevel(surface.clone()));
         self.changed(surface);
+        if let Some(id) = id {
+            self.draw_bar(id);
+        }
     }
 
     fn parent_changed(&mut self, surface: ToplevelSurface) {
@@ -1119,7 +1192,7 @@ impl XdgDialogHandler for State {}
 
 impl XdgDecorationHandler for State {
     fn new_decoration(&mut self, toplevel: ToplevelSurface) {
-        // An app that asks who draws the frame lets the host do it.
+        // An app that asks who draws the frame lets its desktop do it, which this program is.
         self.decorate(toplevel, Mode::ServerSide);
     }
 

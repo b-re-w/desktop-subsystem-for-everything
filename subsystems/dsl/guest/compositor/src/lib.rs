@@ -8,6 +8,7 @@
 
 pub mod apps;
 pub mod away;
+pub mod bar;
 pub mod clips;
 pub mod clock;
 pub mod frame;

@@ -1,6 +1,8 @@
 //! The compositor's program: its loop, its state, and the Wayland protocols that only need
 //! their state kept. What windows, input, text and clips do is in the modules below.
 
+#[path = "server/bars.linux.rs"]
+pub mod bars;
 #[path = "server/clips.linux.rs"]
 pub mod clips;
 #[path = "server/devices.linux.rs"]
@@ -19,6 +21,8 @@ pub mod link;
 pub mod memory;
 #[path = "server/mixed.linux.rs"]
 pub mod mixed;
+#[path = "server/own.linux.rs"]
+pub mod own;
 #[path = "server/pen.linux.rs"]
 pub mod pen;
 #[path = "server/pictures.linux.rs"]
@@ -152,6 +156,7 @@ pub struct State {
     pub host_takes_gpu: bool,
     pub pictures: Option<Pictures>,
     pub kept: KeptSurfaces,
+    pub bars: bars::Bars,
     /// The apps' GPU buffers, with the images they are.
     pub buffers: HashMap<ObjectId, (u32, Dmabuf)>,
     pub clock: Clock,
@@ -293,6 +298,7 @@ impl State {
             host_takes_gpu: true,
             pictures: None,
             kept: HashMap::new(),
+            bars: bars::Bars::default(),
             buffers: HashMap::new(),
             clock: Clock::new(Instant::now()),
             ticking: false,

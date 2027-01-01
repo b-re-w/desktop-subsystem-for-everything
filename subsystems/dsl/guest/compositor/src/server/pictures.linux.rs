@@ -5,12 +5,14 @@
 
 use std::collections::HashMap;
 use std::io;
+use std::sync::Arc;
 
 use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::backend::allocator::{Buffer as _, Format, Fourcc, Modifier};
 use smithay::reexports::wayland_server::backend::ObjectId;
 use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
 
+use super::own::Own;
 use crate::gfx::{image_format, ComposeLayer, Composed, Rect, FORMATS};
 
 /// Writes the rows of a picture's part where it is told.
@@ -43,6 +45,13 @@ pub trait Screen {
     fn reads(&mut self, buffer: &WlBuffer) -> Option<u32>;
     /// The app destroyed a buffer.
     fn buffer_gone(&mut self, buffer: &ObjectId);
+    /// The image a picture of this program's own is, where it is read as an app's buffer is. Elsewhere it
+    /// is drawn into an image as [`Screen::update`] does.
+    fn reads_own(&mut self, _own: &Arc<Own>) -> Option<u32> {
+        None
+    }
+    /// That picture is shown no more.
+    fn own_gone(&mut self, _image: u32) {}
     /// The host has the memory of `image`.
     fn lent(&mut self, image: u32);
     /// The host read this frame of the window's and those before it.

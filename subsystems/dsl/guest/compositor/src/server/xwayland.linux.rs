@@ -787,9 +787,10 @@ impl State {
                 _ => {}
             }
         }
+        let parent = self.x11_parent(&window);
         let mut shown = Window::new(Role::X11(window.clone()), scale);
         shown.draws_frame = window.is_decorated();
-        shown.parent = self.x11_parent(&window);
+        shown.parent = parent;
         let shown = self.add_window(shown);
         if window.is_maximized() {
             self.call(shown, Call::Maximize(true));
@@ -979,8 +980,10 @@ impl XwmHandler for State {
                 if let Some(shown) = self.windows.get_mut(&id) {
                     shown.draws_frame = window.is_decorated();
                 }
+                self.draw_whole(id);
             }
-            WmWindowProperty::Title | WmWindowProperty::Class | WmWindowProperty::NormalHints => {}
+            WmWindowProperty::Title => self.draw_bar(id),
+            WmWindowProperty::Class | WmWindowProperty::NormalHints => {}
             _ => return,
         }
         self.announce(id);
