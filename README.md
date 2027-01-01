@@ -95,11 +95,9 @@ distribution, Ubuntu, is supported from 24.04 LTS on, and Debian and Fedora can 
 version leaves the list when its publisher ends its standard support. A distribution that comes as
 a `.wsl` file is installed with `dsl install --from-file <file>`.
 
-Each installed distribution runs on a kernel process of its own. Desktops are added to a
-distribution and share its kernel: `dsl desktop <distribution>` lists them. GNOME and KDE
-Plasma are packages of the distribution, so your programs stay available. Zorin OS Core and Wild OS
-(beta) run on x86_64 PCs only. For now they do not see the programs you installed in the distribution,
-so you install those again there. Sharing them is being worked on.
+Desktop environments (DEs) are added to an installed distribution: GNOME, KDE Plasma, Zorin OS Core and
+Wild OS (beta). `dsl desktop <distribution>` lists them. They all run on that distribution's kernel, so
+adding one starts no second kernel. Zorin OS Core and Wild OS are for x86_64 PCs.
 
 <p align="center">
   <img src=".github/assets/dsl-support.svg" alt="DSL supports Ubuntu 24.04 LTS and 26.04 LTS, Debian 13 and Fedora Linux 45" width="860">
