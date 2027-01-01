@@ -604,7 +604,7 @@ impl State {
         let resized = frames.size.replace(size) != Some(size);
         let display = window.display;
         if first {
-            self.tell(Body::WindowFrames(control::TaskFrames {
+            self.tell(Body::WindowFrames(control::GuestWindowFrames {
                 task_id: id,
                 display_id: display,
             }));

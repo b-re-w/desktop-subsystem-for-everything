@@ -886,7 +886,7 @@ impl Tasks {
             match request {
                 TaskRequest::Close { task_id } => {
                     if let Some(window) = self.windows.get(&task_id) {
-                        let close = control::CloseTask { task_id: window.id };
+                        let close = control::CloseGuestWindow { task_id: window.id };
                         done.push(Do::Tell(window.guest, Body::CloseWindow(close)));
                     }
                 }
@@ -978,7 +978,7 @@ impl Tasks {
                 }
                 TaskRequest::RequestFrame { task_id } => {
                     if let Some(window) = self.windows.get(&task_id) {
-                        let again = control::RequestTaskFrame { task_id: window.id };
+                        let again = control::RequestGuestWindowFrame { task_id: window.id };
                         done.push(Do::Tell(window.guest, Body::RequestFrame(again)));
                     }
                 }
@@ -1187,7 +1187,7 @@ mod tests {
 
     fn window(id: i32, (width, height): (i32, i32)) -> WindowUpdated {
         WindowUpdated {
-            window: Some(control::TaskUpdated {
+            window: Some(control::GuestWindowUpdated {
                 task_id: id,
                 bounds: Some(control::Rect {
                     left: 0,
@@ -1222,7 +1222,7 @@ mod tests {
     fn l_fr4_a_window_that_draws_its_first_frame_says_nothing_new() {
         let mut tasks = started();
         let number = open(&mut tasks, window(7, (700, 500)));
-        let frames = control::TaskFrames {
+        let frames = control::GuestWindowFrames {
             task_id: 7,
             display_id: number as u32,
         };
@@ -1314,7 +1314,7 @@ mod tests {
         assert_eq!(done[1], Do::Opened(number as u32));
         assert!(tasks.listed(&[number]).is_empty(), "once");
 
-        let gone = Body::WindowRemoved(control::TaskRemoved { task_id: 7 });
+        let gone = Body::WindowRemoved(control::GuestWindowRemoved { task_id: 7 });
         assert_eq!(
             say(&mut tasks, gone),
             [
