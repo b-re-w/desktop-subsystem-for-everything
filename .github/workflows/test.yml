@@ -34,6 +34,10 @@ jobs:
         os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, windows-11-arm, macos-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
+    env:
+      # Signs each program that cargo starts with the right to use Hypervisor.framework, without which the
+      # tests of the compartment skip themselves.
+      CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER: ${{ github.workspace }}/dsx/syscall/tools/run-signed.sh
     steps:
       - uses: actions/checkout@v4
 
@@ -60,6 +64,7 @@ jobs:
         with:
           workspaces: |
             dsx -> target
+            apps/setup -> target
             subsystems/dsl -> target
           key: rust-${{ matrix.os }}
           save-if: ${{ github.ref == 'refs/heads/develop' }}
@@ -94,6 +99,13 @@ jobs:
         if: ${{ !cancelled() }}
         working-directory: dsx
         run: cargo test --no-fail-fast --workspace
+
+      - name: Lint and test the setup the subsystems share
+        if: ${{ !cancelled() }}
+        working-directory: apps/setup
+        run: |
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo test --locked --no-fail-fast --workspace
 
       # The container's guard against the host's own services is attached by a program with the
       # administrator's rights, as the service has them, so this test runs under sudo for the

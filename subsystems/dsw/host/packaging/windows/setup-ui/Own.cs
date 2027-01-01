@@ -3,7 +3,7 @@ namespace Dsx.Setup
     using System.Collections.Generic;
     using System.Windows.Media;
 
-    /// <summary>What DSW's setup says that no other subsystem's does (dsx/setup/package.mingw).</summary>
+    /// <summary>What DSW's setup says that no other subsystem's does (apps/setup/package.mingw).</summary>
     internal static partial class Text
     {
         public const string Title = "DSW";

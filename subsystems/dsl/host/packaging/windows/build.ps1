@@ -35,7 +35,7 @@ param(
 )
 $ErrorActionPreference = "Stop"
 
-. (Join-Path $PSScriptRoot '..\..\..\..\..\dsx\setup\package.mingw\package.ps1')
+. (Join-Path $PSScriptRoot '..\..\..\..\..\apps\setup\package.mingw\package.ps1')
 $packageVersion = Get-PackageVersion $Version
 
 $dsl = (Resolve-Path (Join-Path $PSScriptRoot "..\..\..")).Path

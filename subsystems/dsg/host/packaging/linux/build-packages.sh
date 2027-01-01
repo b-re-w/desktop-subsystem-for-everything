@@ -17,8 +17,8 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
-# shellcheck source=../../../../../dsx/setup/packages.linux.sh
-. "$here/../../../../../dsx/setup/packages.linux.sh"
+# shellcheck source=../../../../../apps/setup/packages.linux.sh
+. "$here/../../../../../apps/setup/packages.linux.sh"
 package=dsg arch=amd64
 version= out= programs= kernel= licenses=
 
