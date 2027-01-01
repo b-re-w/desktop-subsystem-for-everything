@@ -1,0 +1,16 @@
+Give MKfallback.sh the program it takes its third argument for
+
+Licence: MIT, as ncurses.
+
+diff --git a/xcodescripts/derived_sources.sh b/xcodescripts/derived_sources.sh
+index 8bbe031..6d8b590 100644
+--- a/xcodescripts/derived_sources.sh
++++ b/xcodescripts/derived_sources.sh
+@@ -33,6 +33,7 @@ sh "$PROJECT_DIR"/ncurses/ncurses/tty/MKexpanded.sh \
+ sh "$PROJECT_DIR/ncurses/ncurses/tinfo/MKfallback.sh" \
+ 	/usr/share/terminfo \
+ 	"$PROJECT_DIR"/ncurses/misc/terminfo.src \
++	tic \
+ 	> "$BUILT_PRODUCTS_DIR"/fallback.c
+ 
+ # lib_gen.c

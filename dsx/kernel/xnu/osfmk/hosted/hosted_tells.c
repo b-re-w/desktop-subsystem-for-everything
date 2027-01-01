@@ -16,16 +16,15 @@
 #include <i386/thread.h>
 #include <mach/i386/syscall_sw.h>
 #include <vm/vm_map_internal.h>
+#include <vm/vm_map_lock_internal.h>
 #include <vm/vm_map_xnu.h>
+#include <vm/vm_protos.h>
 #include <string.h>
 #include <sys/errno.h>
 
 #include <hosted/host_table.h>
 #include <hosted/hosted.h>
 #include <hosted/hosted_door.h>
-
-extern int proc_pid(void *proc);
-extern char *proc_best_name(void *proc);
 
 TUNABLE(bool, hosted_tells, "dsx_tells", false);
 
@@ -112,13 +111,13 @@ tell_thread(task_t task, thread_t thread)
 	uint64_t start = 0, offset = 0;
 
 	if (task->map != VM_MAP_NULL) {
-		vm_map_lock_read(task->map);
+		vm_map_ilk_lock_shared(task->map);
 		entry = vm_map_lookup(task->map, at);
 		if (entry != VM_MAP_ENTRY_NULL) {
 			start = entry->vme_start;
 			offset = VME_OFFSET(entry);
 		}
-		vm_map_unlock_read(task->map);
+		vm_map_ilk_unlock_shared(task->map);
 	}
 	printf("dsx: %d thread %llx: state %#x, waits for %#llx (%u), its code at %#llx, %#llx of what is at %#llx, "
 	    "which is %#llx of its file, stack %#llx, last said %#llx\n", task_pid(task), thread_tid(thread),
