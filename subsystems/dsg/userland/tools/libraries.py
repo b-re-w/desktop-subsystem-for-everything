@@ -613,11 +613,10 @@ class Libraries:
         self.member("system_m", objects, version=self.pins["openlibm_version"])
 
     def services(self):
-        """The members Apple does not publish: this folder's own, which say that the service is not
-        there (lib/)."""
+        """The members Apple does not publish: this folder's own (lib/). One has the cryptography, and
+        the others say that the service is not there."""
         flags = ["-Os", "-std=gnu17", "-fblocks", "-fno-common", *PRIVATE]
         for name, sources in {
-            "corecrypto": "crypto_missing.c",
             "xpc": "xpc.c",
             "system_trace": "trace.c",
             "system_sanitizers": "sanitizers.c",
@@ -632,6 +631,16 @@ class Libraries:
                 units.append(Unit(root / "gen/oldsyslog.c",
                                   [*self.LIBC, *self.NORMAL, *includes(root, ". include gen")]))
             self.member(name, self.b.compile(name, units, flags))
+        self.member("corecrypto", self.b.compile("corecrypto", self.crypto(), flags))
+
+    def crypto(self):
+        """The layer with the names of Apple's library, and the digests of BearSSL that it calls."""
+        root = self.src / "bearssl"
+        own = ["-I", str(root / "inc")]
+        return [self.own("crypto.c", *own)] + [
+            Unit(root / "src" / name, [*own, "-I", str(root / "src"), "-DBR_SSE2=0"])
+            for name in ("hash/sha1.c", "hash/sha2small.c", "hash/sha2big.c", "codec/dec32be.c",
+                         "codec/enc32be.c", "codec/dec64be.c", "codec/enc64be.c")]
 
     # dyld
 
@@ -712,7 +721,7 @@ class Libraries:
         dyld = self.b.compile("dyld", self.dyld_units("dyld-mighty"), self.dyld_flags(
             "-DBUILDING_DYLD=1", "-DDYLD_VERSION=" + self.pins["dyld_version"]))
         dyld += self.b.compile("dyld_own", [
-            self.own("dyld_policy.c", "-std=gnu17"), self.own("crypto_missing.c", "-std=gnu17"),
+            self.own("dyld_policy.c", "-std=gnu17"), *self.crypto(),
             self.own("dyld_allocator.cpp", *self.CXX20)],
             self.dyld_flags("-DBUILDING_DYLD=1", "-fno-builtin"))
         library = self.b.compile(
@@ -796,6 +805,9 @@ class Libraries:
                    [tree, *self.objc_link, abi, cxx, system], self.pins["objc4_version"])
         hello = self.b.compile("hello", [Unit(self.here / "hello/hello.c", [])], ["-Os"])
         self.b.link("hello", hello, self.b.root / "hello",
+                    [tree, "-Wl,-undefined,error", system])
+        init = self.b.compile("init", [Unit(self.here / "init/init.c", ["-std=gnu17"])], ["-Os"])
+        self.b.link("init", init, self.b.root / "sbin/launchd",
                     [tree, "-Wl,-undefined,error", system])
 
     def objc(self):

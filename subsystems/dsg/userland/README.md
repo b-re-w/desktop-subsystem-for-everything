@@ -34,7 +34,11 @@ every file that did not compile and every name that is missing. The workflow
 - `include/`, `lib/`: this repository's own headers and small libraries, for what Apple does not
   publish.
 - `undefined.txt`: names a library is linked with although nothing defines them.
-- `hello/`: the first program.
+- `hello/`: the first program that goes through dyld and libSystem.
+- `init/`: the first process, in launchd's place. It starts the program that the kernel's command line
+  names (`dsg.run=<path>`) and halts the kernel when that is over.
+- `etc/`, `tools/system.py`: the files and folders of the system beside what is built, and the step
+  that makes the volume of it that the kernel has as its root.
 
 Changes to Apple's files are in [`patches/`](../../../patches/README.md), which also says what may not
 be used of Apple's published sources.
@@ -52,15 +56,13 @@ be used of Apple's published sources.
 | `libc++`, `libc++abi`, `libunwind`, `libcompiler_rt` | LLVM |
 | `libsystem_m` | openlibm, with macOS's own forms of `fenv.h` and the classification functions from `lib/`. Of Apple's Libm only four headers are used: most of its files for Intel name no licence |
 | `libxpc`, `libsystem_trace`, `libsystem_notify`, `libsystem_asl`, `libsystem_sandbox`, `libsystem_configuration`, `libsystem_sanitizers` | `lib/`: they start, and answer that the service is not there |
-| `libcorecrypto` | `lib/crypto_missing.c`: every call ends the program and names the function, because a random number or a digest must not be made up. The layer of `dsx/kernel/xnu/` over a free library takes its place |
+| `libcorecrypto` | `lib/crypto.c`: the names that are called, over the digests of BearSSL, which the kernel's cryptography is too. The random numbers are the kernel's |
 
 `libSystem` on macOS has further members. `NOT_MADE` in `tools/libraries.py` lists them, each with the
 reason.
 
 ## What differs from macOS
 
-- `arc4random(3)` and what uses it (`mkstemp(3)`, for example) ends the program until there is a
-  cryptography library.
 - What the environment may change in dyld (`DYLD_INSERT_LIBRARIES` and the rest) is decided on macOS by
   a kernel extension that is not published. `lib/dyld_policy.c` decides it from the kernel's code
   signing state: a program that changed its user, or that its signature restricts, gets nothing. That

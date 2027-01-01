@@ -2,9 +2,7 @@
 #pragma once
 /*
  * The names user space calls of Apple's cryptography library, and nothing else of it: Apple
- * publishes that library for reading only. lib/crypto_missing.c answers for now. The kernel's
- * folder gets a layer with these names over a free library, and this folder and its answers go when
- * it is there.
+ * publishes that library for reading only. lib/crypto.c has what is behind them.
  */
 #include <stddef.h>
 #include <stdint.h>

@@ -5,6 +5,7 @@
     build.py headers    also the kernel folder's tools and the headers everything is compiled with
     build.py build      also dyld, libSystem and its members, libc++, libobjc and the first program
     build.py check      also what is checked of the files (tools/check.py)
+    build.py system     also the guest's system as the kernel takes it, <work>/out/system.hfs
 
 It needs an x86_64 Linux with what dsx/kernel/xnu/build.sh needs, and rpcgen. The files are in
 <work>/root, the licences that go wherever they go in <work>/out/licences, and what failed in
@@ -34,9 +35,10 @@ from check import Check  # noqa: E402
 from headers import Headers  # noqa: E402
 import licences  # noqa: E402
 from libraries import Libraries  # noqa: E402
+import system  # noqa: E402
 
 KERNEL = REPOSITORY / "dsx/kernel/xnu"
-STAGES = ("fetch", "headers", "build", "check")
+STAGES = ("fetch", "headers", "build", "check", "system")
 # What is not fetched whole: most of these projects is not needed, and some is large.
 FOLDERS = {"Libm": "Source"}
 # Which source a folder of patches/ is for.
@@ -114,7 +116,7 @@ def fetch_all(work, kernel, ours, theirs):
     subprocess.run(["bash", str(KERNEL / "build.sh"), "fetch"], check=True,
                    env={**os.environ, "DSX_XNU_WORK": str(kernel)})
     kernel_tree(kernel, src)
-    for name in ("libdispatch", "libpthread"):
+    for name in ("libdispatch", "libpthread", "bearssl"):
         fetch(name, theirs[f"{name}_url"], theirs[f"{name}_revision"], "", src / name)
     for key in ours:
         if key.endswith("_url"):
@@ -188,12 +190,16 @@ def main():
     for name in licences.write(work / "src", {**theirs, **ours}, builder.out / "licences"):
         builder.fail("licences", name, "error: neither the source nor a file of it names a licence")
     wrong = None
-    if stage == "check":
+    if stage in ("check", "system"):
         try:
             wrong = Check(builder, libraries.members).make()
         except Exception:  # noqa: BLE001: the summary of the build is still written
             wrong = [traceback.format_exc()]
-    return finish(builder, wrong)
+    failed = finish(builder, wrong)
+    if stage == "system" and not failed:
+        system.image(REPOSITORY, system.assemble(HERE, builder.root, work / "system"),
+                     builder.out / "system.hfs")
+    return failed
 
 
 if __name__ == "__main__":
