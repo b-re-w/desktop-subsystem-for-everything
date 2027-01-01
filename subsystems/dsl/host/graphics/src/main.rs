@@ -31,6 +31,8 @@ fn main() {
         adopted: None,
         cap: || 0,
         color_buffers: || None,
+        // The guest reaches the renderer through its streams alone.
+        guest: |_, _| {},
     };
     run(&program, &std::env::args().collect::<Vec<_>>())
 }
