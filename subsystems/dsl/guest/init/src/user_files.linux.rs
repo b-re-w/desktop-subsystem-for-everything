@@ -67,6 +67,13 @@ pub fn mount_at(data: &Path, id: &str, place: &Path) -> io::Result<()> {
     }
 }
 
+/// Whether all that [`mount_at`] has to do for the distribution `id` is to mount what an earlier start made:
+/// nothing is to be made or copied.
+pub fn is_made(id: &str) -> io::Result<bool> {
+    let names = disks::NAMES.path(id).to_string_lossy().into_owned();
+    Ok(disks::NAMES.add(id)? && !disks::OLD.add(id)? && holds(&names)? == Some("ext4"))
+}
+
 struct User<'a> {
     id: &'a str,
     data: &'a Path,

@@ -238,7 +238,7 @@ fn run() -> io::Result<()> {
         watch: watch::start()
             .inspect_err(|why| eprintln!("dsl-init: the host is not told of any app: {why}"))
             .ok(),
-        beginning: BTreeMap::new(),
+        beginning: Vec::new(),
         running: BTreeMap::new(),
         shells: BTreeMap::new(),
         leaving: Vec::new(),
@@ -278,8 +278,8 @@ struct Guest {
     line: CommandLine,
     signals: sys::Signals,
     watch: Option<watch::Watch>,
-    /// The distributions that do not run yet, each by the process that mounts its disks.
-    beginning: BTreeMap<libc::pid_t, Beginning>,
+    /// The distributions that do not run yet.
+    beginning: Vec<Beginning>,
     /// The distributions, each by its systemd.
     running: BTreeMap<libc::pid_t, Running>,
     /// The processes that open a shell, until each is in its distribution.
@@ -320,6 +320,7 @@ impl Guest {
         waits.extend((self.running.values()).map(|one| wait_for(one.notify.as_raw_fd())));
         let asks = |one: &Running| one.programs.as_ref().map_or(-1, Programs::fd);
         waits.extend((self.running.values()).map(|one| wait_for(asks(one))));
+        waits.extend((self.beginning.iter()).map(|one| wait_for(one.mounting.fd())));
         // A job that is further away than a wait can be long is looked at once more on the way. The
         // milliseconds are rounded up, or the last one would be spent awake.
         let wait = self.next_job.map_or(-1, |due| {
@@ -334,6 +335,11 @@ impl Guest {
             }
             return Err(fail("waiting"));
         }
+        let threads = waits[FIXED + 2 * self.running.len()..].iter();
+        let mounted: Vec<String> = (self.beginning.iter().zip(threads))
+            .filter(|(_, wait)| wait.revents != 0)
+            .map(|(one, _)| one.start.id.clone())
+            .collect();
         for ((pid, one), wait) in self.running.iter_mut().zip(&waits[FIXED..]) {
             if wait.revents != 0 {
                 let was_up = one.up;
@@ -361,6 +367,9 @@ impl Guest {
                 self.asked(asked);
             }
         }
+        for id in mounted {
+            self.mounted_by_thread(&id);
+        }
         if waits[3].revents != 0 {
             let systems = self.up();
             self.disks.heard(&systems);
@@ -378,7 +387,7 @@ impl Guest {
                 for (pid, one) in &mut self.running {
                     one.end(*pid, false);
                 }
-                for one in self.beginning.values_mut() {
+                for one in &mut self.beginning {
                     one.asked = true;
                 }
             }
@@ -447,9 +456,9 @@ impl Guest {
                 if let Some((systemd, one)) = one {
                     one.end(*systemd, stop.force);
                 }
-                // The process that mounts its disks is left to finish: a file system that is made
+                // Whoever mounts its disks is left to finish: a file system that is made
                 // halfway could never be used again. Nothing starts after it.
-                for one in self.beginning.values_mut() {
+                for one in &mut self.beginning {
                     one.asked |= one.start.id == stop.id;
                 }
             }
@@ -532,7 +541,7 @@ impl Guest {
     /// The distributions that run or are about to.
     fn ids(&self) -> impl Iterator<Item = &String> {
         let running = self.running.values().map(|one| &one.id);
-        running.chain(self.beginning.values().map(|one| &one.start.id))
+        running.chain(self.beginning.iter().map(|one| &one.start.id))
     }
 
     /// Begins the start of a distribution, whichever others run: its disks are mounted.
@@ -547,17 +556,39 @@ impl Guest {
         }
         let mounting = match start.export {
             true => Mounting::begin_export(id),
-            false => Mounting::begin(id),
+            // A process does it all where no thread can be made.
+            false => Mounting::begin(id).or_else(|_| Mounting::begin_apart(id)),
         };
         match mounting {
-            Ok(mounting) => {
-                let one = Beginning {
-                    start,
-                    mounting,
-                    asked: false,
-                };
-                self.beginning.insert(one.mounting.pid, one);
-            }
+            Ok(mounting) => self.beginning.push(Beginning {
+                start,
+                mounting,
+                asked: false,
+            }),
+            Err(error) => self.host.ended(id, format!("cannot start: {error}")),
+        }
+    }
+
+    /// The thread that mounts the disks of `id` is done. What it left to a process begins now.
+    fn mounted_by_thread(&mut self, id: &str) {
+        let Some(at) = self.beginning.iter().position(|one| one.start.id == id) else {
+            return;
+        };
+        let one = self.beginning.swap_remove(at);
+        let is_mounted = one.mounting.finish(id);
+        if one.asked {
+            Distribution::clear(id);
+            return self.host.ended(id, String::new());
+        }
+        if is_mounted {
+            return self.start(one.start);
+        }
+        match Mounting::begin_apart(id) {
+            Ok(mounting) => self.beginning.push(Beginning {
+                start: one.start,
+                mounting,
+                asked: false,
+            }),
             Err(error) => self.host.ended(id, format!("cannot start: {error}")),
         }
     }
@@ -642,7 +673,8 @@ impl Guest {
             }
             return;
         }
-        if let Some(one) = self.beginning.remove(&pid) {
+        if let Some(at) = (self.beginning.iter()).position(|one| one.mounting.is_of(pid)) {
+            let one = self.beginning.swap_remove(at);
             return self.mounted(one, status);
         }
         if let Some(done) = self.disks.ended(pid) {
@@ -745,7 +777,7 @@ mod tests {
             },
             signals: sys::Signals::block(&[]).unwrap(),
             watch: None,
-            beginning: BTreeMap::from([(1, one)]),
+            beginning: vec![one],
             running: BTreeMap::new(),
             shells: BTreeMap::new(),
             leaving: Vec::new(),
@@ -780,7 +812,7 @@ mod tests {
             other => panic!("{other:?}"),
         }
         // Asked for twice, it is begun once.
-        guest.begin(guest.beginning[&1].start.clone());
+        guest.begin(guest.beginning[0].start.clone());
         assert_eq!(guest.beginning.len(), 1);
         guest.asked(Body::StopDistribution(StopDistribution {
             id: "a".into(),
@@ -791,6 +823,21 @@ mod tests {
         guest.ended(1, 0);
         assert_eq!(ended(&mut host), ("a".into(), String::new()));
         assert!(!guest.has_any());
+    }
+
+    /// A thread that has nothing to mount says so as it ends, and the distribution was to end meanwhile.
+    #[test]
+    fn l_fr13_a_distribution_that_was_to_end_does_not_start_once_its_thread_is_done() {
+        let (mut guest, mut host) = guest();
+        guest.beginning[0].mounting = Mounting::begin("a").unwrap();
+        // It is no child's.
+        guest.ended(1, 0);
+        assert_eq!(guest.beginning.len(), 1);
+        guest.beginning[0].asked = true;
+        while guest.has_any() {
+            guest.wait().unwrap();
+        }
+        assert_eq!(ended(&mut host), ("a".into(), String::new()));
     }
 
     #[test]
@@ -808,7 +855,7 @@ mod tests {
     #[test]
     fn l_fr14_an_export_that_failed_is_no_failed_start() {
         let (mut guest, mut host) = guest();
-        guest.beginning.get_mut(&1).unwrap().start.export = true;
+        guest.beginning[0].start.export = true;
         guest.ended(1, 1 << 8);
         assert_eq!(ended(&mut host), ("a".into(), String::new()));
         assert!(!guest.has_any());

@@ -19,6 +19,7 @@ use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixDatagram, UnixStream};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::thread::JoinHandle;
 
 use dsl_base_protocol::files::STORES;
 use dsl_base_protocol::settings::{effective, host_name_of, is_desktop, with_name_of, ROOT};
@@ -115,19 +116,45 @@ pub struct Started {
     pub asks: Door,
 }
 
-/// A process that mounts the disks of a distribution, which is not started before it ended.
+/// Who mounts the disks of a distribution, which is not started before that is done. Nobody waits for it
+/// here.
 pub struct Mounting {
-    pub pid: libc::pid_t,
-    /// Where it says why it could not.
+    by: By,
+    /// Where a process says why it could not, and what closes as a thread is done.
     said: UnixStream,
 }
 
+enum By {
+    Process(libc::pid_t),
+    /// It gives whether the disks are mounted.
+    Thread(JoinHandle<bool>),
+}
+
 impl Mounting {
-    /// Begins to mount the disks of the distribution `id`. The first start makes a file system for
-    /// what the user will write, which takes a while, so a process of its own does it: its end is
-    /// a child's end as any other, and nobody waits for it here. It is this program once more and
-    /// no copy of this process, whose other threads may hold locks that a copy would wait for.
+    /// Begins to mount the disks of the distribution `id`. Those that are there since an earlier start are only
+    /// mounted, which a thread does. For everything else the thread leaves it to a process ([`Mounting::begin_apart`]).
     pub fn begin(id: &str) -> io::Result<Mounting> {
+        let (said, says) = UnixStream::pair()?;
+        let id = id.to_owned();
+        let thread = std::thread::Builder::new()
+            .name("mounting".into())
+            .spawn(move || {
+                // It closes also when the thread ends in the middle.
+                let _says = says;
+                let place = Path::new(DISTRIBUTIONS).join(&id);
+                matches!(user_files::is_made(&id), Ok(true)) && mount_disks(&id, &place).is_ok()
+            })?;
+        Ok(Mounting {
+            by: By::Thread(thread),
+            said,
+        })
+    }
+
+    /// As [`Mounting::begin`], in a process. The first start makes a file system for what the user will write,
+    /// and another copies the user's files: that takes a while, and what goes wrong in it ends nothing else. Its
+    /// end is a child's end as any other. It is this program once more and no copy of this process, whose other
+    /// threads may hold locks that a copy would wait for.
+    pub fn begin_apart(id: &str) -> io::Result<Mounting> {
         Mounting::run(MOUNT, id)
     }
 
@@ -145,9 +172,35 @@ impl Mounting {
             .stdin(Stdio::from(OwnedFd::from(says)))
             .spawn()?;
         Ok(Mounting {
-            pid: child.id() as libc::pid_t,
+            by: By::Process(child.id() as libc::pid_t),
             said,
         })
+    }
+
+    /// Whether the child `pid` does it.
+    pub fn is_of(&self, pid: libc::pid_t) -> bool {
+        matches!(self.by, By::Process(own) if own == pid)
+    }
+
+    /// What is waited for until the thread is done. A process is heard of as a child.
+    pub fn fd(&self) -> libc::c_int {
+        match self.by {
+            By::Process(_) => -1,
+            By::Thread(_) => self.said.as_raw_fd(),
+        }
+    }
+
+    /// Ends the thread, which is done, and gives whether it mounted the disks of `id`. Nothing of them
+    /// is mounted otherwise, and [`Mounting::begin_apart`] does it, or says why not.
+    pub fn finish(self, id: &str) -> bool {
+        let By::Thread(thread) = self.by else {
+            return false;
+        };
+        let done = thread.join().unwrap_or(false);
+        if !done {
+            unmount_all(id);
+        }
+        done
     }
 
     /// One of a process `pid` that said `why`.
@@ -155,7 +208,10 @@ impl Mounting {
     pub fn of(pid: libc::pid_t, why: &str) -> Mounting {
         let (said, mut says) = UnixStream::pair().unwrap();
         says.write_all(why.as_bytes()).unwrap();
-        Mounting { pid, said }
+        Mounting {
+            by: By::Process(pid),
+            said,
+        }
     }
 
     /// How it went, once the process ended with `status`.
@@ -173,7 +229,7 @@ impl Mounting {
     }
 }
 
-/// The whole of the process that [`Mounting::begin`] makes. It is in the namespaces of the guest's
+/// The whole of the process that [`Mounting::begin_apart`] makes. It is in the namespaces of the guest's
 /// first program, which has what is mounted here.
 pub fn mount_main(id: &str) -> ! {
     let done = mount_disks(id, &Path::new(DISTRIBUTIONS).join(id));
