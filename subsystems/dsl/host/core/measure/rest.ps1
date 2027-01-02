@@ -31,6 +31,67 @@ function Measure-Shell {
     $watch.ElapsedMilliseconds
 }
 
+Add-Type -TypeDefinition @'
+using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text;
+public static class InMemory {
+    [StructLayout(LayoutKind.Sequential)] struct Region { public ulong At, Whole; public uint First, Pad; public ulong Length; public uint State, Protect, Kind, Pad2; }
+    [DllImport("kernel32")] static extern IntPtr OpenProcess(uint access, bool inherit, int id);
+    [DllImport("kernel32")] static extern bool CloseHandle(IntPtr handle);
+    [DllImport("kernel32")] static extern UIntPtr VirtualQueryEx(IntPtr of, ulong at, out Region region, UIntPtr length);
+    [DllImport("psapi")] static extern bool QueryWorkingSetEx(IntPtr of, [In, Out] ulong[] pages, uint length);
+    [DllImport("psapi", CharSet = CharSet.Unicode)] static extern uint GetMappedFileNameW(IntPtr of, ulong at, StringBuilder name, uint length);
+    // KiB in memory for each kind of memory: private, a section without a file, or the file's name.
+    public static SortedDictionary<string, long> Of(int id) {
+        var held = new SortedDictionary<string, long>();
+        var of = OpenProcess(0x410, false, id);
+        if (of == IntPtr.Zero) { throw new System.ComponentModel.Win32Exception(); }
+        Region region; ulong at = 0;
+        while (VirtualQueryEx(of, at, out region, (UIntPtr)48) != UIntPtr.Zero) {
+            if (region.State == 0x1000) {
+                long here = 0;
+                for (ulong from = 0; from < region.Length; from += 4096UL * 4096) {
+                    ulong many = Math.Min(4096, (region.Length - from) / 4096);
+                    var pages = new ulong[many * 2];
+                    for (ulong each = 0; each < many; each++) { pages[each * 2] = region.At + from + each * 4096; }
+                    if (!QueryWorkingSetEx(of, pages, (uint)(many * 16))) { throw new System.ComponentModel.Win32Exception(); }
+                    for (ulong each = 0; each < many; each++) { here += (long)(pages[each * 2 + 1] & 1); }
+                }
+                if (here != 0) {
+                    string kind = "private";
+                    if (region.Kind != 0x20000) {
+                        var name = new StringBuilder(600);
+                        kind = GetMappedFileNameW(of, region.At, name, 600) != 0 ? System.IO.Path.GetFileName(name.ToString()) : "sections without a file";
+                    }
+                    long before; held.TryGetValue(kind, out before); held[kind] = before + here * 4;
+                }
+            }
+            ulong next = region.At + region.Length;
+            if (next <= at) { break; }
+            at = next;
+        }
+        CloseHandle(of);
+        return held;
+    }
+}
+'@
+
+function Get-Hypervisor {
+    try {
+        $them = Get-Counter '\Hyper-V Hypervisor Root Partition(*)\Deposited Pages' -ErrorAction Stop
+        [math]::Round(($them.CounterSamples | Measure-Object CookedValue -Sum).Sum * 4096 / 1MB, 1)
+    } catch { '' }
+}
+
+# What the kernel's processes have in memory, by kind.
+function Show-Kernels {
+    foreach ($process in Get-Process dsl-kernel) {
+        $held = [InMemory]::Of($process.Id)
+        $most = $held.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 12
+        "in memory of kernel $($process.Id), KiB: " + (($most | ForEach-Object { "$($_.Key) $($_.Value)" }) -join ', ') | Out-Host
+    }
+}
+
+"hypervisor before any DSL, MiB: $(Get-Hypervisor)" | Out-Host
 # The kernel's memory is in sections, so it counts as shared though one program alone has it all: what the
 # others hold of it is there once.
 function Get-Held {
@@ -39,14 +100,7 @@ function Get-Held {
     $kernel = @($all | Where-Object Name -Like 'dsl-kernel*')
     $guests = @($all | Where-Object Name -Like 'dsl-process*')
     $rest = @($all | Where-Object { $_.Name -notlike 'dsl-kernel*' -and $_.Name -notlike 'dsl-process*' })
-    # What of the kernel's process is in memory right now, by kind: its own, in sections, and of files.
-    (Get-Process dsl-kernel | ForEach-Object {
-            "the kernel's process: in memory {0:n1}, its own {1:n1}, promised {2:n1}, handles {3}, threads {4}" -f ($_.WorkingSet64 / 1MB),
-            ((Get-CimInstance Win32_PerfRawData_PerfProc_Process -Filter "IDProcess = $($_.Id)").WorkingSetPrivate / 1MB), ($_.PrivateMemorySize64 / 1MB), $_.HandleCount, $_.Threads.Count }) | Out-Host
-    $pages = try {
-        $them = Get-Counter '\Hyper-V Hypervisor Root Partition(*)\Deposited Pages' -ErrorAction Stop
-        [math]::Round(($them.CounterSamples | Measure-Object CookedValue -Sum).Sum * 4096 / 1MB, 1)
-    } catch { '' }
+    $pages = Get-Hypervisor
     (& $sum $kernel WorkingSet), $guests.Count, (& $sum $guests WorkingSetPrivate), (& $sum $rest WorkingSetPrivate),
     (& $sum $all PoolNonpagedBytes), (& $sum $all PrivateBytes), $pages
 }
@@ -54,7 +108,7 @@ function Get-Held {
 & $dsl --state $State install --image $Image $Id 2>&1 | Out-Host
 if ($LASTEXITCODE -ne 0) { throw "it was not installed: $LASTEXITCODE" }
 $steps = 'kernel', 'pieces', 'files', 'soon', 'touched', 'processors'
-$turns = @('') + @(0..$steps.Count | ForEach-Object { ($steps | Select-Object -First $_) -join ',' }) + @('')
+$turns = '', 'kernel', ($steps -join ','), ''
 [IO.File]::WriteAllText($file, '')
 $env:DSX_REST_STEPS = "@$file"
 $table = [System.Collections.Generic.List[string]]::new()
@@ -68,10 +122,12 @@ try {
         $name = if ($turn) { $turn } else { 'none' }
         $table.Add((@($name, $first, $next) + @(Get-Held)) -join "`t")
         $table[-1] | Out-Host
+        Show-Kernels
     }
 } finally {
     & $dsl --state $State stop --all 2>&1 | Out-Host
     Remove-Item Env:DSX_REST_STEPS
+    "hypervisor after DSL ended, MiB: $(Get-Hypervisor)" | Out-Host
     Get-ChildItem $State -Recurse -Filter '*.log*' -ErrorAction Ignore |
         Select-String -Pattern '^rest steps:', '^memory: ' | Select-Object -Last 150 | ForEach-Object { $_.Line } | Out-Host
 }
