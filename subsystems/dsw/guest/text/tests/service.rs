@@ -382,9 +382,25 @@ fn w_fr6_windows_own_editor_is_given_what_is_composed() {
         CreateWindowExW(how, name, none, style, 0, 0, 0, 0, hidden, None, None, None).unwrap();
     }
     let mut all_well = true;
-    for which in 1..=2 {
-        println!("=== editor {which}");
-        let mut editor = std::process::Command::new("notepad.exe").spawn().unwrap();
+    let ways = [
+        "",
+        "nothing",
+        "focus",
+        "context",
+        "open",
+        "older open",
+        "associate",
+        "layout",
+        "place",
+        "reach",
+    ];
+    for (which, way) in ways.into_iter().enumerate() {
+        let which = which + 1;
+        println!("=== editor {which}: {way}");
+        let mut editor = std::process::Command::new("notepad.exe")
+            .env("DSW_TEST_WAY", way)
+            .spawn()
+            .unwrap();
         let of = editor.id();
         AGENT.set(Agent {
             of: Some(of),
@@ -398,7 +414,7 @@ fn w_fr6_windows_own_editor_is_given_what_is_composed() {
         // SAFETY: a window that may be gone.
         let is_front = unsafe { SetForegroundWindow(top) };
         // As the agent does it, which looks after the first app that the user is in.
-        let has_come = which != 1;
+        let has_come = which != 1 && way != "reach";
         let mut times = 0;
         let is_told = loop {
             if !has_come {
@@ -413,6 +429,8 @@ fn w_fr6_windows_own_editor_is_given_what_is_composed() {
         println!("asked {times} times");
         println!("in front: {is_front:?}, told: {is_told}");
         all_well &= is_told;
+        // SAFETY: a question.
+        unsafe { println!("the front is the editor: {}", GetForegroundWindow() == top) };
         let mut number = 0;
         let mut does = |change: Change| {
             let what = format!("{change:?}");
