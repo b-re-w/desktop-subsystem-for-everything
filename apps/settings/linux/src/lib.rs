@@ -5,13 +5,15 @@
 //! JSON that program prints ([`report`]) and has it make each change. It checks, stores and works
 //! out nothing of its own. Its texts are the ones the apps of the other hosts have ([`texts`]).
 //! The subsystem's program updates it as well ([`update`]), and installs another system ([`install`]). The
-//! first settings are gone through step by step ([`guide`]).
+//! first settings are gone through step by step ([`guide`]), and the lists of the works DSX is made from are where
+//! the packages put them ([`licences`]).
 //!
 //! Only the window ([`ui`]) needs GTK 4 and libadwaita, and only Linux builds it. Everything else
 //! builds and tests on any host, without a display.
 
 pub mod guide;
 pub mod install;
+pub mod licences;
 pub mod report;
 pub mod subsystem;
 pub mod texts;

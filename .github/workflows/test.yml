@@ -192,6 +192,10 @@ jobs:
           cargo clippy --all-targets -- -D warnings
           cargo test --no-fail-fast
           cargo build --release
+          cd ../common/window.linux
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
+          cargo test --no-fail-fast
 
       - name: Put the app for Linux into a package's files
         if: runner.os == 'Linux'
@@ -200,6 +204,13 @@ jobs:
           bash subsystems/dsl/host/packaging/linux/settings-app.sh apps/settings/linux/target/release/dsx-settings "$root"
           desktop-file-validate "$root"/usr/share/applications/*.desktop
           xmllint --noout "$root"/usr/share/metainfo/*.metainfo.xml
+          # The list of a package, for the licence screen; the library's notices stand for those of its build.
+          mkdir -p .scratch/glibc "$root/usr/share/doc"
+          echo "glibc 0" > .scratch/glibc/source
+          cp /usr/share/doc/libc6/copyright .scratch/glibc/copyright
+          target="$(uname -m)-unknown-linux"
+          python3 subsystems/dsl/host/packaging/licenses/notices.py "$root/usr/share/doc/desktop-subsystem-for-linux" \
+            --version 0.1.0 --host "$target-gnu" --guest "$target-musl" --glibc .scratch/glibc
           find "$root" -type f
 
       - name: Open the app for Linux and take its picture
@@ -212,7 +223,9 @@ jobs:
 
       - name: Test the app for macOS
         if: runner.os == 'macOS'
-        run: swift test --package-path apps/settings/macos
+        run: |
+          swift test --package-path apps/settings/common/window.macos
+          swift test --package-path apps/settings/macos
 
       - name: Build the app for macOS
         if: runner.os == 'macOS'

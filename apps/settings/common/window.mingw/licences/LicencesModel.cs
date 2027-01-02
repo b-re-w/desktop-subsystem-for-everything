@@ -99,7 +99,7 @@ public sealed class WorksPage
                 rows.Add(new HeadingRow($"{_words[$"Group_{group}"]} ({works.Count})"));
             }
             // The large works stand in the order the product names them in, the others by their names.
-            rows.AddRange(works.OrderBy(work => group == "foundation" ? "" : work.Name, StringComparer.OrdinalIgnoreCase).Select(Row));
+            rows.AddRange(works.OrderBy(work => group == "foundation" ? "" : work.Name, StringComparer.OrdinalIgnoreCase).Select(work => Row(work, words)));
         }
         if (found.Count == 0)
         {
@@ -108,14 +108,14 @@ public sealed class WorksPage
         return rows;
     }
 
-    private static bool Has(Work work, string word)
-    {
-        bool In(string text) => CultureInfo.InvariantCulture.CompareInfo.IndexOf(
-            text, word, CompareOptions.IgnoreCase | CompareOptions.IgnoreNonSpace) >= 0;
-        return In(work.Name) || In(work.Licence) || In(work.Purpose) || In(work.About) || work.Holders.Any(In);
-    }
+    private static bool Has(Work work, string word) =>
+        In(work.Name, word) || In(work.Licence, word) || In(work.Purpose, word) || In(work.About, word)
+        || work.Holders.Any(holder => In(holder, word));
 
-    private LicenceRow Row(Work work)
+    private static bool In(string text, string word) => CultureInfo.InvariantCulture.CompareInfo.IndexOf(
+        text, word, CompareOptions.IgnoreCase | CompareOptions.IgnoreNonSpace) >= 0;
+
+    private LicenceRow Row(Work work, string[] searched)
     {
         var large = work.Group == "foundation";
         var detail = work.Purpose.Length > 0 ? work.Purpose : work.About;
@@ -124,9 +124,10 @@ public sealed class WorksPage
             var where = _words.Fill("In", string.Join(", ", work.Products));
             detail = detail.Length == 0 ? where : $"{detail} ({where})";
         }
-        // All of them are on the work's own page. The row has the first ones, and says how many more there are.
+        // All of them are on the work's own page. The row has the first ones, or those that are searched for, and says
+        // how many more there are.
         var few = large ? 2 : 1;
-        var holders = string.Join("\n", work.Holders.Take(few)) + (work.Holders.Count > few ? $" (+{work.Holders.Count - few})" : "");
+        var holders = string.Join("\n", work.Holders.OrderBy(holder => !searched.Any(word => In(holder, word))).Take(few)) + (work.Holders.Count > few ? $" (+{work.Holders.Count - few})" : "");
         var licence = _words.Licence(work.Licence);
         var spoken = string.Join(", ", new[] { work.Name, work.Version, detail, holders, licence }.Where(part => part.Length > 0));
         return large ? new FoundationRow(work, detail, holders, licence, spoken) : new SmallRow(work, detail, holders, licence, spoken);

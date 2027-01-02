@@ -1,5 +1,6 @@
 //! What the app shows of a subsystem's report, and what it asks of the subsystem.
 
+use dsx_settings::licences;
 use dsx_settings::report::{Instance, Report};
 use dsx_settings::texts::{languages, markup, resolve, table, Texts};
 use dsx_settings::update::Update;
@@ -28,6 +29,29 @@ fn two() -> (Instance, Instance, Texts) {
     let mut report = Report::parse(TWO).unwrap();
     let zorin = report.instances.pop().unwrap();
     (report.instances.pop().unwrap(), zorin, Texts::new("en"))
+}
+
+#[test]
+fn x_nfr6_the_lists_of_every_installed_subsystem_are_read() {
+    let root = std::env::temp_dir().join(format!("dsx-licences-{}", std::process::id()));
+    let own = root.join("usr/lib/dsl/bin");
+    let install = |package: &str| {
+        let folder = root.join("usr/share/doc").join(package);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("licences.json"), r#"{"works":[]}"#).unwrap();
+    };
+    install("desktop-subsystem-for-linux");
+    let products = || -> Vec<String> {
+        (licences::folders(&own).into_iter())
+            .filter(|folder| folder.has_list())
+            .map(|folder| folder.product)
+            .collect()
+    };
+    // Which one a work is in is only said beside another.
+    assert_eq!(products(), [""]);
+    install("dsg");
+    assert_eq!(products(), ["DSL", "DSG"]);
+    std::fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]

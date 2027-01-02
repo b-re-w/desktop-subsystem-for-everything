@@ -10,10 +10,12 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use adw::prelude::*;
+use dsx_settings_licences::view;
 use gtk::{gio, glib};
 
 use crate::guide::Guide;
 use crate::install::Installation;
+use crate::licences;
 use crate::report::{
     kernel_of, AttachedDisk, Desktop, Feature, Features, Instance, Memory, Offered, Page, Port,
     Report, Setting, Usage,
@@ -186,6 +188,11 @@ fn build(app: &adw::Application, state: Option<String>) {
     view.set_content(Some(&page));
     let navigation = adw::NavigationView::new();
     navigation.add(&adw::NavigationPage::new(&view, &texts.get("List_Title")));
+    let about = adw::PreferencesGroup::builder()
+        .title(markup(&texts.get("Page_About")))
+        .build();
+    about.add(&licences_row(&texts, &navigation));
+    page.add(&about);
     let toasts = adw::ToastOverlay::new();
     toasts.set_child(Some(&navigation));
     window.set_content(Some(&toasts));
@@ -236,6 +243,19 @@ fn build(app: &adw::Application, state: Option<String>) {
     });
     window.present();
     own.follow();
+}
+
+/// The row that opens the works DSX is made from, whose they are, and their licences.
+fn licences_row(texts: &Texts, navigation: &adw::NavigationView) -> adw::ActionRow {
+    let app = view::App {
+        markup,
+        announce: |widget, text| announce(widget, text),
+    };
+    let folders = || {
+        let own = std::env::current_exe().unwrap_or_default();
+        licences::folders(own.parent().unwrap_or(&own))
+    };
+    view::row(texts.language(), navigation, app, folders, |_| None)
 }
 
 /// The row of the subsystem at `kind` in [`KINDS`], which shows once its version is known.
@@ -1438,6 +1458,7 @@ fn about_group(app: &Rc<App>, key: &Key, instance: &Instance) -> adw::Preference
             kernel.set_label(kernel_of(&printed));
         }
     });
+    group.add(&licences_row(texts, &app.navigation));
     group
 }
 

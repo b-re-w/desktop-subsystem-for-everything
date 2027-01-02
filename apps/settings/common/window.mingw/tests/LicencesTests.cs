@@ -119,6 +119,8 @@ public sealed class LicencesTests : IDisposable
         }
         Finds("torvalds", "Linux");
         Finds("jurgen", "Alpha");
+        // The row shows the one that was searched for.
+        Assert.Equal("(c) Jürgen (+2)", page.Rows.OfType<WorkRow>().Single().Holders);
         Finds("apache mit", "Linux", "Rust", "Alpha", "beta");
         Finds("reads", "beta");
         Assert.DoesNotContain(page.Rows, row => row is ThanksRow);

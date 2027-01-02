@@ -31,6 +31,29 @@ else
   timeout 60 xdotool search --sync --onlyvisible --name "DSX Settings"
   sleep 3
   import -window root "$pictures/list.png"
+  # What the system is made from, at the end of the page: the list, its first work and the text of its licence.
+  # The package's own folder of documents has the lists (usr/share/doc).
+  if [ -n "$(find "$folder/../../../share/doc" -name licences.json 2>/dev/null)" ]; then
+    xdotool mousemove 520 400
+    for _ in $(seq 20); do xdotool click 5; done
+    sleep 1
+    xdotool mousemove 520 700 click 1
+    sleep 3
+    import -window root "$pictures/licences-list.png"
+    xdotool mousemove 520 245 click 1
+    sleep 3
+    import -window root "$pictures/licences-work.png"
+    for _ in $(seq 9); do xdotool click 5; done
+    sleep 1
+    import -window root "$pictures/licences-text.png"
+    kill -0 "$app"
+    xdotool key alt+Left
+    sleep 1
+    xdotool key alt+Left
+    sleep 1
+    for _ in $(seq 20); do xdotool click 4; done
+    sleep 1
+  fi
   # The first system in the list.
   xdotool mousemove 380 115 click 1
   sleep 3

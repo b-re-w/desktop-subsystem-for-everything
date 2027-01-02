@@ -376,7 +376,8 @@ def text_named(folder: Path, name: str) -> tuple:
         found = listing.sections(text)
         if heading not in found:
             raise listing.Wrong(f"{file} has nothing under \"{heading}\"")
-        text = found[heading]
+        # The file has those of many, so its name would not say whose this is.
+        return heading.split(" (http")[0].split(", ")[0], found[heading]
     return file, text
 
 
