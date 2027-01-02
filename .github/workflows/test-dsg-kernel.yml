@@ -357,7 +357,8 @@ jobs:
           failed=0
           says() { grep -qF "$1" "$2" || { echo "::error::it does not say: $1"; failed=1; }; }
           says "Darwin Kernel Version $version" output.txt
-          says "its heap does not keep them apart" output.txt
+          # A kernel of a compiler that does not know its types says another line, and is not for anybody.
+          says "dsx: this kernel's heap keeps its types apart" output.txt
           says "dsx: views now" output.txt
           says "dsx: physical memory" output.txt
           says "dsx: pieces of 64 KiB" output.txt
@@ -414,21 +415,46 @@ jobs:
           [ "$code" = 2 ] || { echo "::error::it ended with $code and not with 2, as a panic does"; failed=1; }
           [ "$failed" = 0 ]
 
+      # A kernel has its branches go by other functions on other processors (dsx/kernel/xnu/tools/branches.s). A
+      # processor that needs none of its own of returns can run those of the others, so all are run here. Only
+      # where the kernel's code is in a compartment is there a choice.
+      - name: Start the kernel with the branches of other processors
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        run: |
+          failed=0
+          for kind in 1 2 3; do
+            DSX_BRANCHES=$kind ${{ matrix.wait }} subsystems/dsg/target/debug/dsg-kernel.exe --memory 1024 \
+              --map-range 524288 --first-files kernel/first-program kernel/kernel < /dev/null > output.txt 2> errors.txt || true
+            grep "branches as on another processor" errors.txt || echo "this processor has its own of returns, or this one already"
+            grep -qF "(signal 0, exit status 0" output.txt &&
+              grep -qE "^dsx: programs made 2 calls in their compartments" output.txt ||
+              { echo "::error::no program runs with the branches of kind $kind"; tail -20 output.txt errors.txt; failed=1; }
+          done
+          [ "$failed" = 0 ]
+
+      # The steps with the shell are of use whatever the kernel said above.
       - uses: actions/download-artifact@v4
+        if: ${{ !cancelled() }}
         with:
           name: dsg-system-x86_64
           path: system
 
+      - name: Put an installation together
+        id: installation
+        if: ${{ !cancelled() }}
+        run: |
+          (cd subsystems/dsg && cargo build --locked -p dsg-host-core --bins)
+          programs=subsystems/dsg/target/debug
+          cp kernel/kernel "$programs/dsg-xnu"
+          cp system/system.hfs "$programs/dsg-system"
+          cp system/data.hfs "$programs/dsg-data"
+
       # As it is installed: the command starts the service, which starts the kernel with the system's disk
       # and the user's, and the shell's words, outputs and exit codes come back.
       - name: Run commands in the guest's shell
+        if: ${{ !cancelled() && steps.installation.outcome == 'success' }}
         run: |
-          cd subsystems/dsg
-          cargo build --locked -p dsg-host-core --bins
-          programs=target/debug
-          cp ../../kernel/kernel "$programs/dsg-xnu"
-          cp ../../system/system.hfs "$programs/dsg-system"
-          cp ../../system/data.hfs "$programs/dsg-data"
+          programs=subsystems/dsg/target/debug
           dsg() { timeout 120 "$programs/dsg${{ matrix.suffix }}" "$@" < /dev/null; }
           logs() {
             for state in "${LOCALAPPDATA:-}/DSG" "$HOME/.local/share/dsg"; do cat "$state/kernel.log" 2> /dev/null || true; done
@@ -443,10 +469,10 @@ jobs:
           is "$(dsg -- /bin/cat /var/root/kept)" kept
           logs
 
-      # The step above put an installation together. All that a user does in a shell is done in it, and then a
-      # terminal's signals again and again: the kernel's process died of them twice, and says where when it does.
+      # All that a user does in a shell is done in the installation, and then a terminal's signals again and
+      # again: the kernel's process died of them twice, and says where when it does.
       - name: Test the guest's shell
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.installation.outcome == 'success' }}
         timeout-minutes: 30
         run: |
           programs=subsystems/dsg/target/debug

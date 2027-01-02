@@ -196,6 +196,8 @@ hosted_main(const struct hosted_host *table)
 #if DSX_XNU_TYPES_NOT_KEPT_APART
 	printf("dsx: this kernel was built by a compiler that does not know its types, so its heap does "
 	    "not keep them apart. It is for bringing the kernel up, and not for running anything.\n");
+#else
+	printf("dsx: this kernel's heap keeps its types apart\n");
 #endif
 
 	/*
