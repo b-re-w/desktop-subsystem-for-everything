@@ -1,16 +1,17 @@
-//! The kernel's own compartment on a Windows host: a partition of the Windows Hypervisor Platform with
-//! one processor.
+//! The kernel's own compartment on a Windows host: a partition of the Windows Hypervisor Platform. Each of
+//! its processors runs in a thread of its own.
 //!
-//! The platform keeps the processor's own interrupt controller and its timer, so a processor that
-//! waits sleeps in the host until there is something for it. The pool's memory is given to the
+//! The platform keeps each processor's own interrupt controller and its timer, so a processor that
+//! waits sleeps in the host until there is something for it. It also carries what one processor says to another
+//! by these: the first has the others begin so. The pool's memory is given to the
 //! partition a piece at a time, as the code first reaches for it.
 
 // The platform's constants keep the names its headers give them.
 #![allow(non_upper_case_globals)]
 
 use crate::bare::{
-    described, is_on_way, then, Controller, Counts, Fault, Left, Standing, Start, Table, Then, Way,
-    DOUBLE_FAULT, HYPERVISORS, PAGE_FAULT,
+    described, is_on_way, then, Controller, Counts, Fault, Interrupt, Left, Standing, Start, Table,
+    Then, Way, DOUBLE_FAULT, HYPERVISORS, PAGE_FAULT,
 };
 use crate::compartment::{host_cpuid, register_name, Aligned, BASE_ATTRIBUTES};
 use crate::x86_64::{Reg, Value};
@@ -70,7 +71,7 @@ struct Partition(WHV_PARTITION_HANDLE, Stopper);
 
 /// The partition for another thread, for as long as there is one.
 #[derive(Clone)]
-pub struct Stopper(Arc<Mutex<Option<WHV_PARTITION_HANDLE>>>);
+pub struct Stopper(Arc<Mutex<Option<WHV_PARTITION_HANDLE>>>, u32);
 
 impl Stopper {
     pub fn stop(&self) -> Result<()> {
@@ -79,9 +80,11 @@ impl Stopper {
         let Some(partition) = *partition else {
             return Ok(());
         };
-        // SAFETY: the partition is there, and any thread may ask for this.
-        check("WHvCancelRunVirtualProcessor", unsafe {
-            WHvCancelRunVirtualProcessor(partition, 0, 0)
+        (0..self.1).try_for_each(|index| {
+            // SAFETY: the partition is there, and any thread may ask for this.
+            check("WHvCancelRunVirtualProcessor", unsafe {
+                WHvCancelRunVirtualProcessor(partition, index, 0)
+            })
         })
     }
 }
@@ -91,17 +94,17 @@ impl Stopper {
 pub struct Raiser(Stopper);
 
 impl Raiser {
-    pub fn raise(&self, vector: u8) -> Result<()> {
+    pub fn raise(&self, to: &Interrupt) -> Result<()> {
         // Held until the call is over, as for a stop.
         let partition = self.0 .0.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(partition) = *partition else {
             return Ok(());
         };
-        // A fixed one, at an edge, for the processor whose controller has the number 0.
+        // At an edge. The lowest eight bits are the kind, the next four how the destination is meant.
         let interrupt = WHV_INTERRUPT_CONTROL {
-            _bitfield: 0,
-            Destination: 0,
-            Vector: vector.into(),
+            _bitfield: u64::from(to.goes_to_the_least_busy) | u64::from(to.is_logical) << 8,
+            Destination: to.destination.into(),
+            Vector: to.vector.into(),
         };
         // SAFETY: the partition is there, any thread may ask for this, and the length is the structure's.
         check("WHvRequestInterrupt", unsafe {
@@ -117,6 +120,7 @@ impl Raiser {
 /// What the platform's emulator of single instructions calls back with: whose instruction it is, and who answers.
 struct Emulated<'e, 'a> {
     partition: WHV_PARTITION_HANDLE,
+    index: u32,
     pool: &'a Pool,
     page: u64,
     registers: &'e mut crate::bare::Registers<'a>,
@@ -187,7 +191,7 @@ impl Emulator {
         // SAFETY: as above, and the names and the room for the values are the emulator's.
         unsafe {
             let it = &*context.cast::<Emulated>();
-            WHvGetVirtualProcessorRegisters(it.partition, 0, names, count, values)
+            WHvGetVirtualProcessorRegisters(it.partition, it.index, names, count, values)
         }
     }
 
@@ -200,7 +204,7 @@ impl Emulator {
         // SAFETY: as above.
         unsafe {
             let it = &*context.cast::<Emulated>();
-            WHvSetVirtualProcessorRegisters(it.partition, 0, names, count, values)
+            WHvSetVirtualProcessorRegisters(it.partition, it.index, names, count, values)
         }
     }
 
@@ -215,7 +219,7 @@ impl Emulator {
         // SAFETY: as above, with room for the two results.
         unsafe {
             let it = &*context.cast::<Emulated>();
-            let code = WHvTranslateGva(it.partition, 0, address, flags, &mut found, at);
+            let code = WHvTranslateGva(it.partition, it.index, address, flags, &mut found, at);
             *result = found.ResultCode;
             code
         }
@@ -260,11 +264,28 @@ impl Drop for Partition {
     }
 }
 
-pub struct Bare<'a> {
+/// What all processors of a partition have together.
+struct Shared<'a> {
     partition: Partition,
     pool: &'a Pool,
+    /// How many processors there are.
+    count: u32,
     /// Which pieces of the pool the partition has.
-    has: Vec<bool>,
+    has: Mutex<Vec<bool>>,
+    /// The page of a device's registers, and who answers there.
+    registers: Mutex<Option<(u64, crate::bare::Registers<'a>)>>,
+}
+
+// SAFETY: the partition is a number that any thread may use, and the rest may be had by several threads itself: a pool is
+// memory that is read and written by calls, and what answers for a device goes from one thread to another.
+unsafe impl Send for Shared<'_> {}
+// SAFETY: as above.
+unsafe impl Sync for Shared<'_> {}
+
+/// One processor of a partition.
+pub struct Bare<'a> {
+    shared: Arc<Shared<'a>>,
+    index: u32,
     asked: Asked,
     steps: bool,
     /// The code was given [`EACH`] for its next instruction ([`Bare::tell_of_next`]), and nothing told of that yet.
@@ -281,9 +302,12 @@ pub struct Bare<'a> {
     counts: Counts,
     /// The top of the stack as it was last asked for.
     seen: Cell<u64>,
-    /// The page of a device's registers, and who answers there.
-    registers: Option<(u64, crate::bare::Registers<'a>, Emulator)>,
+    /// What does an instruction that reads or writes a device's registers, once there was one.
+    emulator: Option<Emulator>,
 }
+
+// SAFETY: the emulator is the processor's alone, and no thread has it but the one that has this.
+unsafe impl Send for Bare<'_> {}
 
 /// A fault whose handler the processor was sent to, and where the code stood.
 #[derive(Clone, Copy)]
@@ -304,20 +328,20 @@ const REASONS: u64 = 0xE00F;
 const EACH: u64 = 1 << 8;
 
 impl<'a> Bare<'a> {
-    pub fn new(pool: &'a Pool, watch: Option<bool>) -> Result<Self> {
+    pub fn new(pool: &'a Pool, watch: Option<bool>, count: u32) -> Result<Self> {
         let mut handle: WHV_PARTITION_HANDLE = 0;
         // SAFETY: room for the handle.
         check("WHvCreatePartition", unsafe {
             WHvCreatePartition(&mut handle)
         })?;
-        let partition = Partition(handle, Stopper(Arc::new(Mutex::new(Some(handle)))));
+        let partition = Partition(handle, Stopper(Arc::new(Mutex::new(Some(handle))), count));
         let property = |code, value: u64, len: usize| {
             // SAFETY: a value of the length that the property has.
             check("WHvSetPartitionProperty", unsafe {
                 WHvSetPartitionProperty(handle, code, (&raw const value).cast(), len as u32)
             })
         };
-        property(WHvPartitionPropertyCodeProcessorCount, 1, 4)?;
+        property(WHvPartitionPropertyCodeProcessorCount, count.into(), 4)?;
         if watch.is_some() {
             let (mut can, mut written) = (0u64, 0u32);
             // SAFETY: room for the eight bytes that the capability has.
@@ -343,20 +367,30 @@ impl<'a> Bare<'a> {
             WHvX64LocalApicEmulationModeXApic as u64,
             4,
         )?;
-        // SAFETY: both calls take the handle and plain values.
-        unsafe {
-            check("WHvSetupPartition", WHvSetupPartition(handle))?;
-            check(
-                "WHvCreateVirtualProcessor",
-                WHvCreateVirtualProcessor(handle, 0, 0),
-            )?;
+        // SAFETY: the call takes the handle.
+        check("WHvSetupPartition", unsafe { WHvSetupPartition(handle) })?;
+        for index in 0..count {
+            // SAFETY: the call takes the handle and plain values.
+            check("WHvCreateVirtualProcessor", unsafe {
+                WHvCreateVirtualProcessor(handle, index, 0)
+            })?;
         }
-        Ok(Self {
+        let shared = Arc::new(Shared {
             partition,
             pool,
-            has: vec![false; pool.len().div_ceil(VIEW) as usize],
+            count,
+            has: Mutex::new(vec![false; pool.len().div_ceil(VIEW) as usize]),
+            registers: Mutex::new(None),
+        });
+        Ok(Self::of(shared, 0, watch == Some(true)))
+    }
+
+    fn of(shared: Arc<Shared<'a>>, index: u32, steps: bool) -> Self {
+        Self {
+            shared,
+            index,
             asked: Asked::Nothing,
-            steps: watch == Some(true),
+            steps,
             one: false,
             its_own: false,
             sent: None,
@@ -365,25 +399,39 @@ impl<'a> Bare<'a> {
             all: false,
             counts: Counts::default(),
             seen: Cell::new(0),
-            registers: None,
-        })
+            emulator: None,
+        }
+    }
+
+    /// The processors behind the first. Each waits until the code of another one has it begin.
+    pub fn others(&self) -> Result<Vec<Self>> {
+        /// The lowest bit: it does nothing before it is told where to begin.
+        const WAITS: u64 = 1;
+        let others = 1..self.shared.count;
+        let others = others.map(|index| {
+            let one = Self::of(Arc::clone(&self.shared), index, false);
+            one.set_word(WHvRegisterInternalActivityState, WAITS)?;
+            Ok(one)
+        });
+        others.collect()
     }
 
     pub fn stopper(&self) -> Result<Stopper> {
-        Ok(self.partition.1.clone())
+        Ok(self.shared.partition.1.clone())
     }
 
     pub fn memory(&self) -> u64 {
-        self.pool.len()
+        self.shared.pool.len()
     }
 
     pub fn answers(&mut self, page: u64, registers: crate::bare::Registers<'a>) -> Result<()> {
-        self.registers = Some((page, registers, Emulator::new()?));
+        let mut held = (self.shared.registers.lock()).unwrap_or_else(PoisonError::into_inner);
+        *held = Some((page, registers));
         Ok(())
     }
 
     pub fn raiser(&self) -> Raiser {
-        Raiser(self.partition.1.clone())
+        Raiser(self.shared.partition.1.clone())
     }
 
     pub fn counts(&self) -> Counts {
@@ -398,8 +446,8 @@ impl<'a> Bare<'a> {
         // SAFETY: room for as many bytes as the call is told.
         let code = unsafe {
             WHvGetVirtualProcessorInterruptControllerState2(
-                self.partition.0,
-                0,
+                self.shared.partition.0,
+                self.index,
                 page.as_mut_ptr().cast(),
                 LEN as u32,
                 &mut written,
@@ -410,11 +458,16 @@ impl<'a> Bare<'a> {
         Controller::of(word)
     }
 
+    /// Which processor this is, and of how many.
+    fn place(&self) -> (u32, u32) {
+        (self.index, self.shared.count)
+    }
+
     fn set(&self, name: WHV_REGISTER_NAME, value: WHV_REGISTER_VALUE) -> Result<()> {
         let value = Aligned(value);
         // SAFETY: one name and one value, as the call is told.
         check("WHvSetVirtualProcessorRegisters", unsafe {
-            WHvSetVirtualProcessorRegisters(self.partition.0, 0, &name, 1, &value.0)
+            WHvSetVirtualProcessorRegisters(self.shared.partition.0, self.index, &name, 1, &value.0)
         })
     }
 
@@ -434,8 +487,8 @@ impl<'a> Bare<'a> {
         // SAFETY: as many names and values as the call is told. Each of them is as long as the platform's own.
         check("WHvGetVirtualProcessorRegisters", unsafe {
             WHvGetVirtualProcessorRegisters(
-                self.partition.0,
-                0,
+                self.shared.partition.0,
+                self.index,
                 names.as_ptr(),
                 N as u32,
                 (&raw mut values).cast(),
@@ -451,8 +504,8 @@ impl<'a> Bare<'a> {
         // SAFETY: as above.
         check("WHvSetVirtualProcessorRegisters", unsafe {
             WHvSetVirtualProcessorRegisters(
-                self.partition.0,
-                0,
+                self.shared.partition.0,
+                self.index,
                 names.as_ptr(),
                 N as u32,
                 (&raw const values).cast(),
@@ -511,19 +564,23 @@ impl<'a> Bare<'a> {
     /// Gives the partition the piece of the pool that has the byte `at`. `false` when it has it, or there
     /// is none.
     fn bring(&mut self, at: u64) -> Result<bool> {
-        let Some(has) = self.has.get_mut((at / VIEW) as usize) else {
+        // Held until it is there, for another processor may reach for the same piece.
+        let shared = Arc::clone(&self.shared);
+        let mut all = shared.has.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(has) = all.get_mut((at / VIEW) as usize) else {
             return Ok(false);
         };
         if *has {
-            return Ok(false);
+            // Another one brought it meanwhile, and the code finds it there now.
+            return Ok(shared.count > 1);
         }
         let start = at - at % VIEW;
-        let len = VIEW.min(self.pool.len() - start);
-        self.pool.commit(start, len)?;
+        let len = VIEW.min(self.shared.pool.len() - start);
+        self.shared.pool.commit(start, len)?;
         if !self.all {
             self.map(start, len)?;
         }
-        self.has[(at / VIEW) as usize] = true;
+        *has = true;
         Ok(true)
     }
 
@@ -532,17 +589,17 @@ impl<'a> Bare<'a> {
         // What the code may do with a page is in its own tables.
         const ALL: WHV_MAP_GPA_RANGE_FLAGS =
             WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagWrite | WHvMapGpaRangeFlagExecute;
-        let memory: *const c_void = self.pool.address(start).cast();
+        let memory: *const c_void = self.shared.pool.address(start).cast();
         // SAFETY: committed memory of the pool, which outlives this value and so the partition.
         check("WHvMapGpaRange", unsafe {
-            WHvMapGpaRange(self.partition.0, memory, start, len, ALL)
+            WHvMapGpaRange(self.shared.partition.0, memory, start, len, ALL)
         })
     }
 
     fn unmap(&self, start: u64, len: u64) -> Result<()> {
         // SAFETY: the call takes the handle and plain values, and only the partition loses the pages.
         check("WHvUnmapGpaRange", unsafe {
-            WHvUnmapGpaRange(self.partition.0, start, len)
+            WHvUnmapGpaRange(self.shared.partition.0, start, len)
         })
     }
 
@@ -580,9 +637,11 @@ impl<'a> Bare<'a> {
         } else {
             self.look_away()?;
         }
-        let pieces = (0u64..).zip(&self.has).filter(|(_, has)| **has);
+        let shared = Arc::clone(&self.shared);
+        let has = shared.has.lock().unwrap_or_else(PoisonError::into_inner);
+        let pieces = (0u64..).zip(&*has).filter(|(_, has)| **has);
         for start in pieces.map(|(index, _)| index * VIEW) {
-            let len = VIEW.min(self.pool.len() - start);
+            let len = VIEW.min(self.shared.pool.len() - start);
             if all {
                 self.unmap(start, len)?;
             } else {
@@ -617,7 +676,13 @@ impl<'a> Bare<'a> {
         let mut said = WHV_CPUID_OUTPUT::default();
         // SAFETY: room for the four numbers.
         check("WHvGetVirtualProcessorCpuidOutput", unsafe {
-            WHvGetVirtualProcessorCpuidOutput(self.partition.0, 0, leaf, subleaf, &mut said)
+            WHvGetVirtualProcessorCpuidOutput(
+                self.shared.partition.0,
+                self.index,
+                leaf,
+                subleaf,
+                &mut said,
+            )
         })?;
         Ok([said.Eax, said.Ebx, said.Ecx, said.Edx])
     }
@@ -706,8 +771,8 @@ impl<'a> Bare<'a> {
             // SAFETY: the buffer is the exit context the call fills, of the size given.
             check("WHvRunVirtualProcessor", unsafe {
                 WHvRunVirtualProcessor(
-                    self.partition.0,
-                    0,
+                    self.shared.partition.0,
+                    self.index,
                     (&raw mut context).cast(),
                     size_of::<WHV_RUN_VP_EXIT_CONTEXT>() as u32,
                 )
@@ -717,7 +782,7 @@ impl<'a> Bare<'a> {
                 // interrupt it again and again before it did any. The next run has the time go on.
                 // SAFETY: the call takes the handle, and the one processor is not running.
                 check("WHvSuspendPartitionTime", unsafe {
-                    WHvSuspendPartitionTime(self.partition.0)
+                    WHvSuspendPartitionTime(self.shared.partition.0)
                 })?;
             }
             let at = context.VpContext.Rip;
@@ -770,7 +835,8 @@ impl<'a> Bare<'a> {
                             1 | 7 => self.word(WHvX64RegisterCr4)?,
                             _ => 0,
                         };
-                        let [eax, ebx, ecx, edx] = described(leaf, subleaf, values, on);
+                        let [eax, ebx, ecx, edx] =
+                            described(leaf, subleaf, values, on, self.place());
                         self.set_words([
                             (WHvX64RegisterRax, eax.into()),
                             (WHvX64RegisterRbx, ebx.into()),
@@ -785,15 +851,28 @@ impl<'a> Bare<'a> {
                         let write = access.AccessInfo.AsUINT32 & 3 == 1;
                         let (from, at) = (at, access.Gpa);
                         let page = at - at % PAGE;
-                        let device = self.registers.as_mut();
-                        if let Some((page, registers, emulator)) =
-                            device.filter(|(device, ..)| *device == page)
+                        let shared = Arc::clone(&self.shared);
+                        let mut device = match page < shared.pool.len() {
+                            true => None,
+                            false => {
+                                let held = shared.registers.lock();
+                                Some(held.unwrap_or_else(PoisonError::into_inner))
+                            }
+                        };
+                        let device = device.as_mut().and_then(|device| device.as_mut());
+                        if let Some((page, registers)) =
+                            device.filter(|(device, _)| *device == page)
                         {
                             let with = Emulated {
-                                partition: self.partition.0,
-                                pool: self.pool,
+                                partition: shared.partition.0,
+                                index: self.index,
+                                pool: shared.pool,
                                 page: *page,
                                 registers,
+                            };
+                            let emulator = match &self.emulator {
+                                Some(emulator) => emulator,
+                                None => self.emulator.insert(Emulator::new()?),
                             };
                             if emulator.does(with, &context.VpContext, access)? {
                                 continue;
@@ -803,7 +882,7 @@ impl<'a> Bare<'a> {
                             )));
                         }
                         let is_looked_at = match self.all {
-                            true => page < self.pool.len(),
+                            true => page < self.shared.pool.len(),
                             false => self.looked_at.contains(&page),
                         };
                         if is_looked_at && !self.open.contains(&page) {
@@ -963,7 +1042,13 @@ impl<'a> Bare<'a> {
         for (name, held) in names.iter().zip(&mut held) {
             // SAFETY: one name and one value, as the call is told.
             check("WHvGetVirtualProcessorRegisters", unsafe {
-                WHvGetVirtualProcessorRegisters(self.partition.0, 0, name, 1, &mut held.0)
+                WHvGetVirtualProcessorRegisters(
+                    self.shared.partition.0,
+                    self.index,
+                    name,
+                    1,
+                    &mut held.0,
+                )
             })?;
         }
         // SAFETY: the first two are tables and the others segments, and any bits are a value of either.
@@ -1015,8 +1100,8 @@ impl<'a> Bare<'a> {
             // SAFETY: room for both answers.
             let code = unsafe {
                 WHvTranslateGva(
-                    self.partition.0,
-                    0,
+                    self.shared.partition.0,
+                    self.index,
                     at.wrapping_add(index as u64),
                     WHvTranslateGvaFlagValidateRead | WHvTranslateGvaFlagPrivilegeExempt,
                     &mut result,
@@ -1027,8 +1112,8 @@ impl<'a> Bare<'a> {
                 return None;
             }
             let mut byte = [0];
-            self.pool.commit(place, 1).ok()?;
-            self.pool.read(place, &mut byte).ok()?;
+            self.shared.pool.commit(place, 1).ok()?;
+            self.shared.pool.read(place, &mut byte).ok()?;
             *into = byte[0];
         }
         Some(u64::from_le_bytes(word))
@@ -1148,7 +1233,7 @@ mod tests {
         // SAFETY: the buffer is the exit context the call fills, of the size given.
         check("WHvRunVirtualProcessor", unsafe {
             WHvRunVirtualProcessor(
-                bare.partition.0,
+                bare.shared.partition.0,
                 0,
                 (&raw mut context).cast(),
                 size_of::<WHV_RUN_VP_EXIT_CONTEXT>() as u32,
@@ -1244,7 +1329,7 @@ mod tests {
             task: (0x20, table(TASK, TASK_LEN - 1)),
         };
         for looks in [false, true] {
-            let mut bare = Bare::new(&pool, Some(false)).unwrap();
+            let mut bare = Bare::new(&pool, Some(false), 1).unwrap();
             bare.start(&start).unwrap();
             // Its calls lead to that code with every flag but this one taken away that a kernel's take.
             bare.set_word(WHvX64RegisterStar, 0x10 << 32).unwrap();
@@ -1268,6 +1353,103 @@ mod tests {
             assert_ne!(on_stack(2) & EACH, 0, "the flag is still the code's");
             assert_ne!(bare.word(WHvX64RegisterDr6).unwrap() & OF_EACH, 0);
         }
+    }
+
+    /// A kernel has its other processors begin by what it writes to its interrupt controller, as on any computer: each
+    /// begins in the mode of old, at the page that it is told. Until then it does nothing, and all of them are stopped
+    /// together.
+    #[test]
+    #[ignore = "needs a hypervisor of the host's"]
+    fn x_fr15_a_second_processor_begins_where_the_first_has_it_begin() {
+        use crate::x86_64::Segment;
+        const TABLES: u64 = 0x5000;
+        const SEGMENTS: u64 = 0x8000;
+        const TASK: u64 = 0x8800;
+        const BEGINS: u64 = 0x4000;
+        let pool = Pool::create(1 << 20).unwrap();
+        pool.commit(0, 1 << 20).unwrap();
+        let word = |at: u64, word: u64| pool.write(at, &word.to_le_bytes()).unwrap();
+        // Each address is that of the memory, and that of the interrupt controller leads there.
+        let controller = crate::bare::LOCAL_APIC;
+        word(TABLES, (TABLES + PAGE) | 3);
+        word(TABLES + PAGE, (TABLES + 2 * PAGE) | 3);
+        word(
+            TABLES + PAGE + (controller >> 30) * 8,
+            (TABLES + 3 * PAGE) | 3,
+        );
+        word(TABLES + 2 * PAGE, 0x83);
+        word(
+            TABLES + 3 * PAGE + (controller >> 21 & 511) * 8,
+            controller & !0x1F_FFFF | 0x93,
+        );
+        word(SEGMENTS + 0x10, 0x0020_9B00_0000_0000);
+        word(SEGMENTS + 0x18, 0x00CF_9300_0000_FFFF);
+        word(SEGMENTS + 0x20, 103 | TASK << 16 | 0x89 << 40);
+        // mov edi, the controller; then it is turned on, and tells number 1 to be as new and to begin at that page.
+        let mut code = vec![0xBF];
+        code.extend((controller as u32).to_le_bytes());
+        for (register, value) in [
+            (0xF0u32, 0x1FFu32),
+            (0x310, 1 << 24),
+            (0x300, 0x4500),
+            (0x300, 0x4600 | (BEGINS / PAGE) as u32),
+        ] {
+            code.extend([0xC7, 0x87]);
+            code.extend(register.to_le_bytes());
+            code.extend(value.to_le_bytes());
+        }
+        // hlt, for good
+        code.extend([0xF4, 0xEB, 0xFD]);
+        pool.write(CODE, &code).unwrap();
+        // mov al, 7; out 0x80, al; hlt, for good
+        pool.write(BEGINS, &[0xB0, 7, 0xE6, 0x80, 0xF4, 0xEB, 0xFD])
+            .unwrap();
+        let value = |reg, word| (reg, Value::Word(word));
+        let segment = |selector, attributes| {
+            Value::Segment(Segment {
+                selector,
+                attributes,
+            })
+        };
+        let table = |base, limit| Table { base, limit };
+        let mut first = Bare::new(&pool, None, 2).unwrap();
+        let start = Start {
+            registers: vec![
+                value(Reg::Cr3, TABLES),
+                value(Reg::Cr0, 0x8005_0033),
+                value(Reg::Cr4, 0x620),
+                value(Reg::Efer, 1 | 1 << 8 | 1 << 10 | 1 << 11),
+                (Reg::Cs, segment(0x10, 0xA09B)),
+                (Reg::Ss, segment(0x18, 0xC093)),
+                value(Reg::Rflags, 2),
+                value(Reg::Rip, CODE),
+                value(Reg::Rsp, 0xB000),
+            ],
+            segments: table(SEGMENTS, 0x2F),
+            gates: table(0, 0),
+            task: (0x20, table(TASK, 103)),
+        };
+        first.start(&start).unwrap();
+        let stopper = first.stopper().unwrap();
+        let mut second = first.others().unwrap().pop().unwrap();
+        std::thread::scope(|threads| {
+            let runs = threads.spawn(|| first.run().unwrap());
+            let began = second.run().unwrap();
+            stopper.stop().unwrap();
+            assert_eq!(runs.join().unwrap(), Left::Interrupted);
+            assert!(
+                matches!(
+                    began,
+                    Left::PortWrite {
+                        port: 0x80,
+                        len: 1,
+                        value: 7
+                    }
+                ),
+                "{began:?}"
+            );
+            assert_eq!(second.run().unwrap(), Left::Interrupted);
+        });
     }
 
     /// The processors of some hosts were seen to go on using memory that was taken from them, where the host is a virtual
@@ -1302,7 +1484,7 @@ mod tests {
                 take: |bare| {
                     // SAFETY: the call takes the handle, and the one processor is not running.
                     check("WHvSuspendPartitionTime", unsafe {
-                        WHvSuspendPartitionTime(bare.partition.0)
+                        WHvSuspendPartitionTime(bare.shared.partition.0)
                     })?;
                     bare.unmap(0, VIEW)
                 },
@@ -1340,7 +1522,7 @@ mod tests {
         pool.write(CODE, &code).unwrap();
         let mut wrong = 0;
         for way in ways {
-            let mut bare = Bare::new(&pool, Some(false)).unwrap();
+            let mut bare = Bare::new(&pool, Some(false), 1).unwrap();
             bare.map(0, VIEW).unwrap();
             let code = WHV_REGISTER_VALUE {
                 Segment: WHV_X64_SEGMENT_REGISTER {

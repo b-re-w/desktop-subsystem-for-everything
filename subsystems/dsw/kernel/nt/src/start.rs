@@ -28,7 +28,9 @@ use dsx_syscall::bare::{Bare, Controller, Counts, Fault, Left, Standing, Stopper
 use dsx_syscall::x86_64::{Reg, Value};
 use std::collections::BTreeMap;
 #[cfg(target_arch = "x86_64")]
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(target_arch = "x86_64")]
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 #[cfg(target_arch = "x86_64")]
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -94,13 +96,14 @@ fn letters(settings: &Hive<'_>, files: &dyn Files) -> Result<Letters> {
 /// Makes the kernel of the system in `files` ready in `memory`, which is new. `symbols` is the file of
 /// symbols that belongs to the kernel.
 ///
-/// With `own` it starts from that disk. The drivers there are signed for a test, and the system is told to take such ones.
+/// The computer has so many `processors`, which a run has to have as well ([`run_on`]). With `own` it starts from that disk. The drivers there are signed for a test, and the system is told to take such ones.
 pub fn prepare(
     memory: &Pool,
     files: &dyn Files,
     symbols: &[u8],
     options: &str,
     own: Option<Own<'_>>,
+    processors: u8,
 ) -> Result<Ready> {
     let begun = Instant::now();
     let said = |name: &str, why: String| format!("{name}: {why}");
@@ -126,6 +129,7 @@ pub fn prepare(
         faults: &faults(&hive, files)?,
         drivers: &drivers::first(&hive, &current(&hive)?, own.map(|_| disk::FILE_SYSTEM)),
         disk: own.map(|own| own.disk),
+        processors,
     };
     let drivers = own.map_or(&[][..], |own| own.drivers);
     let read = begun.elapsed();
@@ -181,6 +185,7 @@ pub struct Found<'a> {
     /// Those that begin with the kernel, in their order.
     pub drivers: &'a [Driver],
     pub disk: Option<&'a dyn Disk>,
+    pub processors: u8,
 }
 
 /// As [`prepare`], with what that finds.
@@ -226,7 +231,11 @@ pub fn make_ready(
             "the file of symbols is not this kernel's: it was made with {name}"
         ));
     }
-    let tables = acpi::put(&mut space, 1, found.disk.map(|disk| disk.id()))?;
+    let tables = acpi::put(
+        &mut space,
+        found.processors,
+        found.disk.map(|disk| disk.id()),
+    )?;
     // The processor's own things come first: what the kernel is handed tells of all memory.
     let mut start = processor::start(&mut space, &Area::of(&symbols)?, kernel.entry)?;
     let shared = space.take(PAGE, PAGE, Holds::Data)?;
@@ -547,16 +556,237 @@ pub fn run(memory: &Pool, start: &Start, watch: Option<Watch<'_>>) -> Result<Ran
 pub fn run_from(
     memory: &Pool,
     start: &Start,
-    mut watch: Option<Watch<'_>>,
+    watch: Option<Watch<'_>>,
     disk: Option<&dyn Disk>,
     screen: Option<&dyn Screen>,
     input: Option<&Input>,
     link: Option<&Link>,
 ) -> Result<Ran> {
-    /// How many of the things that went wrong with the disk, the screen and the input are kept.
-    const KEPT: usize = 8;
+    let has = Has {
+        disk,
+        screen,
+        input,
+        link,
+    };
+    run_on(1, memory, start, watch, has)
+}
+
+/// What the computer has beside its processors and its memory.
+#[cfg(target_arch = "x86_64")]
+#[derive(Clone, Copy, Default)]
+pub struct Has<'a> {
+    pub disk: Option<&'a dyn Disk>,
+    pub screen: Option<&'a dyn Screen>,
+    pub input: Option<&'a Input>,
+    pub link: Option<&'a Link>,
+}
+
+/// What came of something that a processor left for.
+#[cfg(target_arch = "x86_64")]
+enum Went {
+    /// It was seen to, and the processor goes on.
+    Done,
+    /// It is a register that no processor has.
+    Refused,
+    /// The computer ends with it, and why.
+    Ends(String),
+    /// It is nothing that a device answers.
+    Else(Left),
+}
+
+/// What answers the processors for the devices, one processor or several at the same time.
+#[cfg(target_arch = "x86_64")]
+struct Answers<'a> {
+    memory: &'a Pool,
+    has: Has<'a>,
+    asked: Mutex<Asked>,
+}
+
+#[cfg(target_arch = "x86_64")]
+impl Answers<'_> {
+    fn asked(&self) -> MutexGuard<'_, Asked> {
+        self.asked.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn sees_to(&self, bare: &mut Bare<'_>, left: Left) -> std::io::Result<Went> {
+        /// How many of the things that went wrong with the disk, the screen and the input are kept.
+        const KEPT: usize = 8;
+        let (memory, has) = (self.memory, &self.has);
+        let (answer, why) = match left {
+            Left::PortRead {
+                port: firmware::TIME,
+                ..
+            } => {
+                let standing = bare.standing()?;
+                let since = SystemTime::now().duration_since(UNIX_EPOCH);
+                let time = firmware::time(since.unwrap_or_default());
+                let [into, ..] = standing.given;
+                let done = crate::space::write(memory, standing.tables, into, &time);
+                (u32::from(done.is_none()), None)
+            }
+            Left::PortRead {
+                port: firmware::END,
+                ..
+            } => {
+                let [kind, ..] = bare.standing()?.given;
+                return Ok(Went::Ends(firmware::end(kind).to_owned()));
+            }
+            Left::PortRead { port, .. } => {
+                let (disk, screen) = (
+                    has.disk.filter(|_| port == disk::PORT),
+                    has.screen.filter(|_| port == screen::PORT),
+                );
+                let (input, link) = (
+                    has.input.filter(|_| port == input::PORT),
+                    has.link.filter(|_| port == link::PORT),
+                );
+                let stands = || bare.standing().map(|stands| (stands.tables, stands.given));
+                if let Some(disk) = disk {
+                    let (tables, given) = stands()?;
+                    // The others go on with theirs meanwhile.
+                    let mut counts = disk::Counts::default();
+                    let done = disk::answer(disk, memory, tables, given, &mut counts);
+                    self.asked().disk.add(counts);
+                    done
+                } else if let Some(screen) = screen {
+                    let (tables, given) = stands()?;
+                    screen::answer(screen, memory, tables, given)
+                } else if let Some(input) = input {
+                    let (tables, given) = stands()?;
+                    input::answer(input, memory, tables, given)
+                } else if let Some(link) = link {
+                    let (tables, given) = stands()?;
+                    link::answer(link, memory, tables, given)
+                } else {
+                    // No device is at any port, which reads as all ones.
+                    *self.asked().ports.entry(port).or_default() += 1;
+                    bare.give(u64::MAX)?;
+                    return Ok(Went::Done);
+                }
+            }
+            Left::PortWrite { port, .. } if port != RETURNED => {
+                *self.asked().ports.entry(port).or_default() += 1;
+                return Ok(Went::Done);
+            }
+            Left::RegisterRead { number } => {
+                if let Some(value) = processor::register(number) {
+                    bare.give(value)?;
+                    return Ok(Went::Done);
+                }
+                note(&mut self.asked().read, number);
+                return Ok(Went::Refused);
+            }
+            Left::RegisterWrite { number, .. } => {
+                if processor::register(number).is_some() {
+                    return Ok(Went::Done);
+                }
+                note(&mut self.asked().written, number);
+                return Ok(Went::Refused);
+            }
+            left => return Ok(Went::Else(left)),
+        };
+        if let Some(why) = why {
+            let mut asked = self.asked();
+            if asked.wrong.len() < KEPT {
+                asked.wrong.push(why);
+            }
+        }
+        bare.give(answer.into())?;
+        Ok(Went::Done)
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+fn note(list: &mut Vec<u32>, number: u32) {
+    if !list.contains(&number) {
+        list.push(number);
+    }
+}
+
+/// The run of all processors. It is over when this goes, and then each of them leaves.
+#[cfg(target_arch = "x86_64")]
+struct Together {
+    is_over: AtomicBool,
+    /// Why a processor behind the first ended it, and how that one stood.
+    ended: Mutex<Option<(String, Standing)>>,
+    stopper: Option<Stopper>,
+}
+
+#[cfg(target_arch = "x86_64")]
+impl Together {
+    fn ended(&self) -> MutexGuard<'_, Option<(String, Standing)>> {
+        self.ended.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn stop(&self) {
+        // Nothing goes on with a compartment that cannot be stopped: it has one processor.
+        if let Some(Err(why)) = self.stopper.as_ref().map(Stopper::stop) {
+            eprintln!("the guest's processors are not stopped: {why}");
+        }
+    }
+
+    /// Runs one processor behind the first until all end.
+    fn runs(&self, mut bare: Bare<'_>, number: usize, answers: &Answers<'_>) {
+        let why = loop {
+            if self.is_over.load(Ordering::SeqCst) {
+                return;
+            }
+            let came = bare.run();
+            match came.and_then(|left| answers.sees_to(&mut bare, left)) {
+                Ok(Went::Done) => {}
+                Ok(Went::Refused) => {
+                    if let Err(why) = bare.refuse() {
+                        break why.to_string();
+                    }
+                }
+                Ok(Went::Ends(why)) => break why,
+                // Somebody asked how the run stands, or it is over.
+                Ok(Went::Else(Left::Interrupted)) => {}
+                Ok(Went::Else(Left::Missing { at, write })) => break nothing_at(at, write),
+                Ok(Went::Else(Left::Broken(why))) => break format!("processor {number}: {why}"),
+                Ok(Went::Else(left)) => break format!("processor {number}: {left:?}"),
+                Err(why) => break format!("processor {number}: {why}"),
+            }
+        };
+        let standing = bare.standing().unwrap_or_default();
+        self.ended().get_or_insert((why, standing));
+        self.stop();
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+fn nothing_at(at: u64, write: bool) -> String {
+    let what = if write { "wrote to" } else { "read" };
+    format!("it {what} {at:#x}, where the computer has nothing")
+}
+
+/// Ends the run of the others when the first processor's does, however that ends.
+#[cfg(target_arch = "x86_64")]
+struct Last<'a>(&'a Together);
+
+#[cfg(target_arch = "x86_64")]
+impl Drop for Last<'_> {
+    fn drop(&mut self) {
+        self.0.is_over.store(true, Ordering::SeqCst);
+        self.0.stop();
+    }
+}
+
+/// As [`run_from`], on a computer with so many `processors`. Those behind the first begin when the guest's system has them
+/// begin. A run that is looked into closely has only the first, and so the guest is to have been told ([`prepare`]).
+#[cfg(target_arch = "x86_64")]
+pub fn run_on(
+    processors: u8,
+    memory: &Pool,
+    start: &Start,
+    mut watch: Option<Watch<'_>>,
+    has: Has<'_>,
+) -> Result<Ran> {
     let failed = |why: std::io::Error| format!("the kernel's compartment: {why}");
     let made = match watch.as_ref().filter(|watch| watch.is_close()) {
+        Some(_) if processors != 1 => {
+            return Err("a run is looked into with one processor alone".to_owned())
+        }
         Some(watch) => {
             match Bare::watching(memory, watch.steps.is_some() && watch.from.is_none()) {
                 Err(why) if why.kind() == std::io::ErrorKind::Unsupported => Bare::new(memory),
@@ -564,26 +794,26 @@ pub fn run_from(
             }
         }
         // It goes as fast as it can.
-        None => Bare::new(memory),
+        None => Bare::first_of(memory, processors.into()),
     };
     let mut bare = made.map_err(failed)?;
     bare.start(start).map_err(failed)?;
     let unit = Arc::new(Unit::default());
     let raiser = bare.raiser();
-    unit.begins(Box::new(move |vector| raiser.raise(vector)));
+    unit.begins(Box::new(move |interrupt| raiser.raise(interrupt)));
     let registers = Arc::clone(&unit);
     let registers = move |place, value| registers.register(place, value);
     (bare.answers(unit::AT, Box::new(registers))).map_err(failed)?;
-    if let Some(input) = input {
+    if let Some(input) = has.input {
         let unit = Arc::clone(&unit);
         input.begins(Box::new(move || unit.raise(input::LINE)));
     }
-    if let Some(link) = link {
+    if let Some(link) = has.link {
         let unit = Arc::clone(&unit);
         link.begins(Box::new(move || unit.raise(link::LINE)));
     }
     // However the run ends, whoever waits for a program of the guest's hears that there is none any more.
-    let _over = Over(link);
+    let _over = Over(has.link);
     if let Some(watch) = &mut watch {
         if let Some((stretches, _)) = &watch.looks {
             bare.look_at(stretches).map_err(failed)?;
@@ -599,12 +829,16 @@ pub fn run_from(
         }
         (watch.begins)(bare.stopper().ok());
     }
-    let mut asked = Asked::default();
+    let answers = Answers {
+        memory,
+        has,
+        asked: Mutex::default(),
+    };
     let mut faults: Vec<Met> = Vec::new();
     let interrupted = std::cell::Cell::new(0);
-    let ran = |bare: &Bare<'_>, ended, asked: &Asked, faults: &[Met]| Ran {
+    let ran = |bare: &Bare<'_>, ended, faults: &[Met]| Ran {
         ended,
-        asked: asked.clone(),
+        asked: answers.asked().clone(),
         faults: faults.to_vec(),
         counts: bare.counts(),
         controller: bare.controller(),
@@ -647,330 +881,263 @@ pub fn run_from(
         };
         meet(bare, faults, fault)
     };
-    let note = |list: &mut Vec<u32>, number: u32| {
-        if !list.contains(&number) {
-            list.push(number);
-        }
+    let others = bare.others().map_err(failed)?;
+    let together = Together {
+        is_over: AtomicBool::new(false),
+        ended: Mutex::new(None),
+        stopper: bare.stopper().ok(),
     };
-    let why = loop {
-        match bare.run().map_err(failed)? {
-            Left::PortRead {
-                port: firmware::TIME,
-                ..
-            } => {
-                let standing = bare.standing().map_err(failed)?;
-                let since = SystemTime::now().duration_since(UNIX_EPOCH);
-                let time = firmware::time(since.unwrap_or_default());
-                let [into, ..] = standing.given;
-                let done = crate::space::write(memory, standing.tables, into, &time);
-                let answer = u64::from(done.is_none());
-                bare.give(answer).map_err(failed)?;
-            }
-            Left::PortRead {
-                port: firmware::END,
-                ..
-            } => {
-                let [kind, ..] = bare.standing().map_err(failed)?.given;
-                break firmware::end(kind).to_owned();
-            }
-            Left::PortRead {
-                port: disk::PORT, ..
-            } if disk.is_some() => {
-                let standing = bare.standing().map_err(failed)?;
-                let (answer, why) = match disk {
-                    Some(disk) => {
-                        let counts = &mut asked.disk;
-                        disk::answer(disk, memory, standing.tables, standing.given, counts)
-                    }
-                    None => continue,
-                };
-                if let Some(why) = why.filter(|_| asked.wrong.len() < KEPT) {
-                    asked.wrong.push(why);
-                }
-                bare.give(answer.into()).map_err(failed)?;
-            }
-            Left::PortRead {
-                port: screen::PORT, ..
-            } if screen.is_some() => {
-                let standing = bare.standing().map_err(failed)?;
-                let Some(screen) = screen else {
-                    continue;
-                };
-                let (tables, given) = (standing.tables, standing.given);
-                let (answer, why) = screen::answer(screen, memory, tables, given);
-                if let Some(why) = why.filter(|_| asked.wrong.len() < KEPT) {
-                    asked.wrong.push(why);
-                }
-                bare.give(answer.into()).map_err(failed)?;
-            }
-            Left::PortRead {
-                port: input::PORT, ..
-            } if input.is_some() => {
-                let standing = bare.standing().map_err(failed)?;
-                let Some(input) = input else {
-                    continue;
-                };
-                let (tables, given) = (standing.tables, standing.given);
-                let (answer, why) = input::answer(input, memory, tables, given);
-                if let Some(why) = why.filter(|_| asked.wrong.len() < KEPT) {
-                    asked.wrong.push(why);
-                }
-                bare.give(answer.into()).map_err(failed)?;
-            }
-            Left::PortRead {
-                port: link::PORT, ..
-            } if link.is_some() => {
-                let standing = bare.standing().map_err(failed)?;
-                let Some(link) = link else {
-                    continue;
-                };
-                let (tables, given) = (standing.tables, standing.given);
-                let (answer, why) = link::answer(link, memory, tables, given);
-                if let Some(why) = why.filter(|_| asked.wrong.len() < KEPT) {
-                    asked.wrong.push(why);
-                }
-                bare.give(answer.into()).map_err(failed)?;
-            }
-            // No device is at any port, which reads as all ones.
-            Left::PortRead { port, .. } => {
-                *asked.ports.entry(port).or_default() += 1;
-                bare.give(u64::MAX).map_err(failed)?;
-            }
-            Left::PortWrite { port: RETURNED, .. } => {
-                let result = bare.standing().map_err(failed)?.result;
-                return Ok(ran(&bare, Ended::Returned(result), &asked, &faults));
-            }
-            Left::PortWrite { port, .. } => *asked.ports.entry(port).or_default() += 1,
-            Left::Interrupted => {
-                let Some(watch) = &mut watch else {
-                    continue;
-                };
-                let standing = bare.standing().map_err(failed)?;
-                let why = "it was asked to".to_owned();
-                let so_far = ran(&bare, Ended::Stopped(why, standing), &asked, &faults);
-                if !(watch.stands)(&so_far) {
-                    return Ok(so_far);
-                }
-            }
-            Left::RegisterRead { number } => match processor::register(number) {
-                Some(value) => bare.give(value).map_err(failed)?,
-                None => {
-                    note(&mut asked.read, number);
+    let (together, answers) = (&together, &answers);
+    std::thread::scope(|threads| {
+        for (number, one) in (1..).zip(others) {
+            let thread = std::thread::Builder::new().name(format!("dsw-processor-{number}"));
+            let runs = thread.spawn_scoped(threads, move || together.runs(one, number, answers));
+            runs.map_err(failed)?;
+        }
+        let _last = Last(together);
+        let why = loop {
+            let left = bare.run().map_err(failed)?;
+            let left = match answers.sees_to(&mut bare, left).map_err(failed)? {
+                Went::Done => continue,
+                Went::Refused => {
                     refused(&bare, &mut faults)?;
                     bare.refuse().map_err(failed)?;
-                }
-            },
-            Left::RegisterWrite { number, .. } => {
-                if processor::register(number).is_none() {
-                    note(&mut asked.written, number);
-                    refused(&bare, &mut faults)?;
-                    bare.refuse().map_err(failed)?;
-                }
-            }
-            Left::Fault(fault) => {
-                meet(&bare, &mut faults, fault)?;
-            }
-            Left::Step { at } if matches!(place, Place::Inside { .. }) => {
-                let Place::Inside {
-                    stands, touched, ..
-                } = std::mem::replace(&mut place, Place::Outside)
-                else {
                     continue;
-                };
-                let tables = bare.standing().map_err(failed)?.tables;
-                let touched = its_own(memory, tables, are_told, stands, touched);
-                let within = watch.as_mut().and_then(|watch| {
-                    let from = watch.from?;
-                    let (end, tells) = watch.within.as_mut()?;
-                    touched
-                        .iter()
-                        .for_each(|(touch, address)| tells(touch, *address));
-                    (from..*end).contains(&at).then_some(())
-                });
-                if within.is_some() {
-                    place = Place::inside(at, 0);
-                } else {
-                    // It returned, or called something. What a call left on the stack is right behind its instruction.
-                    bare.look_at_all(false).map_err(failed)?;
-                    let end = watch.as_ref().and_then(|watch| watch.within.as_ref());
-                    let end = end.map_or(0, |(end, _)| *end);
-                    let left = touched.last().filter(|(touch, _)| touch.write);
-                    let back = left.and_then(|(touch, _)| {
-                        let mut word = [0; 8];
-                        memory.read(touch.at, &mut word).ok()?;
-                        let word = u64::from_le_bytes(word);
-                        (stands + 1..=stands + LONGEST)
-                            .contains(&word)
-                            .then_some(word)
-                    });
-                    if let Some(back) = back.filter(|back| *back < end) {
-                        let tables = bare.standing().map_err(failed)?.tables;
-                        if let Some(at) = crate::space::leads_from(memory, tables, back) {
-                            bare.look_at(&[(at, 1)]).map_err(failed)?;
-                            place = Place::Away {
-                                stands: back,
-                                sent: 0,
-                            };
-                        }
+                }
+                Went::Ends(why) => break why,
+                Went::Else(left) => left,
+            };
+            match left {
+                Left::PortWrite { port: RETURNED, .. } => {
+                    let result = bare.standing().map_err(failed)?.result;
+                    return Ok(ran(&bare, Ended::Returned(result), &faults));
+                }
+                Left::Interrupted => {
+                    if let Some((why, standing)) = together.ended().take() {
+                        return Ok(ran(&bare, Ended::Stopped(why, standing), &faults));
+                    }
+                    let Some(watch) = &mut watch else {
+                        continue;
+                    };
+                    let standing = bare.standing().map_err(failed)?;
+                    let why = "it was asked to".to_owned();
+                    let so_far = ran(&bare, Ended::Stopped(why, standing), &faults);
+                    if !(watch.stands)(&so_far) {
+                        return Ok(so_far);
                     }
                 }
-            }
-            Left::Step { at } => {
-                let steps = watch.as_mut().and_then(|watch| watch.steps.as_mut());
-                if let Some(steps) = steps {
-                    steps(at, &|| bare.standing().ok());
+                Left::Fault(fault) => {
+                    meet(&bare, &mut faults, fault)?;
                 }
-            }
-            Left::Touch {
-                at,
-                write,
-                from,
-                runs,
-                address,
-            } if matches!(place, Place::Inside { .. }) => {
-                let Place::Inside {
-                    stands,
-                    touched,
-                    sent,
-                } = &mut place
-                else {
-                    continue;
-                };
-                let standing = bare.standing().map_err(failed)?;
-                let tables = standing.tables;
-                let leads = |address: u64| crate::space::leads_from(memory, tables, address);
-                are_told |= address.is_some();
-                let address = address.or_else(|| address_of(memory, &standing, at));
-                // Whoever is interrupted reads its gate first. Its handler may be in the page of the instruction, and
-                // is not seen to begin then. An instruction that reads a gate itself looks the same and would be
-                // sent away for ever: after so many times in a row it is taken for one.
-                const MOST: u32 = 64;
-                let is_gate = address.is_some_and(|address| gates.contains(&address));
-                let is_sent = is_gate && *sent < MOST;
-                if *sent >= AGAIN {
-                    // Its interrupts come faster than one instruction is looked at. The code goes on by itself.
-                    bare.look_at_all(false).map_err(failed)?;
-                    place = Place::Outside;
-                    continue;
-                }
-                if is_sent || runs && from != *stands {
-                    // Nothing said that the instruction is done, so an interrupt or a fault came before that. What it
-                    // did so far is done again when the handler is ready. But where the host does an instruction in
-                    // the processor's place, such as one that asks for an interrupt, the interrupt comes right behind
-                    // it and nothing is said: then the code comes back to the next one.
-                    let mut back = *stands;
-                    let mut sent = *sent + 1;
-                    let stretch = watch.as_mut().and_then(|watch| {
+                Left::Step { at } if matches!(place, Place::Inside { .. }) => {
+                    let Place::Inside {
+                        stands, touched, ..
+                    } = std::mem::replace(&mut place, Place::Outside)
+                    else {
+                        continue;
+                    };
+                    let tables = bare.standing().map_err(failed)?.tables;
+                    let touched = its_own(memory, tables, are_told, stands, touched);
+                    let within = watch.as_mut().and_then(|watch| {
+                        let from = watch.from?;
                         let (end, tells) = watch.within.as_mut()?;
-                        Some((watch.from?..*end, tells))
+                        touched
+                            .iter()
+                            .for_each(|(touch, address)| tells(touch, *address));
+                        (from..*end).contains(&at).then_some(())
                     });
-                    if let Some((stretch, tells)) = stretch {
-                        // On the way to the gate it stands there still. In the handler that is on its stack, under
-                        // the fault's code where there is one.
-                        let on_stack = [0, 8].map(|at| standing.stack.wrapping_add(at));
-                        let on_stack = on_stack.map(|at| crate::space::read(memory, tables, at));
-                        let found = match is_sent {
-                            true => [Some(from), None],
-                            false => on_stack,
-                        };
-                        let mut found = found.into_iter().flatten();
-                        if let Some(next) = found.find(|at| stretch.contains(at) && at != stands) {
-                            its_own(memory, tables, are_told, *stands, std::mem::take(touched))
-                                .iter()
-                                .for_each(|(touch, address)| tells(touch, *address));
-                            (back, sent) = (next, 1);
+                    if within.is_some() {
+                        place = Place::inside(at, 0);
+                    } else {
+                        // It returned, or called something. What a call left on the stack is right behind its instruction.
+                        bare.look_at_all(false).map_err(failed)?;
+                        let end = watch.as_ref().and_then(|watch| watch.within.as_ref());
+                        let end = end.map_or(0, |(end, _)| *end);
+                        let left = touched.last().filter(|(touch, _)| touch.write);
+                        let back = left.and_then(|(touch, _)| {
+                            let mut word = [0; 8];
+                            memory.read(touch.at, &mut word).ok()?;
+                            let word = u64::from_le_bytes(word);
+                            (stands + 1..=stands + LONGEST)
+                                .contains(&word)
+                                .then_some(word)
+                        });
+                        if let Some(back) = back.filter(|back| *back < end) {
+                            let tables = bare.standing().map_err(failed)?.tables;
+                            if let Some(at) = crate::space::leads_from(memory, tables, back) {
+                                bare.look_at(&[(at, 1)]).map_err(failed)?;
+                                place = Place::Away {
+                                    stands: back,
+                                    sent: 0,
+                                };
+                            }
                         }
                     }
-                    let stands = back;
-                    interrupted.set(interrupted.get() + 1);
-                    bare.look_at_all(false).map_err(failed)?;
-                    place = Place::Outside;
-                    if let Some(at) = leads(stands) {
-                        bare.look_at(&[(at, 1)]).map_err(failed)?;
-                        place = Place::Away { stands, sent };
-                    }
-                    continue;
                 }
-                // Else it is one of the tables that lead there.
-                if let Some(address) = address.filter(|it| !runs && leads(*it) == Some(at)) {
+                Left::Step { at } => {
+                    let steps = watch.as_mut().and_then(|watch| watch.steps.as_mut());
+                    if let Some(steps) = steps {
+                        steps(at, &|| bare.standing().ok());
+                    }
+                }
+                Left::Touch {
+                    at,
+                    write,
+                    from,
+                    runs,
+                    address,
+                } if matches!(place, Place::Inside { .. }) => {
+                    let Place::Inside {
+                        stands,
+                        touched,
+                        sent,
+                    } = &mut place
+                    else {
+                        continue;
+                    };
+                    let standing = bare.standing().map_err(failed)?;
+                    let tables = standing.tables;
+                    let leads = |address: u64| crate::space::leads_from(memory, tables, address);
+                    are_told |= address.is_some();
+                    let address = address.or_else(|| address_of(memory, &standing, at));
+                    // Whoever is interrupted reads its gate first. Its handler may be in the page of the instruction, and
+                    // is not seen to begin then. An instruction that reads a gate itself looks the same and would be
+                    // sent away for ever: after so many times in a row it is taken for one.
+                    const MOST: u32 = 64;
+                    let is_gate = address.is_some_and(|address| gates.contains(&address));
+                    let is_sent = is_gate && *sent < MOST;
+                    if *sent >= AGAIN {
+                        // Its interrupts come faster than one instruction is looked at. The code goes on by itself.
+                        bare.look_at_all(false).map_err(failed)?;
+                        place = Place::Outside;
+                        continue;
+                    }
+                    if is_sent || runs && from != *stands {
+                        // Nothing said that the instruction is done, so an interrupt or a fault came before that. What it
+                        // did so far is done again when the handler is ready. But where the host does an instruction in
+                        // the processor's place, such as one that asks for an interrupt, the interrupt comes right behind
+                        // it and nothing is said: then the code comes back to the next one.
+                        let mut back = *stands;
+                        let mut sent = *sent + 1;
+                        let stretch = watch.as_mut().and_then(|watch| {
+                            let (end, tells) = watch.within.as_mut()?;
+                            Some((watch.from?..*end, tells))
+                        });
+                        if let Some((stretch, tells)) = stretch {
+                            // On the way to the gate it stands there still. In the handler that is on its stack, under
+                            // the fault's code where there is one.
+                            let on_stack = [0, 8].map(|at| standing.stack.wrapping_add(at));
+                            let on_stack =
+                                on_stack.map(|at| crate::space::read(memory, tables, at));
+                            let found = match is_sent {
+                                true => [Some(from), None],
+                                false => on_stack,
+                            };
+                            let mut found = found.into_iter().flatten();
+                            if let Some(next) =
+                                found.find(|at| stretch.contains(at) && at != stands)
+                            {
+                                its_own(memory, tables, are_told, *stands, std::mem::take(touched))
+                                    .iter()
+                                    .for_each(|(touch, address)| tells(touch, *address));
+                                (back, sent) = (next, 1);
+                            }
+                        }
+                        let stands = back;
+                        interrupted.set(interrupted.get() + 1);
+                        bare.look_at_all(false).map_err(failed)?;
+                        place = Place::Outside;
+                        if let Some(at) = leads(stands) {
+                            bare.look_at(&[(at, 1)]).map_err(failed)?;
+                            place = Place::Away { stands, sent };
+                        }
+                        continue;
+                    }
+                    // Else it is one of the tables that lead there.
+                    if let Some(address) = address.filter(|it| !runs && leads(*it) == Some(at)) {
+                        let mut had = [0; 8];
+                        memory.read(at - at % 8, &mut had).map_err(failed)?;
+                        let had = u64::from_le_bytes(had);
+                        let touch = Touch {
+                            at,
+                            had,
+                            write,
+                            from,
+                        };
+                        touched.push((touch, address));
+                    }
+                }
+                Left::Touch {
+                    from, runs: true, ..
+                } if place.away_from(from).is_some() => {
+                    bare.look_at_all(true).map_err(failed)?;
+                    place = Place::inside(from, place.away_from(from).unwrap_or(0));
+                }
+                Left::Touch { from, .. }
+                    if watch
+                        .as_ref()
+                        .is_some_and(|it| it.from == Some(from) && it.before > 0) =>
+                {
+                    if let Some(watch) = &mut watch {
+                        watch.before -= 1;
+                    }
+                }
+                Left::Touch { from, .. }
+                    if watch.as_ref().is_some_and(|it| it.from == Some(from)) =>
+                {
+                    if watch.as_ref().is_some_and(|it| it.within.is_some()) {
+                        bare.look_at_all(true).map_err(failed)?;
+                        place = Place::inside(from, 0);
+                        continue;
+                    }
+                    bare.tell_steps().map_err(failed)?;
+                    let steps = watch.as_mut().and_then(|watch| watch.steps.as_mut());
+                    if let Some(steps) = steps {
+                        steps(from, &|| bare.standing().ok());
+                    }
+                }
+                Left::Touch {
+                    from, runs: true, ..
+                } if (watch.as_ref())
+                    .and_then(|it| it.heard.as_ref())
+                    .is_some_and(|(heard, _)| heard.contains(&from)) =>
+                {
+                    let standing = bare.standing().map_err(failed)?;
+                    let heard = watch.as_mut().and_then(|watch| watch.heard.as_mut());
+                    if heard.is_some_and(|(_, hears)| !hears(&standing)) {
+                        let why = "it was asked to".to_owned();
+                        return Ok(ran(&bare, Ended::Stopped(why, standing), &faults));
+                    }
+                }
+                Left::Touch {
+                    at, write, from, ..
+                } => {
                     let mut had = [0; 8];
                     memory.read(at - at % 8, &mut had).map_err(failed)?;
-                    let had = u64::from_le_bytes(had);
-                    let touch = Touch {
-                        at,
-                        had,
-                        write,
-                        from,
-                    };
-                    touched.push((touch, address));
+                    let looks = watch.as_mut().and_then(|watch| watch.looks.as_mut());
+                    if let Some((_, touched)) = looks {
+                        let had = u64::from_le_bytes(had);
+                        touched(&Touch {
+                            at,
+                            had,
+                            write,
+                            from,
+                        });
+                    }
                 }
+                Left::Halted => break "it stopped its processor".to_owned(),
+                Left::Missing { at, write } => break nothing_at(at, write),
+                Left::Broken(why) => break why,
+                // What a device answers does not come here.
+                Left::PortRead { .. }
+                | Left::PortWrite { .. }
+                | Left::RegisterRead { .. }
+                | Left::RegisterWrite { .. } => {}
             }
-            Left::Touch {
-                from, runs: true, ..
-            } if place.away_from(from).is_some() => {
-                bare.look_at_all(true).map_err(failed)?;
-                place = Place::inside(from, place.away_from(from).unwrap_or(0));
-            }
-            Left::Touch { from, .. }
-                if watch
-                    .as_ref()
-                    .is_some_and(|it| it.from == Some(from) && it.before > 0) =>
-            {
-                if let Some(watch) = &mut watch {
-                    watch.before -= 1;
-                }
-            }
-            Left::Touch { from, .. } if watch.as_ref().is_some_and(|it| it.from == Some(from)) => {
-                if watch.as_ref().is_some_and(|it| it.within.is_some()) {
-                    bare.look_at_all(true).map_err(failed)?;
-                    place = Place::inside(from, 0);
-                    continue;
-                }
-                bare.tell_steps().map_err(failed)?;
-                let steps = watch.as_mut().and_then(|watch| watch.steps.as_mut());
-                if let Some(steps) = steps {
-                    steps(from, &|| bare.standing().ok());
-                }
-            }
-            Left::Touch {
-                from, runs: true, ..
-            } if (watch.as_ref())
-                .and_then(|it| it.heard.as_ref())
-                .is_some_and(|(heard, _)| heard.contains(&from)) =>
-            {
-                let standing = bare.standing().map_err(failed)?;
-                let heard = watch.as_mut().and_then(|watch| watch.heard.as_mut());
-                if heard.is_some_and(|(_, hears)| !hears(&standing)) {
-                    let why = "it was asked to".to_owned();
-                    return Ok(ran(&bare, Ended::Stopped(why, standing), &asked, &faults));
-                }
-            }
-            Left::Touch {
-                at, write, from, ..
-            } => {
-                let mut had = [0; 8];
-                memory.read(at - at % 8, &mut had).map_err(failed)?;
-                let looks = watch.as_mut().and_then(|watch| watch.looks.as_mut());
-                if let Some((_, touched)) = looks {
-                    let had = u64::from_le_bytes(had);
-                    touched(&Touch {
-                        at,
-                        had,
-                        write,
-                        from,
-                    });
-                }
-            }
-            Left::Halted => break "it stopped its processor".to_owned(),
-            Left::Missing { at, write } => {
-                let what = if write { "wrote to" } else { "read" };
-                break format!("it {what} {at:#x}, where the computer has nothing");
-            }
-            Left::Broken(why) => break why,
-        }
-    };
-    let standing = bare.standing().map_err(failed)?;
-    Ok(ran(&bare, Ended::Stopped(why, standing), &asked, &faults))
+        };
+        let standing = bare.standing().map_err(failed)?;
+        Ok(ran(&bare, Ended::Stopped(why, standing), &faults))
+    })
 }
 
 #[cfg(test)]
@@ -1079,6 +1246,7 @@ mod tests {
             faults: &faults,
             drivers: &drivers_of_ours(),
             disk: Some(&Counted::new(1 << 20)),
+            processors: 1,
         };
         make_ready(memory, &files, &structures(), found, "WORDS").unwrap()
     }
@@ -1291,6 +1459,7 @@ mod tests {
             faults: &Faults::default(),
             drivers: &[],
             disk: None,
+            processors: 1,
         };
         let made = make_ready(&memory, &files, &structures(), found, "");
         assert!(made.err().unwrap().contains("own.pdb"));

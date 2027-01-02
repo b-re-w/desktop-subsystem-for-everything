@@ -5,6 +5,7 @@
 //! first, and that register is read and written by the second. So it is no memory, where the second would give back what was
 //! written last, whichever register that was.
 
+use dsx_syscall::bare::Interrupt;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// Where the page is, which is where every computer has its first unit.
@@ -36,8 +37,8 @@ const ITS_OWN: u64 = 1 << 12 | 1 << 14;
 /// How many of the first touches are kept for whoever looks for what the system did here.
 const KEPT: usize = 96;
 
-/// What interrupts the guest's processor with the number that it is given.
-pub type Raises = Box<dyn Fn(u8) -> std::io::Result<()> + Send>;
+/// What brings an interrupt to the guest's processors.
+pub type Raises = Box<dyn Fn(&Interrupt) -> std::io::Result<()> + Send>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Line {
@@ -124,9 +125,15 @@ impl Held {
         if line.waits {
             return Ok(());
         }
-        // There is one processor, so whichever the entry names is that one.
-        let vector = line.is as u8;
-        self.raises.as_ref().map_or(Ok(()), |raises| raises(vector))
+        let interrupt = Interrupt {
+            vector: line.is as u8,
+            destination: (line.is >> 56) as u8,
+            is_logical: line.is >> 11 & 1 != 0,
+            goes_to_the_least_busy: line.is >> 8 & 7 == 1,
+        };
+        self.raises
+            .as_ref()
+            .map_or(Ok(()), |raises| raises(&interrupt))
     }
 }
 
@@ -135,7 +142,7 @@ impl Unit {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The guest begins, and `raises` interrupts its processor.
+    /// The guest begins, and `raises` interrupts its processors.
     pub fn begins(&self, raises: Raises) {
         self.held().raises = Some(raises);
     }
@@ -245,21 +252,29 @@ mod tests {
         let unit = Unit::default();
         let raised = Arc::new(Mutex::new(Vec::new()));
         let raises = Arc::clone(&raised);
-        unit.begins(Box::new(move |vector| {
-            raises.lock().unwrap().push(vector);
+        unit.begins(Box::new(move |interrupt| {
+            raises.lock().unwrap().push(*interrupt);
             Ok(())
         }));
         // Nobody lets it come yet. It comes once when somebody does.
         unit.raise(16).unwrap();
         unit.raise(16).unwrap();
-        write(&unit, 0x11 + 2 * 16, 0);
+        write(&unit, 0x11 + 2 * 16, 0x0300_0000);
         assert!(raised.lock().unwrap().is_empty());
-        write(&unit, 0x10 + 2 * 16, 0x91);
-        assert_eq!(*raised.lock().unwrap(), [0x91]);
+        write(&unit, 0x10 + 2 * 16, 0x991);
+        // For the processors of a set, of which the least busy one gets it.
+        let is = Interrupt {
+            vector: 0x91,
+            destination: 3,
+            is_logical: true,
+            goes_to_the_least_busy: true,
+        };
+        assert_eq!(*raised.lock().unwrap(), [is]);
         for line in [16, 17, LINES] {
             unit.raise(line).unwrap();
         }
-        assert_eq!(*raised.lock().unwrap(), [0x91, 0x91]);
-        assert!(unit.tells().iter().any(|told| told == "line 16: 0x91"));
+        assert_eq!(*raised.lock().unwrap(), [is, is]);
+        let tells = unit.tells();
+        assert!(tells.contains(&"line 16: 0x300000000000991".to_owned()));
     }
 }

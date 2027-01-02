@@ -59,7 +59,7 @@ const SERVICE: &str = "dswscreen";
 pub const PATH: &str = r"System32\drivers\dswscreen.sys";
 
 /// Who gets the picture of a guest.
-pub trait Screen {
+pub trait Screen: Sync {
     /// How many points it has, across and down.
     fn size(&self) -> (u32, u32);
 
@@ -262,10 +262,11 @@ mod tests {
     use crate::hive::Hive;
     use crate::space::{Holds, Space, KERNEL};
     use dsx_memory::{Access, PAGE};
-    use std::cell::{Cell, RefCell};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Mutex;
 
     #[derive(Default)]
-    struct Told(RefCell<Vec<String>>, Cell<bool>);
+    struct Told(Mutex<Vec<String>>, AtomicBool);
 
     impl Screen for Told {
         fn size(&self) -> (u32, u32) {
@@ -274,28 +275,28 @@ mod tests {
 
         fn mode(&self, width: u32, height: u32) {
             let told = format!("{width} by {height}");
-            self.0.borrow_mut().push(told);
+            self.0.lock().unwrap().push(told);
         }
 
         fn shown(&self, is_shown: bool) {
-            self.0.borrow_mut().push(format!("shown {is_shown}"));
+            self.0.lock().unwrap().push(format!("shown {is_shown}"));
         }
 
         fn is_looked_at(&self) -> bool {
-            self.1.get()
+            self.1.load(Ordering::SeqCst)
         }
 
         fn points(&self, left: u32, line: u32, points: &[u8]) {
             let told = format!("{left}, {line}: {points:?}");
-            self.0.borrow_mut().push(told);
+            self.0.lock().unwrap().push(told);
         }
 
         fn whole(&self) {
-            self.0.borrow_mut().push("whole".to_owned());
+            self.0.lock().unwrap().push("whole".to_owned());
         }
 
         fn tells(&self, what: &str) {
-            self.0.borrow_mut().push(what.to_owned());
+            self.0.lock().unwrap().push(what.to_owned());
         }
     }
 
@@ -325,13 +326,13 @@ mod tests {
         let given = [PARTS, 1, TOLD as u64, KERNEL + told_at];
         // Until somebody looks, the guest goes on with no more than the word of it, even where no points are.
         assert_eq!(ask(given), (0, None));
-        assert_eq!(screen.0.take(), ["whole"]);
+        assert_eq!(std::mem::take(&mut *screen.0.lock().unwrap()), ["whole"]);
         space.put(told_at, &[1; 8]).unwrap();
         assert_eq!(ask(given), (0, None));
-        screen.1.set(true);
+        screen.1.store(true, Ordering::SeqCst);
         assert_eq!(ask(given).0, WRONG);
         space.put(told_at, &told).unwrap();
-        screen.0.take();
+        std::mem::take(&mut *screen.0.lock().unwrap());
         assert_eq!(ask(given), (0, None));
         let point = |number: u8| [number, 0, 0, 0];
         let two = |first: u8| [point(first), point(first + 1)].concat();
@@ -341,17 +342,20 @@ mod tests {
             format!("7, 0: {:?}", point(7)),
             "whole".to_owned(),
         ];
-        assert_eq!(screen.0.take(), expected);
+        assert_eq!(std::mem::take(&mut *screen.0.lock().unwrap()), expected);
         // More of them are to come.
         assert_eq!(ask([PARTS, 0, TOLD as u64, KERNEL + told_at]).0, 0);
-        assert_eq!(screen.0.take().len(), 3);
+        assert_eq!(std::mem::take(&mut *screen.0.lock().unwrap()).len(), 3);
 
         assert_eq!(ask([MODE, 640, 480, 0]).0, 0);
         assert_eq!(ask([SHOWN, 1, 0, 0]).0, 0);
-        assert_eq!(screen.0.take(), ["640 by 480", "shown true"]);
+        assert_eq!(
+            std::mem::take(&mut *screen.0.lock().unwrap()),
+            ["640 by 480", "shown true"]
+        );
         assert_eq!(ask([STEP, 2, 7 << 32 | 0xC000_00BB, 0]).0, 0);
         let step = "Windows took the device for it: 0xc00000bb (with 0x7)";
-        assert_eq!(screen.0.take(), [step]);
+        assert_eq!(std::mem::take(&mut *screen.0.lock().unwrap()), [step]);
         assert_eq!(ask([ABOUT, 0, 8, KERNEL + told_at + 512]).0, 0);
         let mut about = [0; 8];
         memory.read(told_at + 512, &mut about).unwrap();
@@ -374,7 +378,7 @@ mod tests {
         let sides: Vec<u8> = sides.into_iter().flat_map(u32::to_le_bytes).collect();
         memory.write(told_at + 16, &sides).unwrap();
         assert_eq!(ask([PARTS, 1, TOLD as u64, KERNEL + told_at]).0, WRONG);
-        assert!(screen.0.take().is_empty());
+        assert!(std::mem::take(&mut *screen.0.lock().unwrap()).is_empty());
     }
 
     #[test]
