@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- extractNativeLibs: the installer writes the programs into files of their own, as only such are run. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.thisisthepy.dsl"
+    android:versionCode="1"
+    android:versionName="0">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <application
+        android:allowBackup="false"
+        android:extractNativeLibs="true"
+        android:label="DSL">
+        <activity
+            android:name=".StartActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

@@ -68,6 +68,11 @@ on:
         type: boolean
         required: false
         default: false
+      only_android:
+        description: "Only start the DSL kernel in an ordinary app on Android, and nothing else"
+        type: boolean
+        required: false
+        default: false
   # Another workflow runs it as one of its jobs.
   workflow_call:
     inputs:
@@ -111,9 +116,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Desktops are started on x86_64 alone, and so is Ubuntu in a run for Windows alone.
+        # Desktops are started on x86_64 alone, and so is Ubuntu in a run for Windows alone, and Android.
         include: >-
-          ${{ fromJSON((inputs.desktops || inputs.only_windows) && '[{"name":"x86_64","os":"ubuntu-latest","arch":"x86_64","host":""}]'
+          ${{ fromJSON((inputs.desktops || inputs.only_windows || inputs.only_android) && '[{"name":"x86_64","os":"ubuntu-latest","arch":"x86_64","host":""}]'
           || '[{"name":"x86_64","os":"ubuntu-latest","arch":"x86_64","host":""},
           {"name":"arm64","os":"ubuntu-24.04-arm","arch":"arm64","host":""},
           {"name":"arm64, macOS","os":"ubuntu-24.04-arm","arch":"arm64","host":"macos"}]') }}
@@ -235,7 +240,7 @@ jobs:
     name: Have SELinux and AppArmor at work together (${{ matrix.arch }})
     needs: kernel
     # The kernel for macOS that fails to build keeps this from nothing.
-    if: ${{ !cancelled() && !inputs.without_boot && !inputs.desktops && !inputs.only_windows }}
+    if: ${{ !cancelled() && !inputs.without_boot && !inputs.desktops && !inputs.only_windows && !inputs.only_android }}
     strategy:
       fail-fast: false
       matrix:
@@ -316,7 +321,7 @@ jobs:
 
   guest:
     name: Make the guest's first files and install Ubuntu (${{ matrix.arch }})
-    if: ${{ !inputs.only_labels }}
+    if: ${{ !inputs.only_labels && !inputs.only_android }}
     strategy:
       fail-fast: false
       matrix:
@@ -528,7 +533,7 @@ jobs:
   # their own processes, so it is built on the oldest one, by name: a newer runner has a newer C library.
   driver:
     name: Build the guest's graphics driver (${{ matrix.arch }})
-    if: ${{ !inputs.only_windows }}
+    if: ${{ !inputs.only_windows && !inputs.only_android }}
     strategy:
       fail-fast: false
       matrix:
@@ -567,7 +572,7 @@ jobs:
 
   renderer:
     name: Build the graphics renderer (Windows, ${{ matrix.arch }})
-    if: ${{ !inputs.only_windows }}
+    if: ${{ !inputs.only_windows && !inputs.only_android }}
     strategy:
       fail-fast: false
       matrix:
@@ -650,7 +655,7 @@ jobs:
   # in a container, so this computer's system is none of it.
   x-server:
     name: Build the guest's X server (${{ matrix.arch }})
-    if: ${{ !inputs.only_windows }}
+    if: ${{ !inputs.only_windows && !inputs.only_android }}
     strategy:
       fail-fast: false
       matrix:
@@ -709,7 +714,7 @@ jobs:
   # of it can, and the log shows why it was not until then.
   hosts:
     name: Ask Windows on ARM64 for a hypervisor
-    if: ${{ !inputs.without_boot && !inputs.desktops && !inputs.only_windows }}
+    if: ${{ !inputs.without_boot && !inputs.desktops && !inputs.only_windows && !inputs.only_android }}
     runs-on: windows-11-arm
     timeout-minutes: 20
     outputs:
@@ -757,9 +762,109 @@ jobs:
           "boot=$(ConvertTo-Json -Compress @{ include = $hosts })" >> $env:GITHUB_OUTPUT
           exit 0
 
+  # Android as the host: the kernel's process and its first guest process are programs of an app that has no right
+  # beyond any other's. Only when it is asked for.
+  android:
+    name: Start the DSL kernel in an app on Android (API ${{ matrix.api }})
+    needs: kernel
+    if: ${{ !cancelled() && inputs.only_android && needs.kernel.result == 'success' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { api: 34, image: aosp_atd }
+          - { api: 36, image: google_atd }
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      NDK: 28.2.13676358
+      IMAGE: system-images;android-${{ matrix.api }};${{ matrix.image }};x86_64
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Take the kernel
+        uses: actions/download-artifact@v4
+        with:
+          name: dsl-kernel-x86_64
+          path: .scratch/dsl-kernel
+
+      - name: Let this computer's programs use its processor's virtualization
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          test -w /dev/kvm
+
+      - name: Install the tools
+        run: |
+          rustup target add x86_64-linux-android x86_64-unknown-linux-musl
+          manager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          (yes || true) | "$manager" --licenses > /dev/null
+          "$manager" "ndk;$NDK" "platforms;android-36" "build-tools;36.0.0" platform-tools emulator "$IMAGE" > /dev/null
+
+      - name: Build DSL's two programs for Android
+        working-directory: subsystems/dsl
+        run: |
+          clang="$ANDROID_HOME/ndk/$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android34-clang"
+          export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$clang"
+          build() { cargo rustc --release -p dsl-host-kernel --target x86_64-linux-android --bin "$@"; }
+          build dsl-process -- -C target-feature=+crt-static
+          build dsl-kernel -- -C target-feature=+crt-static -C link-arg="$("$clang" --print-libgcc-file-name)"
+
+      # The guest's first program alone: with no distribution it looks for one and powers off.
+      - name: Make the guest's first files
+        working-directory: subsystems/dsl
+        run: |
+          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
+          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-Clink-self-contained=yes -Ctarget-feature=+crt-static"
+          cargo build --release -p dsl-init --target x86_64-unknown-linux-musl
+          cargo run --release -p dsl-first-files -- "$RUNNER_TEMP/first-files.cpio" target/x86_64-unknown-linux-musl/release/dsl-init
+
+      # The key is made here for this app alone, and goes with this computer.
+      - name: Make the app
+        run: |
+          DSL_KEYSTORE="$RUNNER_TEMP/once.jks"
+          DSL_KEYSTORE_PASSWORD="$(openssl rand -hex 24)"
+          echo "::add-mask::$DSL_KEYSTORE_PASSWORD"
+          export DSL_KEYSTORE DSL_KEYSTORE_PASSWORD
+          keytool -genkeypair -keystore "$DSL_KEYSTORE" -storepass:env DSL_KEYSTORE_PASSWORD \
+            -alias once -keyalg EC -dname CN=once -validity 2
+          llvm="$ANDROID_HOME/ndk/$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          "$llvm/llvm-strip" --strip-debug -o "$RUNNER_TEMP/vmlinux" "$(find .scratch/dsl-kernel -name vmlinux)"
+          built=subsystems/dsl/target/x86_64-linux-android/release
+          bash subsystems/dsl/host/packaging/android/build-apk.sh "$RUNNER_TEMP/dsl.apk" x86_64 \
+            "$built/dsl-kernel" "$built/dsl-process" "$RUNNER_TEMP/vmlinux" "$RUNNER_TEMP/first-files.cpio"
+
+      # The emulator's own processor may lack what each real one has (XSAVE), which the guest's threads need.
+      - name: Start Android
+        run: |
+          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --force --name dsl --package "$IMAGE"
+          nohup "$ANDROID_HOME/emulator/emulator" -avd dsl -no-window -no-audio -no-boot-anim -no-snapshot \
+            -memory 4096 -gpu swiftshader_indirect -qemu -cpu host > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          timeout 600 "$ANDROID_HOME/platform-tools/adb" wait-for-device shell \
+            'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 1; done; uname -r; getconf PAGE_SIZE; getenforce; grep -m1 -ow xsave /proc/cpuinfo'
+
+      - name: Start DSL's kernel in the app
+        timeout-minutes: 10
+        run: bash .github/scripts/dsl/android-first-start.sh "$RUNNER_TEMP/dsl.apk" "$RUNNER_TEMP/dsl.log"
+
+      - name: Say what the emulator said
+        if: ${{ failure() }}
+        run: tail -n 60 "$RUNNER_TEMP/emulator.log"
+
+      - name: Keep what the app said
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsl-android-first-start-${{ matrix.api }}
+          path: ${{ runner.temp }}/dsl.log
+          if-no-files-found: warn
+          retention-days: 3
+
   desktops:
     name: Say where each desktop is added
-    if: ${{ inputs.desktops && !inputs.without_boot }}
+    if: ${{ inputs.desktops && !inputs.without_boot && !inputs.only_android }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -798,7 +903,7 @@ jobs:
     # The kernels for other processors are not needed here: one that fails to build keeps this
     # from nothing. A run started by hand has no such input, which counts as false, so the input
     # says what is left out.
-    if: ${{ !cancelled() && !inputs.without_boot && !inputs.only_labels && (!inputs.desktops || needs.desktops.result == 'success') }}
+    if: ${{ !cancelled() && !inputs.without_boot && !inputs.only_labels && !inputs.only_android && (!inputs.desktops || needs.desktops.result == 'success') }}
     strategy:
       fail-fast: false
       # One line for each host and processor, as the hosts job said them. Its own failure does not
