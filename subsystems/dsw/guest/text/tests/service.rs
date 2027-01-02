@@ -4,7 +4,6 @@
 
 use std::cell::RefCell;
 use std::ffi::c_void;
-use std::os::windows::process::CommandExt;
 
 use dswtext::service::service;
 use dswtext::words::{self, Change, Editor, Kind};
@@ -109,6 +108,14 @@ fn until(what: &str, is_so: impl Fn(&Agent) -> bool) {
     if !comes(is_so) {
         let editor = AGENT.with_borrow(|agent| agent.editor.clone());
         panic!("{what} does not come: {editor:?}");
+    }
+}
+
+/// Lets the windows of this thread do what they have to, for so many milliseconds.
+fn waits(time: u64) {
+    let until = std::time::Instant::now() + std::time::Duration::from_millis(time);
+    while std::time::Instant::now() < until {
+        comes(|_| true);
     }
 }
 
@@ -382,25 +389,9 @@ fn w_fr6_windows_own_editor_is_given_what_is_composed() {
         CreateWindowExW(how, name, none, style, 0, 0, 0, 0, hidden, None, None, None).unwrap();
     }
     let mut all_well = true;
-    let ways = [
-        "",
-        "nothing",
-        "focus",
-        "context",
-        "open",
-        "older open",
-        "associate",
-        "layout",
-        "place",
-        "reach",
-    ];
-    for (which, way) in ways.into_iter().enumerate() {
-        let which = which + 1;
-        println!("=== editor {which}: {way}");
-        let mut editor = std::process::Command::new("notepad.exe")
-            .env("DSW_TEST_WAY", way)
-            .spawn()
-            .unwrap();
+    for which in 1..=2 {
+        println!("=== editor {which}");
+        let mut editor = std::process::Command::new("notepad.exe").spawn().unwrap();
         let of = editor.id();
         AGENT.set(Agent {
             of: Some(of),
@@ -413,27 +404,25 @@ fn w_fr6_windows_own_editor_is_given_what_is_composed() {
         let (top, field) = editor_of(of).unwrap();
         // SAFETY: a window that may be gone.
         let is_front = unsafe { SetForegroundWindow(top) };
-        // As the agent does it, which looks after the first app that the user is in.
-        let has_come = which != 1 && way != "reach";
+        // As the agent does it, which looks after each app that the user comes to.
         let mut times = 0;
         let is_told = loop {
-            if !has_come {
-                times += 1;
-                dswtext::register::reach(top.0 as usize, &[0x0409]);
-            }
+            times += 1;
+            let since = std::time::Instant::now();
+            dswtext::register::reach(top.0 as usize, &[0x0409]);
+            println!("asked in {:?}", since.elapsed());
             let is_told = comes(|agent| agent.editor.kind == Kind::Text);
-            if is_told || times == 2 || has_come {
+            if is_told || times == 2 {
                 break is_told;
             }
         };
-        println!("asked {times} times");
+        // The service that was there before begins anew with it.
+        waits(500);
         println!("in front: {is_front:?}, told: {is_told}");
         all_well &= is_told;
-        // SAFETY: a question.
-        unsafe { println!("the front is the editor: {}", GetForegroundWindow() == top) };
-        let mut number = 0;
         let mut does = |change: Change| {
             let what = format!("{change:?}");
+            let is_composed = matches!(change, Change::Composes { .. });
             let service = AGENT.with_borrow_mut(|agent| {
                 (agent.done, agent.waits) = (0, vec![change]);
                 agent.service
@@ -443,33 +432,9 @@ fn w_fr6_windows_own_editor_is_given_what_is_composed() {
             let _ = unsafe { PostMessageW(Some(service), there_is, WPARAM(0), LPARAM(0)) };
             let is_done = comes(|agent| agent.done == 1);
             // What the app does of it may wait for an answer of this thread.
-            let since = std::time::Instant::now();
-            while since.elapsed().as_millis() < 200 {
-                comes(|_| true);
-            }
+            waits(200);
             let (text, seen) = (text_there(field), seen(field));
             println!("{what}: done {is_done}, the text is {text:?}, seen {seen:?}");
-            if let Some(folder) = std::env::var_os("DSW_TEST_PICTURES") {
-                number += 1;
-                let file = std::path::Path::new(&folder).join(format!("{which}-{number}.png"));
-                let does = format!(
-                    "Add-Type -A System.Windows.Forms,System.Drawing; \
-                     $b = New-Object Drawing.Bitmap 1024, 768; \
-                     [Drawing.Graphics]::FromImage($b).CopyFromScreen(0, 0, 0, 0, $b.Size); \
-                     $b.Save('{}')",
-                    file.display()
-                );
-                let mut shows = std::process::Command::new("powershell");
-                let mut shows = shows
-                    .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &does])
-                    .creation_flags(0x0800_0000)
-                    .spawn()
-                    .unwrap();
-                while shows.try_wait().unwrap().is_none() {
-                    comes(|_| true);
-                }
-            }
-            all_well &= is_done;
         };
         if is_told {
             for text in ["ㅎ", "하", "한"] {

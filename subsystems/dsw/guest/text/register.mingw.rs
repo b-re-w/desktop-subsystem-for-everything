@@ -202,9 +202,10 @@ pub fn use_it(languages: &[u16]) -> (bool, Vec<String>) {
     (false, steps)
 }
 
-/// Has the app of `window` use the service that [`use_it`] made the user's, where it began without it. Windows gives it to no
-/// app that is the first of a session, not even to one that begins long behind [`use_it`]: only that, said anew while such
-/// an app is there, and the app's word that it types in its language from now on, bring it there. The language stays as it is.
+/// Has the app of `window`, which is in front, use the service and show what is composed. Windows gives the service to no app
+/// that is the first of a session, and an app of the older way (IMM32) that has it from its beginning shows nothing of what is
+/// composed. Both are well once the service is made the user's anew while the app is there, and the app is asked to type in
+/// its language from now on, which stays as it is. The service in it begins anew with that.
 pub fn reach(window: usize, languages: &[u16]) {
     use_it(languages);
     let window = HWND(window as *mut c_void);

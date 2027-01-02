@@ -5,7 +5,6 @@ use std::collections::HashMap;
 use std::ptr::null_mut;
 
 use dsw_guest_windows::seen::Handle;
-
 use dsw_guest_windows::typed::{Service, Typed};
 use dswtext::words::{self, Change, Editor};
 use dsx_guest_windows::types::envelope::Body;
@@ -65,8 +64,8 @@ pub struct Text {
     window: HWND,
     /// Has this thread look for news.
     heard: fn(),
-    /// How often the app of a window was asked to use the service.
-    asked: RefCell<HashMap<Handle, u32>>,
+    /// How often each thread with a window that the user was in was asked to use the service.
+    asked: RefCell<HashMap<u32, u32>>,
 }
 
 thread_local! {
@@ -112,18 +111,17 @@ impl Text {
         }
     }
 
-    /// Looks after the app of `window`, which the user is in now: the first one of a session may have no service of its own.
-    /// It is asked once as it comes, and once more when there is text for it.
+    /// Brings the service to the app of `window`, which the user is in now. Each is asked once as it comes, and once more
+    /// when there is text for it and it has no place for that: the first of a session may have been asked too early.
     pub fn is_in(&self, window: Handle) {
         self.reach(window, 1);
     }
 
     fn reach(&self, window: Handle, most: u32) {
-        if TYPED.with_borrow(Typed::has_come) {
-            return;
-        }
+        // SAFETY: a question about a window that may be gone.
+        let thread = unsafe { GetWindowThreadProcessId(window as HWND, null_mut()) };
         let mut asked = self.asked.borrow_mut();
-        let times = asked.entry(window).or_default();
+        let times = asked.entry(thread).or_default();
         if *times < most {
             *times += 1;
             dswtext::register::reach(window as usize, &started::languages());

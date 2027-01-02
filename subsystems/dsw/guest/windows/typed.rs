@@ -36,7 +36,6 @@ pub struct Typed {
     places: BTreeMap<Handle, Place>,
     services: BTreeMap<Service, Under>,
     done: BTreeMap<Handle, u32>,
-    has_come: bool,
 }
 
 /// The change that the host asks for. `None` for what is no text.
@@ -61,14 +60,8 @@ pub fn change(body: &Body) -> Option<(i32, Change)> {
 }
 
 impl Typed {
-    /// Whether any app has had the service.
-    pub fn has_come(&self) -> bool {
-        self.has_come
-    }
-
     /// The service tells of the place where the user types.
     pub fn is_at(&mut self, service: Service, editor: Editor) {
-        self.has_come = true;
         let window = editor.window as Handle;
         let said = self.places.remove(&window).and_then(|place| place.said);
         // A thread has one place where the user types. One in another window of it is over.

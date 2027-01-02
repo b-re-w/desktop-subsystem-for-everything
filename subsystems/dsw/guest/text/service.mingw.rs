@@ -410,7 +410,6 @@ impl Thread {
         let Some(context) = self.context() else {
             return self.is_done(count);
         };
-        probe(&self.manager.borrow().clone().unwrap(), self.client.get());
         self.changes.set(true);
         let (own, of) = (Rc::clone(self), context.clone());
         let work = Box::new(move |ec| {
@@ -448,72 +447,6 @@ impl Thread {
     /// So many changes were done, or cannot be.
     fn is_done(&self, count: u32) {
         self.say(words::DONE, &count.to_le_bytes());
-    }
-}
-
-/// What one test tries, which an app that it opened is told of by its environment.
-fn probe(manager: &ITfThreadMgr, client: u32) {
-    use windows::Win32::UI::Input::Ime::*;
-    use windows::Win32::UI::Input::KeyboardAndMouse::*;
-    use windows::Win32::UI::WindowsAndMessaging::*;
-    thread_local!(static DONE: Cell<bool> = const { Cell::new(false) });
-    if DONE.replace(true) {
-        return;
-    }
-    let Ok(way) = std::env::var("DSW_TEST_WAY") else {
-        return;
-    };
-    // SAFETY: this thread's own windows and contexts.
-    unsafe {
-        let focus = GetFocus();
-        let older = ImmGetContext(focus);
-        match &*way {
-            "focus" => {
-                let _ = SetFocus(None);
-                let _ = SetFocus(Some(focus));
-            }
-            "context" => {
-                SendMessageW(
-                    focus,
-                    WM_IME_SETCONTEXT,
-                    Some(WPARAM(0)),
-                    Some(LPARAM(0xc000_000f)),
-                );
-                SendMessageW(
-                    focus,
-                    WM_IME_SETCONTEXT,
-                    Some(WPARAM(1)),
-                    Some(LPARAM(0xc000_000f)),
-                );
-            }
-            "open" => {
-                let all: ITfCompartmentMgr = manager.cast().unwrap();
-                let open = all
-                    .GetCompartment(&GUID_COMPARTMENT_KEYBOARD_OPENCLOSE)
-                    .unwrap();
-                let value = windows::Win32::System::Variant::VARIANT::from(1i32);
-                let _ = open.SetValue(client, &value);
-            }
-            "older open" => {
-                let _ = ImmSetOpenStatus(older, true);
-            }
-            "associate" => {
-                let before = ImmAssociateContext(focus, HIMC::default());
-                ImmAssociateContext(focus, before);
-            }
-            "layout" => {
-                let _ = ActivateKeyboardLayout(GetKeyboardLayout(0), KLF_SETFORPROCESS);
-            }
-            "place" => {
-                let form = COMPOSITIONFORM {
-                    dwStyle: CFS_POINT,
-                    ..Default::default()
-                };
-                let _ = ImmSetCompositionWindow(older, &form);
-            }
-            _ => {}
-        }
-        let _ = ImmReleaseContext(focus, older);
     }
 }
 
