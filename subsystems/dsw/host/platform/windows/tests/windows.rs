@@ -190,6 +190,8 @@ fn w_fr5_a_window_of_the_guests_is_one_here_with_its_picture_and_closes_when_the
     assert_ne!(unsafe { IsWindow(here) }, 0);
     assert!(says.say(Body::WindowRemoved(TaskRemoved { task_id: 3 })));
     // With the last window the kernel's process lets go of the window manager, which ends with all of its windows.
+    // Its pipe is open as long as anybody here has an end of it.
+    drop(says);
     leave.close();
     let ended = program.wait_for(Some(WAITS)).unwrap();
     assert_eq!(ended, Some(0));
