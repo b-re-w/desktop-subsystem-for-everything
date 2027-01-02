@@ -34,6 +34,12 @@ impl CodeFile {
     pub fn bytes(&self) -> &[u8] {
         self.host.bytes()
     }
+
+    /// Has this process hold none of the pages that it read through [`CodeFile::bytes`]. They stay in the host's cache
+    /// of the file, and one is held again as it is read. What a pool shows of the file is another view.
+    pub fn rest(&self) {
+        self.host.rest();
+    }
 }
 
 /// How the pages of a range of the kernel's image are held right now ([`crate::Pool::code_pages`]).

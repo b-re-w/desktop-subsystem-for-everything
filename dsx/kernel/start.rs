@@ -5112,6 +5112,10 @@ fn run_from(
     image.uses_branches(whole, spaces.branches())?;
     drop(image);
     drop(source);
+    // All of it was read for that, and nobody reads it there again.
+    if let Some(file) = image_file {
+        file.rest();
+    }
     // The pieces of the file may be run already.
     for (index, from) in from_file.iter().enumerate() {
         let at = index as u64 * view;

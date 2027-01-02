@@ -8,8 +8,8 @@ use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 use windows_sys::Win32::System::Memory::{
-    CreateFileMappingW, MapViewOfFile, UnmapViewOfFile, FILE_MAP_READ, MEMORY_MAPPED_VIEW_ADDRESS,
-    PAGE_EXECUTE_READ,
+    CreateFileMappingW, MapViewOfFile, UnmapViewOfFile, VirtualUnlock, FILE_MAP_READ,
+    MEMORY_MAPPED_VIEW_ADDRESS, PAGE_EXECUTE_READ,
 };
 
 // The rights the file is opened with: a section of it may be shown as code.
@@ -76,6 +76,12 @@ impl Code {
         // SAFETY: the view is the whole file, read-only, as long as this value; nobody may write
         // the file meanwhile.
         unsafe { std::slice::from_raw_parts(self.view, self.len) }
+    }
+
+    pub(crate) fn rest(&self) {
+        // Pages that are not locked leave the working set by this, which fails for that and has done it.
+        // SAFETY: the view is this value's own, and what is in it stays.
+        unsafe { VirtualUnlock(self.view.cast(), self.len) };
     }
 
     pub(crate) fn section(&self) -> HANDLE {

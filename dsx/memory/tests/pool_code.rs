@@ -74,3 +74,57 @@ fn fr48_code_shown_from_a_file_runs_in_the_pool_and_a_write_is_the_process_s_own
         "the file itself is not written"
     );
 }
+
+/// How many bytes this process holds of the memory from `at`, `len` bytes long.
+fn held(at: *const u8, len: usize) -> usize {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::ProcessStatus::{
+            K32QueryWorkingSetEx, PSAPI_WORKING_SET_EX_INFORMATION,
+        };
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        let mut pages: Vec<_> = (0..len.div_ceil(PAGE as usize))
+            .map(|page| PSAPI_WORKING_SET_EX_INFORMATION {
+                VirtualAddress: at.wrapping_add(page * PAGE as usize).cast_mut().cast(),
+                ..Default::default()
+            })
+            .collect();
+        let size = std::mem::size_of_val(pages.as_slice()) as u32;
+        // SAFETY: the call reads and writes these structures alone.
+        let done =
+            unsafe { K32QueryWorkingSetEx(GetCurrentProcess(), pages.as_mut_ptr().cast(), size) };
+        assert_ne!(done, 0);
+        // SAFETY: the call filled the attributes, whose lowest bit says that the page is held.
+        let there = |page: &&PSAPI_WORKING_SET_EX_INFORMATION| unsafe {
+            page.VirtualAttributes.Flags & 1 != 0
+        };
+        pages.iter().filter(there).count() * PAGE as usize
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::FileExt;
+        let map = std::fs::File::open("/proc/self/pagemap").unwrap();
+        let there = |page: &usize| {
+            let mut word = [0; 8];
+            let number = at as u64 / PAGE + *page as u64;
+            map.read_exact_at(&mut word, number * 8).unwrap();
+            u64::from_le_bytes(word) >> 63 != 0
+        };
+        (0..len.div_ceil(PAGE as usize)).filter(there).count() * PAGE as usize
+    }
+}
+
+/// The whole file is read once as the kernel starts. What of it nobody reads again is not held for as long as it runs.
+#[test]
+fn x_nfr5_an_image_that_was_read_is_held_no_more_and_read_again() {
+    let bytes: Vec<u8> = (0..4 * VIEW).map(|at| (at / 7 % 251) as u8).collect();
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("pool-code-rests");
+    std::fs::write(&path, &bytes).unwrap();
+    let file = CodeFile::open(&path).unwrap();
+    assert_eq!(file.bytes(), bytes.as_slice());
+    let holds = || held(file.bytes().as_ptr(), bytes.len());
+    assert_eq!(holds(), bytes.len());
+    file.rest();
+    assert_eq!(holds(), 0);
+    assert_eq!(file.bytes(), bytes.as_slice());
+}

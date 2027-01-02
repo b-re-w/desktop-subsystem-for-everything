@@ -55,6 +55,12 @@ impl Code {
         unsafe { std::slice::from_raw_parts(self.view, self.len) }
     }
 
+    pub(crate) fn rest(&self) {
+        // SAFETY: the mapping is this value's own, and nothing was written there: each page is read from the file
+        // again. An empty file has none, and the call then does nothing.
+        unsafe { libc::madvise(self.view.cast(), self.len, libc::MADV_DONTNEED) };
+    }
+
     pub(crate) fn descriptor(&self) -> libc::c_int {
         self.file.as_raw_fd()
     }
