@@ -148,7 +148,7 @@ pub mod tests {
     use super::*;
     use dsx_guest_windows::guest_connect;
     use dsx_guest_windows::types::Monitors;
-    use dsx_protocol::control::RequestTaskFrame;
+    use dsx_protocol::control::RequestGuestWindowFrame;
     use dsx_transport::memory::pair;
     use dsx_transport::Connector;
     use std::sync::mpsc;
@@ -199,7 +199,7 @@ pub mod tests {
         let (mut mint, on_mint) = connect("mint");
         assert_ne!(on_ubuntu.id, on_mint.id);
 
-        let asked = Body::RequestFrame(RequestTaskFrame { task_id: 7 });
+        let asked = Body::RequestFrame(RequestGuestWindowFrame { task_id: 7 });
         mint.send(&encode(asked.clone())).unwrap();
         match heard.recv_timeout(WAIT) {
             Ok(GuestEvent::Said(id, body)) => assert_eq!((id, body), (on_mint.id, asked)),
