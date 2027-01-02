@@ -124,6 +124,26 @@ pub struct Counts {
     pub faults: u64,
     /// It went on without telling of its instructions, and was found to and told to go on telling.
     pub lost: u64,
+    /// How many pieces of memory it was given as it reached for them, how many bytes they are together, and how long that
+    /// took. None on a host that has all of the memory there from the beginning.
+    pub pieces: u64,
+    pub brought: u64,
+    pub bringing: std::time::Duration,
+}
+
+impl Counts {
+    /// Adds those of another processor.
+    pub fn add(&mut self, other: &Counts) {
+        self.cpuid += other.cpuid;
+        self.memory += other.memory;
+        self.ports += other.ports;
+        self.registers += other.registers;
+        self.faults += other.faults;
+        self.lost += other.lost;
+        self.pieces += other.pieces;
+        self.brought += other.brought;
+        self.bringing += other.bringing;
+    }
 }
 
 /// The processor's own interrupt controller, as a report has it.

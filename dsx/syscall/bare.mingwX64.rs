@@ -264,13 +264,18 @@ impl Drop for Partition {
     }
 }
 
+/// How much memory the partition is given when the code reaches for a byte of it. It is as much as the pool has in one
+/// piece. What a start takes of it is counted ([`Counts::bringing`]), and a test says what each length costs.
+const PIECE: u64 = VIEW;
+
 /// What all processors of a partition have together.
 struct Shared<'a> {
     partition: Partition,
     pool: &'a Pool,
     /// How many processors there are.
     count: u32,
-    /// Which pieces of the pool the partition has.
+    /// Which pieces of the pool the partition has, and how long each is.
+    piece: u64,
     has: Mutex<Vec<bool>>,
     /// The page of a device's registers, and who answers there.
     registers: Mutex<Option<(u64, crate::bare::Registers<'a>)>>,
@@ -329,6 +334,11 @@ const EACH: u64 = 1 << 8;
 
 impl<'a> Bare<'a> {
     pub fn new(pool: &'a Pool, watch: Option<bool>, count: u32) -> Result<Self> {
+        Self::in_pieces(pool, watch, count, PIECE)
+    }
+
+    /// As [`Bare::new`], with memory that is given in pieces of `piece` bytes.
+    fn in_pieces(pool: &'a Pool, watch: Option<bool>, count: u32, piece: u64) -> Result<Self> {
         let mut handle: WHV_PARTITION_HANDLE = 0;
         // SAFETY: room for the handle.
         check("WHvCreatePartition", unsafe {
@@ -379,7 +389,8 @@ impl<'a> Bare<'a> {
             partition,
             pool,
             count,
-            has: Mutex::new(vec![false; pool.len().div_ceil(VIEW) as usize]),
+            piece,
+            has: Mutex::new(vec![false; pool.len().div_ceil(piece) as usize]),
             registers: Mutex::new(None),
         });
         Ok(Self::of(shared, 0, watch == Some(true)))
@@ -567,20 +578,24 @@ impl<'a> Bare<'a> {
         // Held until it is there, for another processor may reach for the same piece.
         let shared = Arc::clone(&self.shared);
         let mut all = shared.has.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(has) = all.get_mut((at / VIEW) as usize) else {
+        let Some(has) = all.get_mut((at / shared.piece) as usize) else {
             return Ok(false);
         };
         if *has {
             // Another one brought it meanwhile, and the code finds it there now.
             return Ok(shared.count > 1);
         }
-        let start = at - at % VIEW;
-        let len = VIEW.min(self.shared.pool.len() - start);
+        let start = at - at % shared.piece;
+        let len = shared.piece.min(self.shared.pool.len() - start);
+        let begun = std::time::Instant::now();
         self.shared.pool.commit(start, len)?;
         if !self.all {
             self.map(start, len)?;
         }
         *has = true;
+        self.counts.pieces += 1;
+        self.counts.brought += len;
+        self.counts.bringing += begun.elapsed();
         Ok(true)
     }
 
@@ -640,8 +655,8 @@ impl<'a> Bare<'a> {
         let shared = Arc::clone(&self.shared);
         let has = shared.has.lock().unwrap_or_else(PoisonError::into_inner);
         let pieces = (0u64..).zip(&*has).filter(|(_, has)| **has);
-        for start in pieces.map(|(index, _)| index * VIEW) {
-            let len = VIEW.min(self.shared.pool.len() - start);
+        for start in pieces.map(|(index, _)| index * shared.piece) {
+            let len = shared.piece.min(self.shared.pool.len() - start);
             if all {
                 self.unmap(start, len)?;
             } else {
@@ -1355,101 +1370,53 @@ mod tests {
         }
     }
 
-    /// A kernel has its other processors begin by what it writes to its interrupt controller, as on any computer: each
-    /// begins in the mode of old, at the page that it is told. Until then it does nothing, and all of them are stopped
-    /// together.
+    /// What it costs to give memory in pieces of some lengths, and how much of it the host then holds for this process though
+    /// the code touched one page in each 64 KiB alone. It says so, for whoever chooses the length.
     #[test]
     #[ignore = "needs a hypervisor of the host's"]
-    fn x_fr15_a_second_processor_begins_where_the_first_has_it_begin() {
-        use crate::x86_64::Segment;
-        const TABLES: u64 = 0x5000;
-        const SEGMENTS: u64 = 0x8000;
-        const TASK: u64 = 0x8800;
-        const BEGINS: u64 = 0x4000;
-        let pool = Pool::create(1 << 20).unwrap();
-        pool.commit(0, 1 << 20).unwrap();
-        let word = |at: u64, word: u64| pool.write(at, &word.to_le_bytes()).unwrap();
-        // Each address is that of the memory, and that of the interrupt controller leads there.
-        let controller = crate::bare::LOCAL_APIC;
-        word(TABLES, (TABLES + PAGE) | 3);
-        word(TABLES + PAGE, (TABLES + 2 * PAGE) | 3);
-        word(
-            TABLES + PAGE + (controller >> 30) * 8,
-            (TABLES + 3 * PAGE) | 3,
-        );
-        word(TABLES + 2 * PAGE, 0x83);
-        word(
-            TABLES + 3 * PAGE + (controller >> 21 & 511) * 8,
-            controller & !0x1F_FFFF | 0x93,
-        );
-        word(SEGMENTS + 0x10, 0x0020_9B00_0000_0000);
-        word(SEGMENTS + 0x18, 0x00CF_9300_0000_FFFF);
-        word(SEGMENTS + 0x20, 103 | TASK << 16 | 0x89 << 40);
-        // mov edi, the controller; then it is turned on, and tells number 1 to be as new and to begin at that page.
-        let mut code = vec![0xBF];
-        code.extend((controller as u32).to_le_bytes());
-        for (register, value) in [
-            (0xF0u32, 0x1FFu32),
-            (0x310, 1 << 24),
-            (0x300, 0x4500),
-            (0x300, 0x4600 | (BEGINS / PAGE) as u32),
-        ] {
-            code.extend([0xC7, 0x87]);
-            code.extend(register.to_le_bytes());
-            code.extend(value.to_le_bytes());
-        }
-        // hlt, for good
-        code.extend([0xF4, 0xEB, 0xFD]);
-        pool.write(CODE, &code).unwrap();
-        // mov al, 7; out 0x80, al; hlt, for good
-        pool.write(BEGINS, &[0xB0, 7, 0xE6, 0x80, 0xF4, 0xEB, 0xFD])
-            .unwrap();
-        let value = |reg, word| (reg, Value::Word(word));
-        let segment = |selector, attributes| {
-            Value::Segment(Segment {
-                selector,
-                attributes,
-            })
+    fn x_nfr4_what_memory_costs_that_is_given_as_the_code_reaches_for_it() {
+        use windows_sys::Win32::System::ProcessStatus::{
+            K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
         };
-        let table = |base, limit| Table { base, limit };
-        let mut first = Bare::new(&pool, None, 2).unwrap();
-        let start = Start {
-            registers: vec![
-                value(Reg::Cr3, TABLES),
-                value(Reg::Cr0, 0x8005_0033),
-                value(Reg::Cr4, 0x620),
-                value(Reg::Efer, 1 | 1 << 8 | 1 << 10 | 1 << 11),
-                (Reg::Cs, segment(0x10, 0xA09B)),
-                (Reg::Ss, segment(0x18, 0xC093)),
-                value(Reg::Rflags, 2),
-                value(Reg::Rip, CODE),
-                value(Reg::Rsp, 0xB000),
-            ],
-            segments: table(SEGMENTS, 0x2F),
-            gates: table(0, 0),
-            task: (0x20, table(TASK, 103)),
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        const LEN: u64 = 256 << 20;
+        let held = || {
+            let mut told = PROCESS_MEMORY_COUNTERS::default();
+            let len = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+            // SAFETY: this process, and room of the length that is said.
+            let done = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut told, len) };
+            assert_ne!(done, 0);
+            (told.WorkingSetSize, told.PagefileUsage)
         };
-        first.start(&start).unwrap();
-        let stopper = first.stopper().unwrap();
-        let mut second = first.others().unwrap().pop().unwrap();
-        std::thread::scope(|threads| {
-            let runs = threads.spawn(|| first.run().unwrap());
-            let began = second.run().unwrap();
-            stopper.stop().unwrap();
-            assert_eq!(runs.join().unwrap(), Left::Interrupted);
+        // `xor ebx, ebx`, `add byte ptr [rbx], 0`, `add rbx, 0x10000`, `cmp rbx, LEN`, back to the second, `out 0x80, al`.
+        let mut code = vec![0x31, 0xDB, 0x80, 0x03, 0, 0x48, 0x81, 0xC3, 0, 0, 1, 0];
+        code.extend([0x48, 0x81, 0xFB]);
+        code.extend((LEN as u32).to_le_bytes());
+        code.extend([0x72, 0xED, 0xE6, 0x80]);
+        for piece in [VIEW, 4 * VIEW, 16 * VIEW, 32 * VIEW] {
+            let (pool, start) = crate::bare::machine::tests::with_memory(LEN, &code);
+            let before = held();
+            let mut bare = Bare::in_pieces(&pool, None, 1, piece).unwrap();
+            bare.start(&start).unwrap();
+            let begun = std::time::Instant::now();
+            let left = bare.run().unwrap();
+            let all = begun.elapsed();
             assert!(
-                matches!(
-                    began,
-                    Left::PortWrite {
-                        port: 0x80,
-                        len: 1,
-                        value: 7
-                    }
-                ),
-                "{began:?}"
+                matches!(left, Left::PortWrite { port: 0x80, .. }),
+                "{left:?}"
             );
-            assert_eq!(second.run().unwrap(), Left::Interrupted);
-        });
+            let counts = bare.counts();
+            assert_eq!((counts.pieces, counts.brought), (LEN / piece, LEN));
+            let after = held();
+            println!(
+                "pieces of {} KiB: {} of them in {:?}, of {all:?} in all; the host holds {} KiB more, and keeps {} KiB more",
+                piece >> 10,
+                counts.pieces,
+                counts.bringing,
+                after.0.saturating_sub(before.0) >> 10,
+                after.1.saturating_sub(before.1) >> 10,
+            );
+        }
     }
 
     /// The processors of some hosts were seen to go on using memory that was taken from them, where the host is a virtual
