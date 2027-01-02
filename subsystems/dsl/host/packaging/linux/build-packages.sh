@@ -76,7 +76,8 @@ ln -s ../lib/dsl/bin/dsl "$stage/usr/bin/dsl"
 install -m 0755 "$here/give-privileges.sh" "$here/../unix/every-user.sh" \
     "$here/../unix/install-update.sh" "$stage/usr/lib/dsl/packaging/"
 install -m 0644 "$here/../apparmor/dsl-container" "$stage/etc/apparmor.d/"
-for text in NOTICE.txt LICENSE.txt gpl-2.0.txt lgpl-2.1.txt glibc.txt crates.txt rust-library.html guest-libraries.txt x-server.txt; do
+for text in NOTICE.txt LICENSE.txt gpl-2.0.txt lgpl-2.1.txt glibc.txt crates.txt rust-library.html guest-libraries.txt x-server.txt \
+    linux-syscall-note.txt licences.json licence-texts.gz; do
     [[ -s "$licenses/$text" ]] || die "the package would be without $text"
     install -m 0644 "$licenses/$text" "$stage/usr/share/doc/$package/"
 done

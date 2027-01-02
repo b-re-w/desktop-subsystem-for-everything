@@ -21,6 +21,7 @@ SCRIPT = PACKAGING / "licenses/notices.py"
 spec = importlib.util.spec_from_file_location("notices", SCRIPT)
 notices = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(notices)
+listing = notices.listing
 
 HOSTS = {
     "windows": ["--windows", "--host", "x86_64-pc-windows-msvc", "--guest", "x86_64-unknown-linux-musl"],
@@ -48,7 +49,7 @@ DOTNET = {
 
 def crate(folder, name="thing", licence="MIT", authors=("Ann <ann@example.invalid>",)):
     return {"name": name, "version": "1.0.0", "license": licence, "license_file": None,
-            "repository": None, "authors": list(authors), "manifest_path": str(Path(folder) / "Cargo.toml")}
+            "repository": None, "homepage": None, "description": None, "authors": list(authors), "manifest_path": str(Path(folder) / "Cargo.toml")}
 
 
 class Crates(unittest.TestCase):
@@ -58,8 +59,8 @@ class Crates(unittest.TestCase):
         self.folder = Path(folder.name)
 
     def refused(self, *crates):
-        with self.assertRaises(SystemExit) as why:
-            notices.crates_text(list(crates))
+        with self.assertRaises(listing.Wrong) as why:
+            notices.crate_works(list(crates))
         return str(why.exception)
 
     def test_x_nfr6_a_crate_that_does_not_go_with_apache_2_is_refused(self):
@@ -71,23 +72,23 @@ class Crates(unittest.TestCase):
     def test_x_nfr6_a_choice_of_licences_needs_one_that_fits(self):
         for licence in ("MIT", "MIT/Apache-2.0", "MIT OR GPL-3.0-only", "(MIT OR GPL-3.0-only) AND BSD-3-Clause",
                         "Apache-2.0 WITH LLVM-exception OR GPL-2.0-only"):
-            self.assertTrue(notices.fits(licence, notices.ALLOWED), licence)
+            self.assertTrue(listing.fits(licence, listing.ALLOWED), licence)
         for licence in ("MIT AND (GPL-3.0-only OR LGPL-2.1-only)", "GPL-3.0-only OR AGPL-3.0-only"):
-            self.assertFalse(notices.fits(licence, notices.ALLOWED), licence)
+            self.assertFalse(listing.fits(licence, listing.ALLOWED), licence)
         for licence in ("MIT OR", "(MIT", "MIT)", "AND MIT"):
-            with self.assertRaises(SystemExit, msg=licence):
-                notices.fits(licence, notices.ALLOWED)
+            with self.assertRaises(listing.Wrong, msg=licence):
+                listing.fits(licence, listing.ALLOWED)
 
     def test_x_nfr6_the_texts_of_what_a_crate_took_from_others_are_there(self):
         (self.folder / "LICENSE-MIT").write_text("the crate's own")
         (self.folder / "src/part").mkdir(parents=True)
         (self.folder / "src/part/LICENSE").write_text("of another")
-        text = notices.crates_text([crate(self.folder)])
+        text = notices.crates_text(notices.crate_works([crate(self.folder)]))
         self.assertIn("the crate's own", text)
         self.assertIn("of another", text)
 
     def test_x_nfr6_a_crate_without_a_text_gets_the_one_it_names_or_is_refused(self):
-        text = notices.crates_text([crate(self.folder)])
+        text = notices.crates_text(notices.crate_works([crate(self.folder)]))
         self.assertIn("Copyright (c) Ann <ann@example.invalid>", text)
         self.assertIn("Permission is hereby granted", text)
         self.assertNotIn("<makers>", text)

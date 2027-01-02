@@ -57,7 +57,7 @@ install -m 0644 "$kernel/kernel" "$stage/usr/lib/dsg/bin/dsg-xnu"
 install -m 0644 "$kernel/first-program" "$stage/usr/lib/dsg/bin/dsg-first-program"
 ln -s ../lib/dsg/bin/dsg-kernel "$stage/usr/bin/dsg-kernel"
 for text in NOTICE.txt LICENSE.txt xnu.txt libpthread.txt bearssl.txt monocypher.md minidarwin.txt lgpl-2.1.txt \
-    glibc.txt crates.txt rust-library.html; do
+    glibc.txt crates.txt rust-library.html licences.json licence-texts.gz; do
     [[ -s "$licenses/$text" ]] || die "the package would be without $text"
     install -m 0644 "$licenses/$text" "$stage/usr/share/doc/$package/"
 done

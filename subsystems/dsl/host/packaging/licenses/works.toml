@@ -1,0 +1,600 @@
+# The works in the packages of DSL, DSW and DSG that no list of Cargo or NuGet names: what each is called, whose
+# it is, its licence and what it does. notices.py makes the list of the licence screen of this, of Cargo's
+# crates and of Rust's notices; the texts are those of the files that go into the packages.
+#
+# text      the file of the texts, and after # the heading in it; rust:<file> is one that Rust comes with
+# of        the subsystems whose packages have it; every one when this is left out
+# on        the hosts whose packages have it; every one when this is left out. dsl:windows is Windows, for DSL alone
+# holders   given by hand only where the text names nobody, copied from the file that `holders_in` names
+# licence   as SPDX writes it. Of what Alpine Linux builds (the X server's libraries) it is the one that Alpine's
+#           package has
+# purpose   a key of apps/settings/common/licences/purposes.json
+# changes   the folder of this repository with our changes to it
+# offer     the function of notices.py that says where its source is, for a licence that asks for it
+#
+# A test (scripts/tests/licence_list_test.py) compares this with what the packages really have: a heading without
+# a work, and a work without its heading, fail it.
+
+[[work]]
+id = "linux"
+name = "Linux"
+of = ["dsl"]
+group = "foundation"
+licence = "GPL-2.0-only WITH Linux-syscall-note"
+text = ["gpl-2.0.txt", "linux-syscall-note.txt"]
+holders = ["Copyright (C) 1991, 1992 Linus Torvalds"]
+holders_in = "init/main.c"
+purpose = "kernel"
+page = "https://www.kernel.org"
+source = "https://android.googlesource.com/kernel/common/+/{linux}"
+people = "https://android.googlesource.com/kernel/common/+/{linux}/CREDITS"
+changes = "dsx/kernel/linux"
+offer = "kernel"
+
+[[work]]
+id = "xnu"
+name = "XNU"
+of = ["dsg"]
+group = "foundation"
+licence = "APSL-2.0"
+text = ["xnu.txt"]
+holders = ["Copyright (c) 2000-2020 Apple Inc. All rights reserved.", "Copyright (c) 1991,1990,1989,1988 Carnegie Mellon University"]
+holders_in = "osfmk/kern/startup.c"
+purpose = "kernel"
+page = "https://github.com/apple-oss-distributions/xnu"
+source = "https://github.com/apple-oss-distributions/xnu/tree/{xnu}"
+changes = "dsx/kernel/xnu"
+offer = "xnu"
+
+[[work]]
+id = "libpthread"
+name = "libpthread"
+of = ["dsg"]
+group = "part"
+licence = "APSL-2.0"
+text = ["libpthread.txt"]
+holders = ["Copyright (c) 2000-2017 Apple Inc. All rights reserved."]
+holders_in = "kern/kern_support.c"
+purpose = "kernel-part"
+page = "https://github.com/apple-oss-distributions/libpthread"
+source = "https://github.com/apple-oss-distributions/libpthread/tree/{libpthread}"
+offer = "xnu"
+
+[[work]]
+id = "libdispatch"
+name = "libdispatch"
+of = ["dsg"]
+group = "part"
+licence = "Apache-2.0"
+text = ["LICENSE.txt"]
+holders = ["Copyright (c) 2008-2013 Apple Inc. All rights reserved."]
+holders_in = "src/queue.c"
+purpose = "kernel-part"
+page = "https://github.com/apple-oss-distributions/libdispatch"
+source = "https://github.com/apple-oss-distributions/libdispatch/tree/{libdispatch}"
+
+[[work]]
+id = "bearssl"
+name = "BearSSL"
+of = ["dsg"]
+group = "part"
+licence = "MIT"
+text = ["bearssl.txt"]
+purpose = "kernel-part"
+page = "https://www.bearssl.org"
+source = "https://www.bearssl.org/gitweb/?p=BearSSL;a=tree;hb={bearssl}"
+
+[[work]]
+id = "monocypher"
+name = "Monocypher"
+of = ["dsg"]
+group = "part"
+licence = "BSD-2-Clause OR CC0-1.0"
+text = ["monocypher.md"]
+purpose = "kernel-part"
+page = "https://monocypher.org"
+source = "https://github.com/LoupVaillant/Monocypher/tree/{monocypher}"
+
+[[work]]
+id = "minidarwin"
+name = "minidarwin"
+of = ["dsg"]
+group = "part"
+licence = "MIT"
+text = ["minidarwin.txt"]
+purpose = "kernel-part"
+page = "https://github.com/microlift/minidarwin"
+source = "https://github.com/microlift/minidarwin/tree/{minidarwin}"
+
+[[work]]
+id = "gfxstream"
+name = "gfxstream"
+of = ["dsl"]
+on = ["windows"]
+group = "foundation"
+licence = "Apache-2.0"
+text = ["LICENSE.txt"]
+holders = ["Copyright 2019 The Android Open Source Project"]
+holders_in = "host/virtio-gpu-gfxstream-renderer.cpp"
+purpose = "gpu-host"
+page = "https://android.googlesource.com/platform/hardware/google/gfxstream"
+source = "https://android.googlesource.com/platform/hardware/google/gfxstream/+/{gfxstream}"
+changes = "patches/gfxstream"
+
+[[work]]
+id = "mesa"
+name = "Mesa"
+of = ["dsl"]
+on = ["windows"]
+group = "foundation"
+licence = "MIT"
+text = ["graphics.txt#Mesa (https://mesa3d.org)", "graphics.txt#xxHash, in Mesa (https://xxhash.com)"]
+purpose = "gpu-guest"
+page = "https://mesa3d.org"
+source = "https://android.googlesource.com/platform/external/mesa3d/+/{mesa}"
+changes = "patches/mesa"
+
+[[work]]
+id = "aemu"
+name = "AEMU"
+of = ["dsl"]
+on = ["windows"]
+group = "part"
+licence = "Apache-2.0"
+text = ["LICENSE.txt"]
+holders = ["Copyright (C) The Android Open Source Project"]
+holders_in = "the notice of each of its files"
+purpose = "graphics"
+page = "https://android.googlesource.com/platform/hardware/google/aemu"
+source = "https://android.googlesource.com/platform/hardware/google/aemu/+/{aemu}"
+changes = "patches/aemu"
+
+[[work]]
+id = "glm"
+name = "OpenGL Mathematics (GLM)"
+of = ["dsl"]
+on = ["windows"]
+group = "part"
+licence = "MIT"
+text = ["graphics.txt#OpenGL Mathematics (https://github.com/g-truc/glm)"]
+purpose = "graphics"
+page = "https://github.com/g-truc/glm"
+source = "https://android.googlesource.com/platform/hardware/google/gfxstream/+/{gfxstream}/third-party/glm"
+
+[[work]]
+id = "stb"
+name = "stb"
+of = ["dsl"]
+on = ["windows"]
+group = "part"
+licence = "MIT OR Unlicense"
+text = ["graphics.txt#stb (https://github.com/nothings/stb)"]
+purpose = "graphics"
+page = "https://github.com/nothings/stb"
+source = "https://android.googlesource.com/platform/hardware/google/gfxstream/+/{gfxstream}/third-party/stb"
+
+[[work]]
+id = "renderdoc"
+name = "RenderDoc"
+of = ["dsl"]
+on = ["windows"]
+group = "part"
+licence = "MIT"
+text = ["graphics.txt#RenderDoc (https://renderdoc.org)"]
+purpose = "graphics"
+page = "https://renderdoc.org"
+source = "https://android.googlesource.com/platform/hardware/google/gfxstream/+/{gfxstream}/third-party/renderdoc"
+
+[[work]]
+id = "fuchsia"
+name = "Fuchsia"
+of = ["dsl"]
+on = ["windows"]
+group = "part"
+licence = "BSD-2-Clause"
+text = ["graphics.txt#Fuchsia"]
+purpose = "graphics"
+page = "https://fuchsia.dev"
+source = "https://android.googlesource.com/platform/hardware/google/gfxstream/+/{gfxstream}/third-party/fuchsia"
+
+[[work]]
+id = "angle"
+name = "ANGLE"
+of = ["dsl"]
+on = ["windows"]
+group = "part"
+licence = "BSD-3-Clause"
+text = ["graphics.txt#ANGLE"]
+purpose = "graphics"
+page = "https://angleproject.org"
+source = "https://android.googlesource.com/platform/external/angle"
+
+[[work]]
+id = "vulkan-headers"
+name = "Vulkan-Headers"
+of = ["dsl"]
+on = ["windows"]
+group = "part"
+licence = "Apache-2.0 OR MIT"
+text = ["LICENSE.txt"]
+holders = ["Copyright 2015-2025 The Khronos Group Inc."]
+holders_in = "include/vulkan/vulkan_core.h"
+purpose = "graphics"
+page = "https://www.vulkan.org"
+source = "https://github.com/KhronosGroup/Vulkan-Headers"
+
+[[work]]
+id = "libdrm"
+name = "libdrm"
+of = ["dsl"]
+group = "part"
+on = ["windows", "linux"]
+licence = "MIT"
+text = ["x-server.txt#libdrm (https://gitlab.freedesktop.org/mesa/drm)"]
+purpose = "graphics"
+page = "https://dri.freedesktop.org"
+source = "https://gitlab.freedesktop.org/mesa/drm"
+
+[[work]]
+id = "gcc-runtime"
+name = "GCC runtime libraries"
+on = ["linux", "dsl:windows"]
+group = "part"
+licence = "GPL-3.0-or-later WITH GCC-exception-3.1"
+text = ["rust:GCC-exception-3.1.txt", "rust:GPL-3.0-or-later.txt"]
+holders = ["Free Software Foundation, Inc."]
+holders_in = "libgcc/libgcc2.c"
+purpose = "compiler"
+page = "https://gcc.gnu.org"
+source = "https://gcc.gnu.org/git/gcc.git"
+offer = "gcc"
+
+[[work]]
+id = "glibc"
+name = "GNU C Library (glibc)"
+on = ["linux"]
+group = "part"
+licence = "LGPL-2.1-or-later"
+text = ["glibc.txt", "lgpl-2.1.txt"]
+purpose = "c-library"
+page = "https://www.gnu.org/software/libc/"
+source = "https://launchpad.net/ubuntu/+source/glibc"
+offer = "glibc"
+
+[[work]]
+id = "musl"
+name = "musl"
+of = ["dsl"]
+group = "part"
+licence = "MIT"
+text = ["guest-libraries.txt#musl, the C library in the guest's programs (https://musl.libc.org)"]
+purpose = "c-library"
+page = "https://musl.libc.org"
+source = "https://git.musl-libc.org/cgit/musl"
+
+[[work]]
+id = "libunwind"
+name = "LLVM libunwind"
+of = ["dsl"]
+group = "part"
+licence = "Apache-2.0 WITH LLVM-exception"
+text = ["guest-libraries.txt#LLVM's libunwind, which Rust links the guest's static programs with (https://github.com/llvm/llvm-project)"]
+purpose = "compiler"
+page = "https://llvm.org"
+source = "https://github.com/llvm/llvm-project"
+
+[[work]]
+id = "libxkbcommon"
+name = "libxkbcommon"
+of = ["dsl"]
+group = "part"
+licence = "MIT"
+text = ["guest-libraries.txt#libxkbcommon, which the guest's compositor reads keyboards' layouts with (https://xkbcommon.org)"]
+purpose = "keyboard"
+page = "https://xkbcommon.org"
+source = "https://github.com/xkbcommon/libxkbcommon"
+
+[[work]]
+id = "xwayland"
+name = "Xwayland"
+of = ["dsl"]
+on = ["windows", "linux"]
+group = "foundation"
+licence = "MIT"
+text = ["x-server.txt#Xwayland, the X server (https://gitlab.freedesktop.org/xorg/xserver)"]
+purpose = "x-server"
+page = "https://wayland.freedesktop.org/xserver.html"
+source = "https://xorg.freedesktop.org/releases/individual/xserver/"
+
+[[work]]
+id = "xkbcomp"
+name = "xkbcomp"
+of = ["dsl"]
+on = ["windows", "linux"]
+group = "part"
+licence = "MIT"
+text = ["x-server.txt#xkbcomp, which reads its keyboards' layouts (https://gitlab.freedesktop.org/xorg/app/xkbcomp)"]
+purpose = "keyboard"
+page = "https://gitlab.freedesktop.org/xorg/app/xkbcomp"
+source = "https://gitlab.freedesktop.org/xorg/app/xkbcomp"
+
+[[work]]
+id = "xkeyboard-config"
+name = "xkeyboard-config"
+of = ["dsl"]
+on = ["windows", "linux"]
+group = "part"
+licence = "MIT"
+text = ["x-server.txt#xkeyboard-config, those layouts (https://gitlab.freedesktop.org/xkeyboard-config/xkeyboard-config)"]
+purpose = "keyboard"
+page = "https://www.freedesktop.org/wiki/Software/XKeyboardConfig/"
+source = "https://gitlab.freedesktop.org/xkeyboard-config/xkeyboard-config"
+
+[[work]]
+id = "libx11"
+name = "libX11"
+of = ["dsl"]
+on = ["windows", "linux"]
+group = "part"
+licence = "X11"
+text = ["x-server.txt#libX11 (https://gitlab.freedesktop.org/xorg/lib/libx11)"]
+purpose = "x-server-part"
+page = "https://gitlab.freedesktop.org/xorg/lib/libx11"
+source = "https://gitlab.freedesktop.org/xorg/lib/libx11"
+
+[[work]]
+id = "libxcb"
+name = "libxcb"
+of = ["dsl"]
+on = ["windows", "linux"]
+group = "part"
+licence = "MIT"
+text = ["x-server.txt#libxcb (https://gitlab.freedesktop.org/xorg/lib/libxcb)"]
+purpose = "x-server-part"
+page = "https://gitlab.freedesktop.org/xorg/lib/libxcb"
+source = "https://gitlab.freedesktop.org/xorg/lib/libxcb"
+
+[[work]]
+id = "libxau"
+name = "libXau"
+of = ["dsl"]
+on = ["windows", "linux"]
+group = "part"
+licence = "MIT"
+text = ["x-server.txt#libXau (https://gitlab.freedesktop.org/xorg/lib/libxau)"]
+purpose = "x-server-part"
+page = "https://gitlab.freedesktop.org/xorg/lib/libxau"
+source = "https://gitlab.freedesktop.org/xorg/lib/libxau"
+
+[[work]]
+id = "libxdmcp"
+name = "libXdmcp"
+of = ["dsl"]
+on = ["windows", "linux"]
+group = "part"
+licence = "MIT"
+text = ["x-server.txt#libXdmcp (https://gitlab.freedesktop.org/xorg/lib/libxdmcp)"]
+purpose = "x-server-part"
+page = "https://gitlab.freedesktop.org/xorg/lib/libxdmcp"
+source = "https://gitlab.freedesktop.org/xorg/lib/libxdmcp"
+
+[[work]]
+id = "libxkbfile"
+name = "libxkbfile"
+of = ["dsl"]
+on = ["windows", "linux"]
+group = "part"
+licence = "MIT"
+text = ["x-server.txt#libxkbfile (https://gitlab.freedesktop.org/xorg/lib/libxkbfile)"]
+purpose = "x-server-part"
+page = "https://gitlab.freedesktop.org/xorg/lib/libxkbfile"
+source = "https://gitlab.freedesktop.org/xorg/lib/libxkbfile"
+
+[[work]]
+id = "libxfont2"
+name = "libXfont2"
+of = ["dsl"]
+on = ["windows", "linux"]
+group = "part"
+licence = "MIT"
+text = ["x-server.txt#libXfont2 (https://gitlab.freedesktop.org/xorg/lib/libxfont)"]
+purpose = "x-server-part"
+page = "https://gitlab.freedesktop.org/xorg/lib/libxfont"
+source = "https://gitlab.freedesktop.org/xorg/lib/libxfont"
+
+[[work]]
+id = "libfontenc"
+name = "libfontenc"
+of = ["dsl"]
+on = ["windows", "linux"]
+group = "part"
+licence = "MIT"
+text = ["x-server.txt#libfontenc (https://gitlab.freedesktop.org/xorg/lib/libfontenc)"]
+purpose = "x-server-part"
+page = "https://gitlab.freedesktop.org/xorg/lib/libfontenc"
+source = "https://gitlab.freedesktop.org/xorg/lib/libfontenc"
+
+[[work]]
+id = "libxcvt"
+name = "libxcvt"
+of = ["dsl"]
+on = ["windows", "linux"]
+group = "part"
+licence = "MIT AND HPND"
+text = ["x-server.txt#libxcvt (https://gitlab.freedesktop.org/xorg/lib/libxcvt)"]
+purpose = "x-server-part"
+page = "https://gitlab.freedesktop.org/xorg/lib/libxcvt"
+source = "https://gitlab.freedesktop.org/xorg/lib/libxcvt"
+
+[[work]]
+id = "pixman"
+name = "pixman"
+of = ["dsl"]
+on = ["windows", "linux"]
+group = "part"
+licence = "MIT"
+text = ["x-server.txt#pixman (https://gitlab.freedesktop.org/pixman/pixman)"]
+purpose = "x-server-part"
+page = "https://gitlab.freedesktop.org/pixman/pixman"
+source = "https://gitlab.freedesktop.org/pixman/pixman"
+
+[[work]]
+id = "wayland"
+name = "Wayland"
+of = ["dsl"]
+on = ["windows", "linux"]
+group = "part"
+licence = "MIT"
+text = ["x-server.txt#Wayland's client library (https://gitlab.freedesktop.org/wayland/wayland)"]
+purpose = "x-server-part"
+page = "https://gitlab.freedesktop.org/wayland/wayland"
+source = "https://gitlab.freedesktop.org/wayland/wayland"
+
+[[work]]
+id = "libffi"
+name = "libffi"
+of = ["dsl"]
+on = ["windows", "linux"]
+group = "part"
+licence = "MIT"
+text = ["x-server.txt#libffi (https://github.com/libffi/libffi)"]
+purpose = "x-server-part"
+page = "https://github.com/libffi/libffi"
+source = "https://github.com/libffi/libffi"
+
+[[work]]
+id = "libxshmfence"
+name = "libxshmfence"
+of = ["dsl"]
+on = ["windows", "linux"]
+group = "part"
+licence = "MIT"
+text = ["x-server.txt#libxshmfence (https://gitlab.freedesktop.org/xorg/lib/libxshmfence)"]
+purpose = "x-server-part"
+page = "https://gitlab.freedesktop.org/xorg/lib/libxshmfence"
+source = "https://gitlab.freedesktop.org/xorg/lib/libxshmfence"
+
+[[work]]
+id = "freetype"
+name = "FreeType"
+of = ["dsl"]
+on = ["windows", "linux"]
+group = "part"
+licence = "FTL"
+text = ["x-server.txt#FreeType. Portions of this software are copyright The FreeType Project (www.freetype.org). All rights reserved (https://gitlab.freedesktop.org/freetype/freetype)"]
+purpose = "x-server-part"
+page = "https://gitlab.freedesktop.org/freetype/freetype"
+source = "https://gitlab.freedesktop.org/freetype/freetype"
+
+[[work]]
+id = "libpng"
+name = "libpng"
+of = ["dsl"]
+on = ["windows", "linux"]
+group = "part"
+licence = "libpng-2.0"
+text = ["x-server.txt#libpng (https://github.com/pnggroup/libpng)"]
+purpose = "x-server-part"
+page = "https://github.com/pnggroup/libpng"
+source = "https://github.com/pnggroup/libpng"
+
+[[work]]
+id = "zlib"
+name = "zlib"
+of = ["dsl"]
+on = ["windows", "linux"]
+group = "part"
+licence = "Zlib"
+text = ["x-server.txt#zlib (https://github.com/madler/zlib)"]
+purpose = "x-server-part"
+page = "https://github.com/madler/zlib"
+source = "https://github.com/madler/zlib"
+
+[[work]]
+id = "bzip2"
+name = "bzip2"
+of = ["dsl"]
+on = ["windows", "linux"]
+group = "part"
+licence = "bzip2-1.0.6"
+text = ["x-server.txt#bzip2 (https://gitlab.com/bzip2/bzip2)"]
+purpose = "x-server-part"
+page = "https://gitlab.com/bzip2/bzip2"
+source = "https://gitlab.com/bzip2/bzip2"
+
+[[work]]
+id = "brotli"
+name = "Brotli"
+of = ["dsl"]
+on = ["windows", "linux"]
+group = "part"
+licence = "MIT"
+text = ["x-server.txt#Brotli (https://github.com/google/brotli)"]
+purpose = "x-server-part"
+page = "https://github.com/google/brotli"
+source = "https://github.com/google/brotli"
+
+[[work]]
+id = "libmd"
+name = "libmd"
+of = ["dsl"]
+on = ["windows", "linux"]
+group = "part"
+licence = "BSD-3-Clause AND BSD-2-Clause AND ISC AND Beerware AND LicenseRef-Public-Domain"
+text = ["x-server.txt#libmd (https://www.hadrons.org/software/libmd/)"]
+purpose = "x-server-part"
+page = "https://www.hadrons.org/software/libmd/"
+source = "https://www.hadrons.org/software/libmd/"
+
+[[work]]
+id = "libbsd"
+name = "libbsd"
+of = ["dsl"]
+on = ["windows", "linux"]
+group = "part"
+licence = "BSD-3-Clause"
+text = ["x-server.txt#libbsd (https://libbsd.freedesktop.org)"]
+purpose = "x-server-part"
+page = "https://libbsd.freedesktop.org"
+source = "https://libbsd.freedesktop.org"
+
+[[work]]
+id = "mesa-dril"
+name = "Mesa (dril)"
+of = ["dsl"]
+on = ["windows", "linux"]
+group = "part"
+licence = "MIT"
+text = ["x-server.txt#Mesa's list of framebuffer formats for X servers (dril) (https://gitlab.freedesktop.org/mesa/mesa)"]
+purpose = "x-server-part"
+page = "https://gitlab.freedesktop.org/mesa/mesa"
+source = "https://gitlab.freedesktop.org/mesa/mesa"
+
+[[work]]
+id = "winfsp"
+name = "WinFsp - Windows File System Proxy"
+of = ["dsl"]
+on = ["windows"]
+group = "foundation"
+licence = "GPL-3.0-only WITH LicenseRef-WinFsp-FLOSS-exception"
+text = ["winfsp.txt"]
+holders = ["Copyright (C) Bill Zissimopoulos"]
+holders_in = "License.txt"
+purpose = "explorer"
+page = "https://winfsp.dev"
+source = "https://github.com/winfsp/winfsp"
+offer = "winfsp"
+
+[[work]]
+id = "wix"
+name = "WiX Toolset"
+on = ["windows"]
+group = "part"
+licence = "MS-RL"
+text = ["wix-ms-rl.txt"]
+holders = ["Copyright (c) .NET Foundation and contributors."]
+holders_in = "LICENSE.TXT"
+purpose = "setup"
+page = "https://wixtoolset.org"
+source = "https://github.com/wixtoolset/wix"
+offer = "wix"

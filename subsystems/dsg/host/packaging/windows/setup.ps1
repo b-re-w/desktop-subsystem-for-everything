@@ -60,6 +60,8 @@ $setup = @{
         'licenses\NOTICE.txt'
         'licenses\LICENSE.txt'
         'licenses\crates.txt'
+        'licenses\licences.json'
+        'licenses\licence-texts.gz'
         'licenses\rust-library.html'
         'licenses\xnu.txt'
         'licenses\libpthread.txt'

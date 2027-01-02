@@ -11,7 +11,11 @@ For DSL it writes:
 
     NOTICE.txt      what is in it, who made it and where its source is
     LICENSE.txt     DSL's own licence
-    gpl-2.0.txt     the licence of the kernel
+    licences.json, licence-texts.gz
+                    the same as a list, which the licence screen of the settings shows
+                    (apps/settings/common/licences)
+    gpl-2.0.txt, linux-syscall-note.txt
+                    the licence of the kernel
     crates.txt      every Rust crate in the programs of the host and the guest, with the texts its
                     maker ships with it
     rust-library.html
@@ -32,7 +36,7 @@ For the others it writes what of that they have, and for DSG the licences that t
 puts beside the kernel (--kernel).
 
 The crates are the ones Cargo resolves for the programs that are installed, for the targets those
-are built for. One whose licence is not among ALLOWED fails the package, and so does one that has to
+are built for. One whose licence is not among listing.ALLOWED fails the package, and so does one that has to
 be shipped with a text and has none.
 """
 
@@ -42,10 +46,16 @@ import re
 import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[4]
+sys.path.insert(0, str(ROOT / "apps/settings/common/licences"))
+
+import listing  # noqa: E402: it is in the folder that the settings share
+from listing import crates_of, metadata, rust_notices  # noqa: E402
+
 REPOSITORY = "https://github.com/thisisthepy/desktop-subsystem-for-everything"
 # The packages whose programs are installed, by the workspace they are in and where they run. Those
 # of "distribution" are linked with the C library of the distributions, not with the guest's own.
@@ -71,123 +81,21 @@ OTHERS = {
         "subsystems/dsg": {"host": ["dsg-host-kernel"]},
     },
 }
-TEXTS = ("licen", "copying", "notice", "unlicense", "copyright")
-# Licences that let a crate be linked into a program under the Apache License 2.0. The GPL, the LGPL
-# and the AGPL do not.
-ALLOWED = {
-    "0BSD", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-1-Clause", "BSD-2-Clause",
-    "BSD-3-Clause", "BSL-1.0", "CC0-1.0", "ISC", "MIT", "Unicode-3.0", "Unicode-DFS-2016",
-    "Unlicense", "Zlib",
-}
+def crate_works(crates: list) -> list:
+    return listing.crate_works(crates, {"MIT": (HERE / "mit.txt").read_text(encoding="utf-8").strip()})
 
 
-def metadata(workspace: Path, target: str) -> dict:
-    told = subprocess.run(
-        ["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", target,
-         "--manifest-path", str(workspace / "Cargo.toml")],
-        check=True, stdout=subprocess.PIPE, encoding="utf-8")
-    return json.loads(told.stdout)
-
-
-def crates_of(told: dict, programs: list) -> list:
-    """The crates from outside this repository that are built into the packages `programs`."""
-    packages = {package["id"]: package for package in told["packages"]}
-    names = {package["name"]: package["id"] for package in told["packages"] if package["source"] is None}
-    missing = [name for name in programs if name not in names]
-    if missing:
-        sys.exit(f"notices.py: the workspace has no package {', '.join(missing)}")
-    needs = {node["id"]: node["deps"] for node in told["resolve"]["nodes"]}
-    seen, left = set(), [names[name] for name in programs]
-    while left:
-        one = left.pop()
-        if one in seen:
-            continue
-        seen.add(one)
-        left += [need["pkg"] for need in needs[one]
-                 if any(kind["kind"] is None for kind in need["dep_kinds"])]
-    return [packages[one] for one in seen if packages[one]["source"] is not None]
-
-
-def fits(expression: str, licences: set) -> bool:
-    """Whether a crate under the SPDX expression can be taken under `licences` alone."""
-    # Some crates still write "MIT/Apache-2.0".
-    words = re.split(r"(\(|\)|\bAND\b|\bOR\b)", expression.replace("/", " OR "))
-    words = [word.strip() for word in words if word.strip()]
-
-    def either(at: int) -> tuple:
-        good, at = both(at)
-        while at < len(words) and words[at] == "OR":
-            other, at = both(at + 1)
-            good = good or other
-        return good, at
-
-    def both(at: int) -> tuple:
-        good, at = one(at)
-        while at < len(words) and words[at] == "AND":
-            other, at = one(at + 1)
-            good = good and other
-        return good, at
-
-    def one(at: int) -> tuple:
-        if at >= len(words) or words[at] in (")", "AND", "OR"):
-            sys.exit(f"notices.py: the licence \"{expression}\" cannot be read")
-        if words[at] != "(":
-            return words[at] in licences, at + 1
-        good, at = either(at + 1)
-        if at >= len(words) or words[at] != ")":
-            sys.exit(f"notices.py: the licence \"{expression}\" cannot be read")
-        return good, at + 1
-
-    good, end = either(0)
-    if end != len(words):
-        sys.exit(f"notices.py: the licence \"{expression}\" cannot be read")
-    return good
-
-
-def texts_of(crate: dict) -> list:
-    """The texts a crate comes with, also those of what it took from others, in its folders."""
-    found = []
-    for file in sorted(Path(crate["manifest_path"]).parent.rglob("*")):
-        if file.is_file() and file.name.lower().startswith(TEXTS) and file.suffix != ".rs":
-            found.append(file.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n").strip())
-    return found
-
-
-def crates_text(crates: list) -> str:
-    texts, lines, wrong = {}, [], []
-    mit = (HERE / "mit.txt").read_text(encoding="utf-8").strip()
-    for crate in crates:
-        name = f"{crate['name']} {crate['version']}"
-        licence = crate["license"]
-        if not licence or not fits(licence, ALLOWED):
-            wrong.append(f"{name} is under \"{licence or 'no licence it names'}\", which is not in ALLOWED")
-            continue
-        found = texts_of(crate)
-        if not found and fits(licence, {"MIT"}):
-            # Its maker left the text out of the crate. The licence asks for it all the same.
-            makers = ", ".join(crate["authors"]) or f"the authors of {crate['name']}"
-            found = [mit.replace("<makers>", makers)]
-        if not found:
-            wrong.append(f"{name}, under \"{licence}\", comes without the text of its licence")
-        lines.append(f"{name}: {licence} ({crate['repository'] or 'crates.io'})")
-        for text in found:
+def crates_text(works: list) -> str:
+    texts, lines = {}, []
+    for work in works:
+        name = f"{work['name']} {work['version']}"
+        lines.append(f"{name}: {work['licence']} ({work['page'] or 'crates.io'})")
+        for _, text in work["texts"]:
             texts.setdefault(text, []).append(name)
-    if wrong:
-        sys.exit("\n".join(f"notices.py: {line}" for line in wrong))
     lines.append("")
     for text, of in texts.items():
         lines += ["=" * 80, ", ".join(sorted(set(of))), "=" * 80, "", text, ""]
     return "\n".join(lines)
-
-
-def rust_notices() -> Path:
-    """What Rust comes with for whoever hands on a program with its standard library in it."""
-    root = subprocess.run(["rustc", "--print", "sysroot"], check=True, stdout=subprocess.PIPE,
-                          encoding="utf-8").stdout.strip()
-    file = Path(root) / "share/doc/rust/COPYRIGHT-library.html"
-    if not file.is_file():
-        sys.exit(f"notices.py: this Rust has no {file}, the notices of its standard library")
-    return file
 
 
 def released(version: str) -> bool:
@@ -251,6 +159,44 @@ def commit_here() -> str:
                           stdout=subprocess.PIPE, encoding="utf-8").stdout.strip()
 
 
+def pins_of(file: Path) -> dict:
+    """The names and values of a file of NAME=value lines."""
+    return dict(line.split("=", 1) for line in file.read_text(encoding="utf-8").splitlines()
+                if line and not line.startswith("#"))
+
+
+def linux_revision() -> str:
+    return next(line for line in (ROOT / "dsx/kernel/linux/revision").read_text(encoding="utf-8").splitlines()
+                if line and not line.startswith("#"))
+
+
+def kernel_source(target: str, version: str) -> list:
+    processor = "arm64" if target.startswith("aarch64") else "x64"
+    kernel = f"macos-{processor}" if "apple" in target else processor
+    return ["Its source is Android's common kernel,",
+            "https://android.googlesource.com/kernel/common, at commit",
+            f"{linux_revision()},",
+            "with what DSL adds to it and builds it with, in dsx/kernel/linux and",
+            "subsystems/dsl/kernel of",
+            REPOSITORY,
+            f"at commit {commit_here()}.",
+            *(["All of it, with how to build it, is offered beside this package:",
+               *(line[4:] for line in beside(version, f"DSL-v{version}-kernel-source-{kernel}.tar.gz"))]
+              if released(version) else [])]
+
+
+def xnu_source(version: str) -> list:
+    pins = pins_of(ROOT / "dsx/kernel/xnu/revision")
+    return [f"The original is {pins['xnu_url']}",
+            f"at commit {pins['xnu_revision']}. The changes, and what",
+            "the kernel is built with, are in dsx/kernel/xnu of the repository below, whose history has",
+            "the day of each:",
+            REPOSITORY,
+            f"at commit {commit_here()}.",
+            "The whole source, as it was changed, is offered beside this package:",
+            *(line[4:] for line in beside(version, f"DSG-v{version}-kernel-source-x64.tar.gz"))]
+
+
 def dsw_notice() -> list:
     return [
         "DSW",
@@ -272,9 +218,7 @@ def dsw_notice() -> list:
 
 
 def dsg_notice(version: str) -> list:
-    pins = dict(line.split("=", 1) for line in
-                (ROOT / "dsx/kernel/xnu/revision").read_text(encoding="utf-8").splitlines()
-                if line and not line.startswith("#"))
+    pins = pins_of(ROOT / "dsx/kernel/xnu/revision")
     return [
         "DSG",
         "Copyright ThisIsThePy. Licensed under the Apache License 2.0 (LICENSE.txt).",
@@ -286,14 +230,7 @@ def dsg_notice(version: str) -> list:
         "    XNU, Copyright Apple Inc., with changes of this project's. It contains Original Code and",
         "    Modifications of Original Code as defined in and that are subject to the Apple Public",
         "    Source License, version 2.0 (xnu.txt).",
-        f"    The original is {pins['xnu_url']}",
-        f"    at commit {pins['xnu_revision']}. The changes, and what",
-        "    the kernel is built with, are in dsx/kernel/xnu of the repository below, whose history has",
-        "    the day of each:",
-        f"    {REPOSITORY}",
-        f"    at commit {commit_here()}.",
-        "    The whole source, as it was changed, is offered beside this package:",
-        *beside(version, f"DSG-v{version}-kernel-source-x64.tar.gz"),
+        *(f"    {line}" for line in xnu_source(version)),
         "    Nothing of Apple's corecrypto is in the kernel or in that source.",
         "    It is a program of its own: dsg-kernel loads and runs it, and no program of DSG's is linked",
         "    with it.",
@@ -327,10 +264,6 @@ def other_notice(of: str, windows: bool, glibc: str, target: str, version: str) 
 
 
 def notice(windows: bool, glibc: str, target: str, version: str) -> str:
-    processor = "arm64" if target.startswith("aarch64") else "x64"
-    kernel = f"macos-{processor}" if "apple" in target else processor
-    revision = next(line for line in (ROOT / "dsx/kernel/linux/revision").read_text(encoding="utf-8").splitlines()
-                    if line and not line.startswith("#"))
     commit = commit_here()
     parts = [
         "Desktop Subsystem for Linux",
@@ -344,16 +277,9 @@ def notice(windows: bool, glibc: str, target: str, version: str) -> str:
         "the user installs it, and has its own licences inside.",
         "",
         "The guest kernel (vmlinux)",
-        "    Linux, under the GNU General Public License, version 2 only (gpl-2.0.txt).",
-        "    Its source is Android's common kernel,",
-        "    https://android.googlesource.com/kernel/common, at commit",
-        f"    {revision},",
-        "    with what DSL adds to it and builds it with, in dsx/kernel/linux and",
-        "    subsystems/dsl/kernel of",
-        f"    {REPOSITORY}",
-        f"    at commit {commit}.",
-        *(["    All of it, with how to build it, is offered beside this package:",
-           *beside(version, f"DSL-v{version}-kernel-source-{kernel}.tar.gz")] if released(version) else []),
+        "    Linux, under the GNU General Public License, version 2 only (gpl-2.0.txt), with the note on",
+        "    system calls of its makers (linux-syscall-note.txt).",
+        *(f"    {line}" for line in kernel_source(target, version)),
         "    It is a program of its own: dsl-kernel loads and runs it, and no program of DSL's is linked",
         "    with it.",
         "",
@@ -391,6 +317,87 @@ def notice(windows: bool, glibc: str, target: str, version: str) -> str:
             *WIX,
         ]
     return "\n".join(parts) + "\n"
+
+
+# --- The list of the licence screen.
+
+def assigned(file: str, name: str) -> str:
+    """The value a script gives a name."""
+    return re.search(rf'^{name}="?([^"\s]+)"?$', (ROOT / file).read_text(encoding="utf-8"), re.M)[1]
+
+
+def revisions() -> dict:
+    """What works.toml calls the pinned revisions."""
+    xnu = pins_of(ROOT / "dsx/kernel/xnu/revision")
+    return {"linux": linux_revision(),
+            "gfxstream": assigned("dsx/hal/graphics/renderer/fetch.sh", "gfxstream_revision"),
+            "aemu": assigned("dsx/hal/graphics/renderer/fetch.sh", "aemu_revision"),
+            "mesa": assigned("subsystems/dsl/guest/graphics/driver.sh", "mesa_revision"),
+            **{name.removesuffix("_revision"): value for name, value in xnu.items() if name.endswith("_revision")}}
+
+
+def works_here() -> list:
+    return tomllib.loads((HERE / "works.toml").read_text(encoding="utf-8"))["work"]
+
+
+def host_of(target: str) -> str:
+    return "windows" if "windows" in target else "macos" if "apple" in target else "linux"
+
+
+def is_in(work: dict, of: str, host: str) -> bool:
+    """Whether the package of a subsystem for a host has the work."""
+    return of in work.get("of", [of]) and ("on" not in work or host in work["on"] or f"{of}:{host}" in work["on"])
+
+
+def offers(of: str, target: str, version: str, glibc: str) -> dict:
+    """Where the source of each work is whose licence asks for it, in the words of NOTICE.txt."""
+    winfsp = json.loads((HERE.parent / "windows/winfsp.json").read_text(encoding="utf-8"))
+    return {
+        "kernel": lambda: kernel_source(target, version),
+        "xnu": lambda: xnu_source(version),
+        "glibc": lambda: [line.strip() for line in glibc_notice(of, glibc, target, commit_here(), version)[2:]],
+        "gcc": lambda: ["The parts of it that the compiler puts into a program are in these programs, unchanged. The",
+                        "GCC Runtime Library Exception lets them be a part of a program under any licence. Its source is",
+                        "https://gcc.gnu.org/git/gcc.git"],
+        "winfsp": lambda: [f"Setup installs its official package, version {winfsp['version']}, unchanged. Its source is",
+                           f"https://github.com/winfsp/winfsp/tree/{winfsp['release']}"],
+        "wix": lambda: ["It is unchanged. Its source is", "https://github.com/wixtoolset/wix"],
+    }
+
+
+def text_named(folder: Path, name: str) -> tuple:
+    """A text of works.toml, with its title."""
+    file, _, heading = name.partition("#")
+    if file.startswith("rust:"):
+        file = file.removeprefix("rust:")
+        return file, listing.read(rust_notices().parent / "licenses" / file)
+    text = listing.read(folder / file)
+    if heading:
+        found = listing.sections(text)
+        if heading not in found:
+            raise listing.Wrong(f"{file} has nothing under \"{heading}\"")
+        text = found[heading]
+    return file, text
+
+
+def listed(folder: Path, of: str, target: str, version: str, glibc: str, crates: list) -> list:
+    """The works of the package whose files are in `folder`."""
+    pinned, offered, found = revisions(), offers(of, target, version, glibc), []
+    for work in works_here():
+        if not is_in(work, of, host_of(target)):
+            continue
+        one = {key: work[key] for key in ("id", "name", "group", "licence", "holders", "purpose", "page") if key in work}
+        one["texts"] = [text_named(folder, name) for name in work["text"]]
+        one["source"] = work["source"].format(**pinned)
+        if "people" in work:
+            one["people"] = work["people"].format(**pinned)
+        if "changes" in work:
+            one["changes"] = f"{REPOSITORY}/tree/{commit_here()}/{work['changes']}"
+        if "offer" in work:
+            one["offer"] = "\n".join(offered[work["offer"]]())
+        found.append(one)
+    rust = rust_notices()
+    return found + listing.rust_works(rust.read_text(encoding="utf-8"), listing.rust_licences(rust), "rust") + crates
 
 
 def main():
@@ -437,11 +444,12 @@ def main():
         write("NOTICE.txt", notice(options.windows, glibc, options.host, options.version))
     else:
         write("NOTICE.txt", other_notice(options.of, options.windows, glibc, options.host, options.version))
-    write("crates.txt", crates_text([crates[key] for key in sorted(crates)]))
+    works = crate_works(list(crates.values()))
+    write("crates.txt", crates_text(works))
     shutil.copyfile(rust_notices(), options.folder / "rust-library.html")
     shutil.copyfile(ROOT / "LICENSE", options.folder / "LICENSE.txt")
     if options.of == "dsl":
-        for text in ("gpl-2.0.txt", "guest-libraries.txt"):
+        for text in ("gpl-2.0.txt", "linux-syscall-note.txt", "guest-libraries.txt"):
             shutil.copyfile(HERE / text, options.folder / text)
         # On macOS the apps have no windows yet, so there is no X server either.
         if "apple" not in options.host:
@@ -458,7 +466,12 @@ def main():
     if options.windows:
         for text in ("wix-ms-rl.txt", *(["winfsp.txt", "graphics.txt"] if options.of == "dsl" else [])):
             shutil.copyfile(HERE / text, options.folder / text)
+    listing.write(options.folder, options.of.upper(),
+                  listed(options.folder, options.of, options.host, options.version, glibc, works))
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except listing.Wrong as why:
+        listing.fail(why)
