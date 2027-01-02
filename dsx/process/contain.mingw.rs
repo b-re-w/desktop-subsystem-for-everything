@@ -26,7 +26,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, BorrowedHandle};
 use std::path::Path;
 use std::ptr::{null, null_mut};
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::OnceLock;
 use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::{
     CloseHandle, DuplicateHandle, LocalFree, DUPLICATE_SAME_ACCESS, ERROR_ACCESS_DENIED,
@@ -336,8 +336,12 @@ impl Container {
         let uses = uses::Uses::default();
         // Before it is looked for, so that nobody has the host forget it from here on.
         uses.begin_container(&Self::identity(name)?)?;
+        let this = {
+            let _turn = Turn::take()?;
+            Self::profile(name)?
+        };
         Ok(Self {
-            this: Self::profile(name)?,
+            this,
             granted,
             kernel: None,
             user: None,
@@ -357,20 +361,23 @@ impl Container {
         // The user has it made and nothing else: who uses it is this program, and what says so is open to
         // no user that a service runs programs for. It is said first, so that nobody has the host forget it.
         let mut container = Self::open(name)?;
-        let theirs = user.act(|| Self::profile(name))??;
+        let theirs = {
+            let _turn = Turn::take()?;
+            user.act(|| Self::profile(name))??
+        };
         // SAFETY: the identifier was made above, and nothing else holds it.
         unsafe { FreeSid(theirs) };
         container.user = Some(user);
         Ok(container)
     }
 
-    /// The identifier of the container `name`, which this thread's user has from now on.
+    /// The identifier of the container `name`, which this thread's user has from now on. The caller has the
+    /// turn ([`Turn`]).
+    ///
+    /// The host's call is not made for two callers at once: of one name, one of them fails, or is told that
+    /// the container is there before its folders and settings are, and a program started then is not found.
+    /// The other one may be another program ([`super::Kept`]).
     fn profile(name: &str) -> Result<PSID> {
-        // The host's call is not made for two callers at once: of one name, one of them fails, or
-        // is told that the container is there before its folders and settings are, and a program
-        // started then is not found.
-        static MAKING: Mutex<()> = Mutex::new(());
-        let _alone = MAKING.lock().unwrap_or_else(PoisonError::into_inner);
         let name = wide(name.as_ref());
         let mut this: PSID = null_mut();
         // SAFETY: the name ends with a zero and is given as the display name and the
@@ -1234,6 +1241,36 @@ unsafe fn same_list(one: *const ACL, other: *const ACL) -> bool {
 mod tests {
     use super::*;
     use windows_sys::Win32::Security::{GetTokenInformation, TokenCapabilities, TOKEN_GROUPS};
+
+    /// Whether the host has the container `name` for this user.
+    fn is_there(name: &str) -> bool {
+        use windows_sys::Win32::Security::Isolation::GetAppContainerFolderPath;
+        use windows_sys::Win32::System::Com::CoTaskMemFree;
+        let sid = wide(Container::identity(name).unwrap().as_ref());
+        let mut path = null_mut();
+        // SAFETY: the text ends with a zero, and the host's answer is freed once.
+        unsafe {
+            let found = GetAppContainerFolderPath(sid.as_ptr(), &mut path) == 0;
+            CoTaskMemFree(path.cast());
+            found
+        }
+    }
+
+    #[test]
+    fn x_fr11_a_kept_container_stays_from_one_kernel_to_the_next_and_goes_with_who_keeps_it() {
+        let name = format!("dsx.test.kept.{}", std::process::id());
+        let kept = super::super::Kept::begin(name.clone());
+        // A kernel's program begins while it is made, and ends.
+        let kernels = Container::open(&name).unwrap();
+        assert!(is_there(&name));
+        kernels.leave(&name).unwrap();
+        drop(kernels);
+        // It is kept by now, or is made once more for that.
+        drop(Container::open(&name).unwrap());
+        assert!(is_there(&name));
+        drop(kept);
+        assert!(!is_there(&name), "nobody uses it, and it is there");
+    }
 
     #[test]
     fn x_fr7_the_container_may_use_the_cameras_as_a_packaged_app_may() {

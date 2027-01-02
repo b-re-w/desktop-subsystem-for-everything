@@ -66,6 +66,41 @@ pub struct Start<'a> {
 #[cfg(windows)]
 pub type Before<'a> = &'a dyn Fn(BorrowedHandle, BorrowedHandle) -> Result<()>;
 
+/// A container that is made on a thread from the start of a service on, and kept until this goes: beside the
+/// service's own start, so that the program of a kernel finds it made, or only waits for the rest of it. A
+/// kernel that ends leaves it to the next one. What goes wrong is not said here: the kernel's program has the
+/// container made itself then, and says it.
+#[cfg(windows)]
+pub struct Kept {
+    name: String,
+    making: Option<std::thread::JoinHandle<Result<Container>>>,
+}
+
+#[cfg(windows)]
+impl Kept {
+    pub fn begin(name: String) -> Self {
+        let made = name.clone();
+        let making = std::thread::Builder::new()
+            .name("container".into())
+            .spawn(move || Container::open(&made));
+        Self {
+            name,
+            making: making.ok(),
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Kept {
+    fn drop(&mut self) {
+        let made = self.making.take().and_then(|making| making.join().ok());
+        if let Some(Ok(container)) = made {
+            // The next one finds what is left.
+            let _ = container.leave(&self.name);
+        }
+    }
+}
+
 /// A container, known to the host by its name. Programs inside it can make compartments, unless it
 /// was opened with less.
 pub struct Container(host::Container);
