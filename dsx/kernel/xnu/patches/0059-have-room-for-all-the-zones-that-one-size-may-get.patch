@@ -1,0 +1,37 @@
+Have room for all the zones that one size of types may get
+The zones of one size are written into an array on the stack for 32 of them, and only
+a build with assertions asks whether they fit. This kernel has no extensions and so
+few types that one size gets more, which were written over the end of the stack, where
+the processor's number is. As in minidarwin there is room for the whole budget now,
+and every build asks.
+
+diff --git a/osfmk/kern/kalloc.c b/osfmk/kern/kalloc.c
+index 6e19a41..de37832 100644
+--- a/osfmk/kern/kalloc.c
++++ b/osfmk/kern/kalloc.c
+@@ -1695,7 +1695,11 @@ kalloc_type_init_sig_eq(
+ }
+ 
+ #ifndef __BUILDING_XNU_LIB_UNITTEST__
+-#define KT_ZONES_FOR_SIZE_SIZE 32
++/*
++ * A kernel without its extensions has few types, and one size may get nearly all of the zones. There is room
++ * for all of them, and for the one that is shared.
++ */
++#define KT_ZONES_FOR_SIZE_SIZE (ZSECURITY_CONFIG_KT_BUDGET + 1)
+ #else /* __BUILDING_XNU_LIB_UNITTEST__ */
+ /* different init sequence in unit-test requires a bigger buffer in the kalloc zones initialization */
+ #define KT_ZONES_FOR_SIZE_SIZE 35
+@@ -1807,7 +1811,11 @@ kalloc_type_create_zones_fixed(
+ 		}
+ 
+ 		zone_carry = 0;
+-		assert(n_zones_sig + n_zones_type + 1 <= KT_ZONES_FOR_SIZE_SIZE);
++		/* Asked in every build: more would be written over the stack. */
++		if (n_zones_sig + n_zones_type + 1 > KT_ZONES_FOR_SIZE_SIZE) {
++			panic("%u zones for one size do not fit",
++			    n_zones_sig + n_zones_type);
++		}
+ 		zone_t kt_zones_for_size[KT_ZONES_FOR_SIZE_SIZE] = {};
+ 		kalloc_type_create_zone_for_size(kt_zones_for_size,
+ 		    n_zones_sig + n_zones_type, z_size);
