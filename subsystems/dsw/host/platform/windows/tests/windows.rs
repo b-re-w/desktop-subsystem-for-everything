@@ -3,7 +3,7 @@
 #![cfg(windows)]
 
 use std::sync::mpsc::{channel, Receiver};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dsw_host::windows::names::WINDOW_NAMES;
 use dsw_link::windows::{accept_manager, hear, FromManager};
@@ -151,9 +151,17 @@ fn w_fr5_a_window_of_the_guests_is_one_here_with_its_picture_and_closes_when_the
     let class: Vec<u16> = (WINDOW_NAMES.task_window_class.encode_utf16())
         .chain([0])
         .collect();
-    // SAFETY: a name that ends with a zero.
-    let here: HWND = unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) };
-    assert!(!here.is_null(), "no window is on the desktop");
+    // The program of the app's windows begins with the first one, and shows it once it has what is drawn for it.
+    let end = Instant::now() + WAITS;
+    let here: HWND = loop {
+        // SAFETY: a name that ends with a zero.
+        let here = unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) };
+        if !here.is_null() {
+            break here;
+        }
+        assert!(Instant::now() < end, "no window is on the desktop");
+        std::thread::sleep(Duration::from_millis(50));
+    };
     let mut at = windows_sys::Win32::Foundation::RECT::default();
     // SAFETY: a window of another program's, which stays as long as the guest's does, and a place for the answer.
     unsafe {

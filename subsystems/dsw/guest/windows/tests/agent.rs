@@ -6,12 +6,13 @@ use std::path::Path;
 use std::sync::mpsc::{channel, Receiver};
 use std::time::Duration;
 
-use dsw_guest_windows::pipe::hear;
+use dsw_guest_windows::pipe::{hear, tell};
 use dsx_base::background_process::{pipe, start, Console, Start};
 use dsx_guest_windows::types::envelope::Body;
 use dsx_guest_windows::types::window_call::Call;
 use dsx_guest_windows::types::WindowUpdated;
-use dsx_guest_windows::{checked, decode};
+use dsx_guest_windows::{checked, decode, encode};
+use dsx_protocol::control::RequestTaskFrame;
 use windows_sys::core::w;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW};
@@ -71,7 +72,7 @@ fn w_fr5_the_agent_tells_of_a_window_that_comes_changes_and_goes() {
         assert_ne!(AssignProcessToJobObject(job, GetCurrentProcess()), 0);
         OwnedHandle::from_raw_handle(job)
     };
-    let (hears, says_nothing) = pipe().unwrap();
+    let (hears, mut tells) = pipe().unwrap();
     let program = Path::new(env!("CARGO_BIN_EXE_dswagent"));
     let agent = start(&Start {
         program,
@@ -139,7 +140,10 @@ fn w_fr5_the_agent_tells_of_a_window_that_comes_changes_and_goes() {
         _ => None,
     };
     until(&heard, orders);
-    // Its picture is there as well, or the agent says why there is none.
+    // The host wants its picture. Where Windows draws without a processor for graphics there is none of the window alone,
+    // and the agent says where it is now, by which the host takes it from the screen.
+    let wants = Body::RequestFrame(RequestTaskFrame { task_id: id });
+    tell(&mut tells, &encode(wants)).unwrap();
     let shows = |body| match body {
         Body::MemoryFrame(frame) => (frame.display_id == id as u32).then_some(()),
         Body::GuestSays(said) => {
@@ -180,7 +184,7 @@ fn w_fr5_the_agent_tells_of_a_window_that_comes_changes_and_goes() {
         _ => None,
     };
     until(&heard, is_gone);
-    drop(says_nothing);
+    drop(tells);
     agent.kill().unwrap();
     hears.join().unwrap();
 }

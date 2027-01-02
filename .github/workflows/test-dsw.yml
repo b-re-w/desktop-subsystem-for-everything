@@ -9,8 +9,8 @@ name: DSW test
 on:
   workflow_dispatch:
     inputs:
-      only_text:
-        description: Only type into the apps of Windows by the host's input method
+      only_apps:
+        description: Only the tests that show windows on the runner's desktop
         type: boolean
         default: false
 
@@ -31,7 +31,7 @@ jobs:
   # Only this image of the runners has Windows' whole driver kit.
   driver:
     name: Build the guest's drivers
-    if: ${{ !inputs.only_text }}
+    if: ${{ !inputs.only_apps }}
     runs-on: windows-2022
     timeout-minutes: 15
     steps:
@@ -69,7 +69,7 @@ jobs:
 
   host:
     name: Test the host's side (${{ matrix.os }})
-    if: ${{ !inputs.only_text }}
+    if: ${{ !inputs.only_apps }}
     strategy:
       fail-fast: false
       matrix:
@@ -129,23 +129,6 @@ jobs:
               if (-not ($held -match "^$([regex]::Escape($file)) \d+ ")) { throw "dsw-kernel.exe has no $file for a guest" }
             }
           }
-
-      # How a window of the guest's looks comes by Windows' own capture of windows. This computer has no processor for
-      # graphics, as a guest has none. It fails where the capture is not there, so that nobody takes that for measured.
-      - name: Measure the pictures of windows
-        if: ${{ !cancelled() && matrix.os == 'windows-latest' }}
-        timeout-minutes: 15
-        run: |
-          cargo build --release --locked --manifest-path $env:MANIFEST --target ${{ matrix.target }} -p dsw-guest-picture
-          if ($LASTEXITCODE -ne 0) { throw 'the probe was not built' }
-          $probe = "subsystems/dsw/target/${{ matrix.target }}/release/dsw-picture-probe.exe"
-          $wrong = @()
-          foreach ($how in '', '--software') {
-            "=== dsw-picture-probe $how" | Tee-Object -Append .scratch/logs/pictures.txt
-            & $probe @($how | Where-Object { $_ }) *>&1 | Tee-Object -Append .scratch/logs/pictures.txt
-            if ($LASTEXITCODE -ne 0) { $wrong += "dsw-picture-probe $how ended with $LASTEXITCODE" }
-          }
-          if ($wrong) { throw ($wrong -join ', ') }
 
       # The tests look for what the workspace makes beside their own programs.
       - name: Build the workspace
@@ -217,20 +200,28 @@ jobs:
           retention-days: 7
 
   # It changes what its computer types with, so no other test runs there.
-  text:
-    name: Type into the apps of Windows
+  apps:
+    name: Show windows and type into them
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     defaults:
       run:
         shell: cmd
     steps:
       - uses: actions/checkout@v4
 
+      - name: Show a window of the guest's, and tell of one
+        timeout-minutes: 15
+        run: >-
+          cargo test --locked --no-fail-fast --manifest-path %MANIFEST% -p dsw-guest-windows -p dsw-host
+          --test agent --test windows -- --include-ignored --nocapture --test-threads=1
+
       - name: Build the service
+        if: ${{ !cancelled() }}
         run: cargo build --locked --manifest-path %MANIFEST% -p dsw-guest-text
 
       - name: Type into fields of both ways
+        if: ${{ !cancelled() }}
         timeout-minutes: 5
         run: >-
           cargo test --locked --no-fail-fast --manifest-path %MANIFEST% -p dsw-guest-text --
