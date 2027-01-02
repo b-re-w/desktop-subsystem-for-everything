@@ -18,6 +18,7 @@ public:
 	long getGMTTimeOfDay(void) APPLE_KEXT_OVERRIDE;
 	void getUTCTimeOfDay(clock_sec_t *secs, clock_nsec_t *nsecs) APPLE_KEXT_OVERRIDE;
 	int haltRestart(unsigned int type) APPLE_KEXT_OVERRIDE;
+	bool getMachineName(char *name, int maxLength) APPLE_KEXT_OVERRIDE;
 };
 
 #define super IOPlatformExpert
@@ -56,6 +57,16 @@ long
 HostedPlatform::getGMTTimeOfDay(void)
 {
 	return (long)(hosted_wall_clock() / NSEC_PER_SEC);
+}
+
+/*
+ * hw.machine, which uname and whoever builds for this machine ask: the processor, as a Mac says it. Which
+ * model it is stays unknown, as it is none of Apple's.
+ */
+bool
+HostedPlatform::getMachineName(char *name, int maxLength)
+{
+	return maxLength > 0 && strlcpy(name, "x86_64", (size_t)maxLength) < (size_t)maxLength;
 }
 
 int
