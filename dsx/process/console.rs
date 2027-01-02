@@ -11,7 +11,7 @@ use std::io::Read;
 #[cfg(windows)]
 #[path = "console.mingw.rs"]
 mod host;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
 #[path = "console.posix.rs"]
 mod host;
 

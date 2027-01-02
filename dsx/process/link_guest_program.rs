@@ -5,6 +5,7 @@
 // On Linux the program is also built static and position-independent, which is the whole
 // compile's setting rather than a link argument:
 // `cargo rustc --bin <the program> -- -C target-feature=+crt-static`.
+// The compiler takes a static program for Android as one that lies at a fixed address, so the rest of it is said here.
 
 /// Gives the program of a guest process `program` (its binary's name) its link arguments.
 fn link_guest_program(program: &str) {
@@ -26,12 +27,32 @@ fn link_guest_program(program: &str) {
         "bcryptprimitives.dll",
     ];
 
-    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
-        return;
-    }
     let argument = |argument: &str| {
         println!("cargo:rustc-link-arg-bin={program}={argument}");
     };
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") {
+        // Position-independent, with no loader and no place in its code that would have to be changed. It starts where
+        // it fills in its own addresses, which Android's C library leaves to a loader (`guest_start.android.rs`).
+        argument("-Wl,-pie,--no-dynamic-linker,-z,text");
+        argument("-Wl,-u,dsx_android_start,-e,dsx_android_start");
+        // What Android's C library asks of the processor is in the compiler's own library, which the NDK's linker
+        // program names. Without one the link itself says what is missing.
+        let linker = std::env::var_os("RUSTC_LINKER");
+        let named = linker.and_then(|linker| {
+            let asked = std::process::Command::new(linker)
+                .arg("--print-libgcc-file-name")
+                .output()
+                .ok()?;
+            String::from_utf8(asked.stdout).ok()
+        });
+        if let Some(library) = named.filter(|library| !library.trim().is_empty()) {
+            argument(library.trim());
+        }
+        return;
+    }
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
+        return;
+    }
     for library in LATER {
         argument(&format!("/DELAYLOAD:{library}"));
     }

@@ -1,6 +1,11 @@
 //! What a service gives back of its own while its guest rests. It counts this whole process, so it is
 //! alone in it.
-#![cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#![cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 
 #[test]
 fn nfr1_a_service_keeps_what_is_in_its_memory_as_it_is_put_away() {

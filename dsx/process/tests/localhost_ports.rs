@@ -1,7 +1,12 @@
 //! What the user chose for an app's port, from the service's word to the host's localhost: the
 //! rule goes over the connection the kernel's process has with the service, and real sockets of the
 //! host open and close by it.
-#![cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#![cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 
 use dsx_kernel::apart::{Done, Make};
 use dsx_kernel::datagrams::{Wanted, AGAIN};

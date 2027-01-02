@@ -442,7 +442,8 @@ impl Calls for Maps {
 
     fn move_pages(&mut self, from: u64, len: u64, to: u64) -> Result<()> {
         let errands = self.0.errands();
-        let how = libc::MREMAP_MAYMOVE | libc::MREMAP_FIXED | libc::MREMAP_DONTUNMAP;
+        let how =
+            crate::abi::MREMAP_MAYMOVE | crate::abi::MREMAP_FIXED | crate::abi::MREMAP_DONTUNMAP;
         let moves = |from, len, to| [from, len, len, how as u64, to, 0];
         if len == PAGE {
             return errands.later(libc::SYS_mremap, moves(from, len, to));

@@ -6,7 +6,10 @@
 //! itself, and can name what is off instead of a program that ended.
 #[cfg_attr(windows, path = "hypervisor.mingw.rs")]
 #[cfg_attr(target_os = "macos", path = "hypervisor.macos.rs")]
-#[cfg_attr(target_os = "linux", path = "hypervisor.linux.rs")]
+#[cfg_attr(
+    any(target_os = "linux", target_os = "android"),
+    path = "hypervisor.linux.rs"
+)]
 mod host;
 
 use std::fmt;

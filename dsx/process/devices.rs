@@ -12,10 +12,11 @@
 //! device that waits for the guest's connections, and the sound's listener that starts
 //! following which app each output plays when the guest first opens its sound. Each host's file
 //! says which of its devices serves each name (`devices.mingw.rs`, `devices.linux.rs`,
-//! `devices.macos.rs`).
+//! `devices.macos.rs`, `devices.android.rs`).
 
 #[cfg_attr(windows, path = "devices.mingw.rs")]
 #[cfg_attr(target_os = "linux", path = "devices.linux.rs")]
+#[cfg_attr(target_os = "android", path = "devices.android.rs")]
 #[cfg_attr(target_os = "macos", path = "devices.macos.rs")]
 mod host;
 

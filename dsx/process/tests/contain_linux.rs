@@ -6,7 +6,7 @@
 //! loopback or own addresses are refused at once, but for the host's resolver, while the host's
 //! programs reach its listeners there. The program is known by its own process number, and has
 //! the session of the user it runs as, also the one they begin after signing out.
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "android"))]
 
 use dsx_process::contain::Container;
 use dsx_transport::socket_path;

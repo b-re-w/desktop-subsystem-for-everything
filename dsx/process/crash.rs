@@ -19,7 +19,10 @@
 //! code the host gives it.
 
 #[cfg_attr(windows, path = "crash.mingw.rs")]
-#[cfg_attr(target_os = "linux", path = "crash.linux.rs")]
+#[cfg_attr(
+    any(target_os = "linux", target_os = "android"),
+    path = "crash.linux.rs"
+)]
 #[cfg_attr(target_os = "macos", path = "crash.macos.rs")]
 pub(crate) mod host;
 

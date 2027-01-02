@@ -10,7 +10,10 @@
 //! goes over it as it does over TCP, behind its length in two bytes.
 
 #[cfg_attr(windows, path = "names.mingw.rs")]
-#[cfg_attr(target_os = "linux", path = "names.linux.rs")]
+#[cfg_attr(
+    any(target_os = "linux", target_os = "android"),
+    path = "names.linux.rs"
+)]
 #[cfg_attr(target_os = "macos", path = "names.macos.rs")]
 mod host;
 

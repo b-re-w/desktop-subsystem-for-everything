@@ -14,7 +14,7 @@
 //!     cargo test -p dsx-process --test exec_linux -- --ignored
 //! ```
 #![cfg(all(
-    target_os = "linux",
+    any(target_os = "linux", target_os = "android"),
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 

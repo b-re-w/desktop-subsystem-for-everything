@@ -8,7 +8,10 @@
 //! carries what goes over it, so nothing waits here once the way is found.
 
 #[cfg_attr(windows, path = "proxy.mingw.rs")]
-#[cfg_attr(target_os = "linux", path = "proxy.linux.rs")]
+#[cfg_attr(
+    any(target_os = "linux", target_os = "android"),
+    path = "proxy.linux.rs"
+)]
 #[cfg_attr(target_os = "macos", path = "proxy.macos.rs")]
 mod host;
 

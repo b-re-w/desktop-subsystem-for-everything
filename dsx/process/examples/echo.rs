@@ -17,7 +17,7 @@
 //! the last one the numbers of two ports is connected to at the first, hears `calling` and then
 //! itself there, and gets `calling` as a datagram at the second.
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "android"))]
 fn main() {
     use std::process::{exit, Command};
     let mut arguments = std::env::args_os().skip(1);
@@ -42,12 +42,12 @@ fn main() {
     exit(status.code().unwrap_or(1));
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
 fn main() {
     eprintln!("only a guest on Windows or Linux reaches programs of the host here");
 }
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "android"))]
 mod network {
     use std::io::{copy, Read, Result, Write};
     use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
@@ -143,7 +143,7 @@ mod network {
             let socket = socket.as_raw_socket() as usize;
             windows_sys::Win32::Networking::WinSock::bind(socket, (&raw const at).cast(), 16)
         };
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         // SAFETY: as above.
         let bound = unsafe {
             use std::os::fd::AsRawFd;
@@ -184,7 +184,7 @@ mod network {
     }
 
     /// A TCP socket that the command does not get.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn socket() -> Result<std::os::fd::OwnedFd> {
         use std::os::fd::{FromRawFd, OwnedFd};
         // SAFETY: plain values.
@@ -273,7 +273,7 @@ mod network {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 mod echo {
     use dsx_kernel::links::Listening;
     use std::io::{ErrorKind, Read, Result, Write};

@@ -53,7 +53,7 @@ impl StreamSocket for Socket {
 
 /// The user at the other end of `stream`.
 fn user_of(stream: &UnixStream) -> io::Result<libc::uid_t> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         // SAFETY: plain data; the call fills it, and is told its size.
         let mut who: libc::ucred = unsafe { std::mem::zeroed() };
@@ -73,7 +73,7 @@ fn user_of(stream: &UnixStream) -> io::Result<libc::uid_t> {
         }
         Ok(who.uid)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     {
         let (mut user, mut group) = (0, 0);
         // SAFETY: the call writes the two numbers.
@@ -87,7 +87,7 @@ fn user_of(stream: &UnixStream) -> io::Result<libc::uid_t> {
 /// The process at the other end of `stream`.
 pub fn peer_process(stream: &UnixStream) -> io::Result<u32> {
     let fd = stream.as_raw_fd();
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         // SAFETY: zero is a valid ucred; getsockopt fills it in.
         let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
@@ -107,7 +107,7 @@ pub fn peer_process(stream: &UnixStream) -> io::Result<u32> {
         }
         Ok(cred.pid as u32)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     {
         /// `SOL_LOCAL` and `LOCAL_PEERPID`, which macOS's headers give.
         const SOL_LOCAL: libc::c_int = 0;

@@ -28,7 +28,7 @@ fn width(has: impl Fn(u64) -> bool) -> u32 {
 /// process already is there.
 fn is_an_address(at: u64) -> bool {
     let len = dsx_memory::PAGE as usize;
-    let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED_NOREPLACE;
+    let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | crate::abi::MAP_FIXED_NOREPLACE;
     // SAFETY: a new mapping with no access, where nothing of this process is.
     let made = unsafe { libc::mmap(at as *mut libc::c_void, len, libc::PROT_NONE, flags, -1, 0) };
     if made == libc::MAP_FAILED {

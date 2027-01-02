@@ -12,6 +12,7 @@ use dsx_files::file_write::replace;
 
 #[cfg_attr(windows, path = "maintenance.mingw.rs")]
 #[cfg_attr(target_os = "linux", path = "maintenance.linux.rs")]
+#[cfg_attr(target_os = "android", path = "maintenance.android.rs")]
 #[cfg_attr(target_os = "macos", path = "maintenance.macos.rs")]
 mod host;
 

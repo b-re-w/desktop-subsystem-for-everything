@@ -4,7 +4,7 @@
 
 use std::io;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[path = "process_end.linux.rs"]
 mod host;
 #[cfg(target_os = "macos")]

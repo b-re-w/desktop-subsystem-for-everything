@@ -1,7 +1,7 @@
 //! The clock that stands still while a Linux computer or a Mac sleeps.
 
 /// Linux names what runs on `CLOCK_BOOTTIME`.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 const CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC;
 /// The Mac's `CLOCK_MONOTONIC` runs on while it sleeps.
 #[cfg(target_os = "macos")]

@@ -166,7 +166,7 @@ impl Guests<ThisHost> {
                 program.display()
             )
         });
-        let list = List::first();
+        let list = pass::hosts_list();
         let filters = pass::filters(&list, THIS, BELL as u32)
             .map_err(|why| format!("a guest thread's filters cannot be made: {why}"));
         Self::with_host(ThisHost {

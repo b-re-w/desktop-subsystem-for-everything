@@ -6,7 +6,7 @@
 //! here, so this needs no hypervisor.
 #![cfg(any(
     all(
-        any(windows, target_os = "linux"),
+        any(windows, target_os = "linux", target_os = "android"),
         any(target_arch = "x86_64", target_arch = "aarch64")
     ),
     all(target_os = "macos", target_arch = "aarch64")
@@ -87,7 +87,7 @@ fn copy_for(name: &str) -> PathBuf {
 
 /// The program that the host says process `pid` runs.
 fn runs(pid: u32) -> PathBuf {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     return std::fs::read_link(format!("/proc/{pid}/exe")).unwrap();
     #[cfg(target_os = "macos")]
     {
@@ -495,7 +495,7 @@ fn fr28_a_flood_of_questions_is_refused_and_costs_the_app_that_asks_alone() {
         let [_run] = flooded.runs()[..] else {
             panic!("one run of the app's program has the questions");
         };
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         {
             assert_eq!(refused.kind(), ErrorKind::WouldBlock, "{refused}");
             let threads = std::fs::read_dir(format!("/proc/{_run}/task")).unwrap();

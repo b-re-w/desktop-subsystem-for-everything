@@ -25,6 +25,19 @@ pub(crate) fn signer() -> Box<dyn dsx_proxy::sign::Signer> {
 
 /// Whether this process keeps the guest from `_to`: never, as programs in the host's kernel refuse
 /// what goes to the host's own services.
+#[cfg(target_os = "linux")]
 pub(crate) fn refuses(_to: std::net::SocketAddr) -> bool {
     false
+}
+
+/// Whether the guest is kept from `to`, one of the host's own services, as the kernel's process keeps every other
+/// connection of the guest's. The host is asked for its addresses for this one connection.
+#[cfg(target_os = "android")]
+pub(crate) fn refuses(to: std::net::SocketAddr) -> bool {
+    use dsx_kernel::guard::{Guard, Own, Peers};
+    Guard::new(std::sync::Arc::new(Own::new(
+        dsx_kernel::networks::own_addresses,
+    )))
+    .check(to, &Peers::default())
+    .is_err()
 }

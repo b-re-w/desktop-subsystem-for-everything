@@ -13,7 +13,12 @@
 //!
 //! Without the second variable it is the kernel's program that this build made.
 #![cfg(all(
-    any(windows, target_os = "linux", target_os = "macos"),
+    any(
+        windows,
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos"
+    ),
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 
@@ -30,7 +35,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use dsx_files::bytes::Bytes;
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "android"))]
 use dsx_files::folder::Waits;
 use dsx_files::folder::{Bringing, Offered, Reconnects};
 use dsx_files::image::erofs::{About, Kind, Writer};
@@ -57,7 +62,7 @@ fn piece_of(file: u64) -> u64 {
 }
 
 /// The pieces of a file that no program here reads: some four megabytes.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 const UNREAD: std::ops::Range<u64> = 13..75;
 
 /// An EROFS with four files of three pieces each, full of [`FILLED`], and a longer one that is only there.
@@ -257,7 +262,7 @@ const WAITS: &str = "the new process is about to wait for a piece";
 
 /// A new process computes for a while, says [`WAITS`] and then waits for "slow": as it reads it, or as it
 /// touches it as its memory. Once the host ended that one the program finds nothing in its way: "slow" comes.
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "android"))]
 fn ended_program(by_touch: bool) -> Vec<u8> {
     let mut it = begun();
     let text = format!("{WAITS}\n");
@@ -451,7 +456,7 @@ fn x_fr36_a_program_whose_memory_does_not_come_gets_a_signal_and_no_other_does()
 /// The user closes a program that waits for a connection, as it reads the piece and as it has it in its memory.
 #[test]
 #[ignore = "needs a kernel image (DSX_TEST_KERNEL_IMAGE)"]
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "android"))]
 fn x_fr37_a_program_that_waits_for_a_connection_is_told_of_and_ends_when_the_user_closes_it() {
     for (name, by_touch) in [("closed-reads", false), ("closed-touches", true)] {
         AWAY.store(true, Ordering::SeqCst);
@@ -492,7 +497,7 @@ fn x_fr37_a_program_that_waits_for_a_connection_is_told_of_and_ends_when_the_use
 }
 
 /// Ends the host process below the kernel's that computed longest: the one that waits by now.
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "android"))]
 fn end_who_waits(kernel: u32) {
     // It is in the kernel by then. Before that its thread would find out by itself.
     std::thread::sleep(Duration::from_secs(1));
@@ -517,7 +522,7 @@ fn end_who_waits(kernel: u32) {
     host::end(busiest);
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 mod host {
     fn stat(process: u32) -> Option<Vec<String>> {
         let stat = std::fs::read_to_string(format!("/proc/{process}/stat")).ok()?;
@@ -606,7 +611,7 @@ mod host {
 }
 
 #[test]
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "android"))]
 #[ignore = "needs a kernel image (DSX_TEST_KERNEL_IMAGE)"]
 fn x_fr36_a_program_that_the_host_ends_as_it_reads_a_piece_leaves_nothing_in_the_way() {
     let pieces = run("ended-read", &ended_program(false), |kernel, _| {
@@ -616,7 +621,7 @@ fn x_fr36_a_program_that_the_host_ends_as_it_reads_a_piece_leaves_nothing_in_the
 }
 
 #[test]
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "android"))]
 #[ignore = "needs a kernel image (DSX_TEST_KERNEL_IMAGE)"]
 fn x_fr36_a_program_that_the_host_ends_as_it_touches_a_piece_leaves_nothing_in_the_way() {
     let pieces = run("ended-touch", &ended_program(true), |kernel, _| {
@@ -651,10 +656,10 @@ fn x_fr38_a_piece_goes_from_a_program_that_has_it_and_comes_again_as_it_was() {
 }
 
 /// A volume of this computer that is soon full, for as long as this is there.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 struct Small(PathBuf);
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 impl Small {
     fn new(name: &str) -> Self {
         let path = std::env::temp_dir().join(format!("dsx-small-{name}-{}", std::process::id()));
@@ -675,7 +680,7 @@ impl Small {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 impl Drop for Small {
     fn drop(&mut self) {
         let _ = Command::new("sudo")
@@ -691,7 +696,7 @@ impl Drop for Small {
 ///
 /// A write that fails goes to the disk itself. Linux says of one that went by the page cache of a disk only that
 /// it was not written (EIO), whatever the disk said.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn writing_program(fails: bool) -> Vec<u8> {
     const ENOSPC: i64 = 28;
     const PART: u64 = 4 * PAGE;
@@ -732,7 +737,7 @@ fn writing_program(fails: bool) -> Vec<u8> {
 
 /// Runs that program where the host's volume has room for the pieces that nobody reads, or for what it writes.
 /// Returns how often room was asked for, and whether those pieces are there still.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn write_on_a_full_volume(name: &str, are_kept: bool) -> (usize, bool) {
     let small = Small::new(name);
     let asked = Arc::new(Mutex::new(0));
@@ -767,7 +772,7 @@ fn write_on_a_full_volume(name: &str, are_kept: bool) -> (usize, bool) {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[ignore = "needs a kernel image (DSX_TEST_KERNEL_IMAGE) and `sudo` for a small volume"]
 fn x_nfr11_a_write_on_a_full_volume_has_the_room_of_what_nobody_uses() {
     let (asked, is_there) = write_on_a_full_volume("full", false);
@@ -778,7 +783,7 @@ fn x_nfr11_a_write_on_a_full_volume_has_the_room_of_what_nobody_uses() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[ignore = "needs a kernel image (DSX_TEST_KERNEL_IMAGE) and `sudo` for a small volume"]
 fn x_nfr11_a_write_on_a_full_volume_fails_when_nothing_could_go() {
     let (asked, is_there) = write_on_a_full_volume("full-kept", true);

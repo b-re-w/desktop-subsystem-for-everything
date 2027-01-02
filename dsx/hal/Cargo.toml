@@ -142,7 +142,7 @@ windows-collections = "0.3"
 # Waiting on the PDF renderer's WinRT operations.
 windows-future = "0.3"
 
-[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))'.dependencies]
 # Linux: inotify on the certificate folders.
 # macOS: the kernel's memory pressure level.
 libc = "0.2"

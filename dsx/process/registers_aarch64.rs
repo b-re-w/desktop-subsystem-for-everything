@@ -92,7 +92,7 @@ pub(crate) fn keys_reply(keys: [u64; KEY_WORDS], enabled: u64) -> Option<Reply> 
 #[cfg(any(windows, target_os = "macos"))]
 #[path = "registers_aarch64_compartment.rs"]
 mod host;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[path = "registers.linuxArm64.rs"]
 mod host;
 pub(crate) use host::*;

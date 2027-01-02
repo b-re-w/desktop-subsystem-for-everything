@@ -35,6 +35,11 @@ mod hop;
 #[path = "guest.linuxArm64.rs"]
 mod hop;
 
+// The first instructions of the program, which its link names as where it starts (link_guest_program.rs).
+#[cfg(target_os = "android")]
+#[path = "guest_start.android.rs"]
+mod first;
+
 use super::{live, Failure, FAILED};
 use crate::clock::HostClock;
 use crate::errands::{self, PAGES_LEN};
@@ -49,7 +54,7 @@ use crate::layout::{
 };
 use crate::Start;
 use dsx_memory::Room;
-use dsx_syscall::pass::{List, DESCRIPTORS_LEN};
+use dsx_syscall::pass::{hosts_list, DESCRIPTORS_LEN};
 use dsx_syscall::trap::{self, Setup};
 use dsx_syscall::Channel;
 use std::convert::Infallible;
@@ -197,7 +202,7 @@ fn taken(at: u64, len: u64) -> Op {
 /// Moves `pages` to `to`, in place of whatever is there.
 fn moved(pages: &Range<u64>, to: u64) -> Op {
     let len = pages.end - pages.start;
-    let how = (libc::MREMAP_MAYMOVE | libc::MREMAP_FIXED) as u64;
+    let how = (crate::abi::MREMAP_MAYMOVE | crate::abi::MREMAP_FIXED) as u64;
     call(libc::SYS_mremap, [pages.start, len, len, how, to, 0])
 }
 
@@ -656,7 +661,7 @@ fn place(start: Start) -> std::result::Result<i32, Failure> {
             bounce as *mut libc::c_void,
             bounce_len as usize,
             rw,
-            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED_NOREPLACE,
+            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | crate::abi::MAP_FIXED_NOREPLACE,
             -1,
             0,
         )
@@ -695,7 +700,7 @@ fn place(start: Start) -> std::result::Result<i32, Failure> {
 /// Has the process have the descriptor `from` as `to` as well.
 fn put(from: RawFd, to: RawFd) -> Result<()> {
     // SAFETY: plain values.
-    if unsafe { libc::dup3(from, to, libc::O_CLOEXEC) } < 0 {
+    if unsafe { libc::syscall(libc::SYS_dup3, from, to, libc::O_CLOEXEC) } < 0 {
         return Err(Error::last_os_error());
     }
     Ok(())
@@ -806,7 +811,7 @@ fn run(start: Start) -> std::result::Result<Infallible, Failure> {
         hands::offer(&socket, room.away())?
     };
     trap::prepare(Setup {
-        list: List::first(),
+        list: hosts_list(),
         // Not the host's function for the time, which the guest's code runs.
         host: host_at..host_at + layout.clock,
         descriptors: table_at as *const u8,

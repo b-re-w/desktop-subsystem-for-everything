@@ -27,7 +27,7 @@ fn peek(thread: u32, register: usize) -> Result<u64> {
     // The word is what the call returns, so only the error number tells a failure.
     // SAFETY: the C library's own place of the calling thread, and a request with no pointer.
     let word = unsafe {
-        *libc::__errno_location() = 0;
+        *crate::abi::errno() = 0;
         libc::ptrace(
             libc::PTRACE_PEEKUSER,
             thread as libc::pid_t,

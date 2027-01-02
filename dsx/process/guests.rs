@@ -34,7 +34,7 @@
 #[path = "guests.mingw.rs"]
 mod host;
 #[cfg(all(
-    target_os = "linux",
+    any(target_os = "linux", target_os = "android"),
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 #[path = "guests.linux.rs"]
@@ -10162,7 +10162,7 @@ mod tests {
     /// What a driver of the host's may hold is by page: whoever had the page last, its memory
     /// leaves the pool before the kernel has it back. Pages of programs that have no such driver
     /// keep their memory, as before.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     fn lfr8_a_page_a_driver_may_hold_leaves_the_pool_as_it_is_free() {
         let guests = Guests::with_host(NoHost);
@@ -10213,7 +10213,7 @@ mod tests {
     /// The mark of a held page brings the part of the table it is in, wherever the page is, and the
     /// part goes again once its pages are free. Where the host has no memory for one, the pages of
     /// the whole part leave the pool as they are free.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     fn lfr8_a_held_page_is_noted_where_the_table_was_not_there_yet() {
         let guests = Guests::with_host(NoHost);

@@ -1,6 +1,6 @@
 //! What a guest process that turned against the kernel's process can do to the memory the two share
 //! on Linux.
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "android"))]
 
 use dsx_memory::{fixed_file, Pool, PAGE, VIEW};
 use dsx_syscall::channel::Channels;

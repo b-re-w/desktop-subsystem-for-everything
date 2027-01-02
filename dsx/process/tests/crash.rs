@@ -2,7 +2,7 @@
 //! down what it was doing.
 #![cfg(all(
     any(target_arch = "x86_64", target_arch = "aarch64"),
-    any(windows, target_os = "linux")
+    any(windows, target_os = "linux", target_os = "android")
 ))]
 
 use dsx_process::contain::{Contained, Container};
@@ -247,7 +247,7 @@ fn fr21_nfr5_a_panicked_kernels_process_waits_until_its_stacks_are_written() {
 #[test]
 fn fr21_nfr5_a_fault_of_the_hosts_code_that_the_kernel_called_is_written_down() {
     let (fallen, dump) = written("called", print_nothing());
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         assert_eq!(fallen.code, 128 + libc::SIGSEGV as u32);
         drop(dump);

@@ -108,10 +108,10 @@ pub(crate) fn tagged_call(_on: bool) -> Option<dsx_syscall::Call> {
 mod compartment;
 #[cfg(windows)]
 pub(crate) use compartment::*;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[path = "registers.linuxX64.rs"]
 mod host;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) use host::*;
 
 const _: () = assert!(x86_64::USER_START % dsx_memory::PAGE == 0);

@@ -1,6 +1,6 @@
 //! The container's folder for the kernel's memory on Linux: there with a device whose driver uses
 //! programs' memory by its address, and only then.
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "android"))]
 
 use dsx_memory::{Pool, PAGE, VIEW};
 use dsx_process::contain::{Container, KERNEL_MEMORY};

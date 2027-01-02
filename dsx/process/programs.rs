@@ -54,7 +54,7 @@ fn run(program: &Kernel<'_>, arguments: Vec<OsString>, test_words: &str) -> ! {
     #[cfg(any(
         all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
         all(
-            target_os = "linux",
+            any(target_os = "linux", target_os = "android"),
             any(target_arch = "x86_64", target_arch = "aarch64")
         ),
         all(target_os = "macos", target_arch = "aarch64")
@@ -63,7 +63,7 @@ fn run(program: &Kernel<'_>, arguments: Vec<OsString>, test_words: &str) -> ! {
     #[cfg(not(any(
         all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
         all(
-            target_os = "linux",
+            any(target_os = "linux", target_os = "android"),
             any(target_arch = "x86_64", target_arch = "aarch64")
         ),
         all(target_os = "macos", target_arch = "aarch64")
@@ -115,7 +115,7 @@ pub fn guest() -> i32 {
     #[cfg(any(
         all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
         all(
-            target_os = "linux",
+            any(target_os = "linux", target_os = "android"),
             any(target_arch = "x86_64", target_arch = "aarch64")
         ),
         all(target_os = "macos", target_arch = "aarch64")
@@ -134,7 +134,7 @@ pub fn guest() -> i32 {
     #[cfg(not(any(
         all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
         all(
-            target_os = "linux",
+            any(target_os = "linux", target_os = "android"),
             any(target_arch = "x86_64", target_arch = "aarch64")
         ),
         all(target_os = "macos", target_arch = "aarch64")
@@ -148,7 +148,7 @@ pub fn guest() -> i32 {
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
     all(
-        target_os = "linux",
+        any(target_os = "linux", target_os = "android"),
         any(target_arch = "x86_64", target_arch = "aarch64")
     ),
     all(target_os = "macos", target_arch = "aarch64")

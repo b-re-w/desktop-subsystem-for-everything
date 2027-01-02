@@ -279,13 +279,13 @@ impl Drop for Stopped {
 
 fn stop(task: libc::pid_t) -> Option<Registers> {
     // SAFETY: plain values.
-    if unsafe { libc::ptrace(libc::PTRACE_SEIZE as _, task, 0usize, 0usize) } != 0 {
+    if unsafe { libc::ptrace(crate::abi::PTRACE_SEIZE as _, task, 0usize, 0usize) } != 0 {
         return None;
     }
     let mut status = 0;
     // SAFETY: the thread is traced by this one, and the word is this frame's.
     let stopped = unsafe {
-        libc::ptrace(libc::PTRACE_INTERRUPT as _, task, 0usize, 0usize) == 0
+        libc::ptrace(crate::abi::PTRACE_INTERRUPT as _, task, 0usize, 0usize) == 0
             && libc::waitpid(task, &mut status, libc::__WALL) == task
             && libc::WIFSTOPPED(status)
     };

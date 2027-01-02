@@ -79,7 +79,7 @@ pub(crate) fn makes_usual_threads() -> Result<()> {
     const RESET_ON_FORK: libc::c_int = 0x4000_0000;
     // The rest of the thread's own stays.
     let usual = libc::sched_param { sched_priority: 0 };
-    let how = libc::SCHED_OTHER | RESET_ON_FORK;
+    let how = crate::abi::SCHED_OTHER | RESET_ON_FORK;
     // SAFETY: the structure lives for the call, which is about the calling thread.
     match unsafe { libc::syscall(libc::SYS_sched_setscheduler, 0, how, &usual) } {
         0 => Ok(()),
@@ -167,9 +167,9 @@ fn thread_as(
     let nice = match nice {
         Some(nice) => nice,
         None => unsafe {
-            *libc::__errno_location() = 0;
+            *crate::abi::errno() = 0;
             let now = libc::getpriority(libc::PRIO_PROCESS, thread as libc::id_t);
-            if now == -1 && *libc::__errno_location() != 0 {
+            if now == -1 && *crate::abi::errno() != 0 {
                 return Err(Error::last_os_error());
             }
             now
@@ -177,7 +177,7 @@ fn thread_as(
     };
     let mut attributes = SchedAttr {
         size: size_of::<SchedAttr>() as u32,
-        policy: libc::SCHED_OTHER as u32,
+        policy: crate::abi::SCHED_OTHER as u32,
         flags: UTIL_CLAMP_MAX | flags,
         nice,
         priority: 0,

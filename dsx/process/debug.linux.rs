@@ -172,9 +172,9 @@ fn trace(request: libc::c_uint, thread: u32, address: usize, data: usize) -> Res
 /// it cannot go any more, and nothing is done to one it refuses. Only plain calls: it runs in a
 /// child of fork too.
 fn stopped(thread: u32, ask: &Ask, is_it: impl FnOnce() -> Result<()>) -> Result<u64> {
-    trace(libc::PTRACE_SEIZE as _, thread, 0, 0)?;
+    trace(crate::abi::PTRACE_SEIZE as _, thread, 0, 0)?;
     let answer = is_it()
-        .and_then(|()| trace(libc::PTRACE_INTERRUPT as _, thread, 0, 0))
+        .and_then(|()| trace(crate::abi::PTRACE_INTERRUPT as _, thread, 0, 0))
         .and_then(|()| wait_stopped(thread))
         .and_then(|()| cpu::asked(thread, ask));
     match trace(libc::PTRACE_DETACH as _, thread, 0, 0) {

@@ -9,6 +9,7 @@
 
 #[cfg_attr(windows, path = "contain.mingw.rs")]
 #[cfg_attr(target_os = "linux", path = "contain.linux.rs")]
+#[cfg_attr(target_os = "android", path = "contain.android.rs")]
 #[cfg_attr(target_os = "macos", path = "contain.macos.rs")]
 pub(crate) mod host;
 #[cfg(target_os = "linux")]
@@ -181,7 +182,7 @@ impl Container {
     /// Lets programs inside connect to the host's program at the Unix socket `place`. To be let into
     /// a folder is not to be let connect there on macOS, and on Linux the socket is not there at all
     /// before. A named pipe of Windows says itself which container it lets in.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
     pub fn admit_connecting(&self, place: &Path) -> Result<()> {
         self.0.admit_connecting(place)
     }

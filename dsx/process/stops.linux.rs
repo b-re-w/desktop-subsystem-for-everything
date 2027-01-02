@@ -76,9 +76,9 @@ extern "C" fn child(signal: libc::c_int, info: *mut libc::siginfo_t, context: *m
     let one = 1u64;
     // SAFETY: eight bytes of this frame's; the number is the thread's own to read and write.
     unsafe {
-        let error = *libc::__errno_location();
+        let error = *crate::abi::errno();
         libc::write(bell, std::ptr::from_ref(&one).cast(), 8);
-        *libc::__errno_location() = error;
+        *crate::abi::errno() = error;
     }
     let Some(before) = BEFORE.get() else {
         return;

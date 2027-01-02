@@ -227,10 +227,16 @@ pub fn name_arguments(names: &Names) -> Vec<String> {
 
 /// Whether programs in the container see files of its own, so that each of the host's is shown
 /// there: a mount namespace.
+#[cfg(target_os = "linux")]
 pub const OWN_FILES: bool = true;
+#[cfg(target_os = "android")]
+pub use crate::contain::host::OWN_FILES;
 
 /// The folder of the container for the kernel's memory, where a device's driver uses it.
+#[cfg(target_os = "linux")]
 pub const KERNEL_MEMORY: Option<&str> = Some(crate::contain::KERNEL_MEMORY);
+#[cfg(target_os = "android")]
+pub use crate::contain::host::KERNEL_MEMORY;
 
 /// The folder the devices read in the container: the apps' icons. The services' sockets are
 /// the container's own to show ([`Container`]).
@@ -255,8 +261,11 @@ pub fn let_connect(container: &Container, places: &[&str]) -> std::io::Result<()
 
 /// The container has the host itself keep the guest's connections and datagrams from the host's own
 /// services. The programs of the host's kernel that do it do not see an echo request, which this
-/// process keeps there.
+/// process keeps there. Android's sandbox keeps an app from none of them, so there it is all this process's.
 pub fn keeps() -> Option<dsx_kernel::guard::Keeps> {
+    #[cfg(target_os = "android")]
+    return crate::contain::host::KEEPS;
+    #[cfg(target_os = "linux")]
     crate::contain::contained().then_some(dsx_kernel::guard::Keeps::Echoes(
         dsx_kernel::networks::own_addresses,
     ))

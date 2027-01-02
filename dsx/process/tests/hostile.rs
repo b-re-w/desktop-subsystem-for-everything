@@ -7,7 +7,7 @@
 #![cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
     all(
-        target_os = "linux",
+        any(target_os = "linux", target_os = "android"),
         any(target_arch = "x86_64", target_arch = "aarch64")
     ),
     all(target_os = "macos", target_arch = "aarch64")
@@ -21,7 +21,7 @@ use dsx_kernel::spaces::{
 use dsx_kernel::waits::{noting_in, told, Wait};
 use dsx_memory::{Access, Change, Changes, Pool, PAGE, VIEW};
 use dsx_process::guests::{Begins, Guests, Handing, Host, Process};
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 use dsx_process::kernel::Watch;
 use dsx_process::kernel::{socket_in, Asked, Control, Controls};
 use dsx_process::named::Program;
@@ -38,13 +38,13 @@ const SOON: Duration = Duration::from_secs(20);
 
 /// The end of a process, watched: its channel is closed then. On this host the kernel's side
 /// hears of it with everything else it waits for, and only together with a whole guest process.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 struct Watch {
     child: Arc<Mutex<Child>>,
     ended: std::thread::JoinHandle<std::io::Result<std::process::ExitStatus>>,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 impl Watch {
     fn start(child: Child, channels: &[&Arc<Channel>], _asked: &Asked) -> std::io::Result<Self> {
         let channels: Vec<Arc<Channel>> = channels.iter().map(|&it| it.clone()).collect();
@@ -1222,7 +1222,7 @@ fn fr44_a_page_freed_while_its_process_closes_is_handed_out_again_only_once_it_c
 
 /// A page that a driver of the host's may hold is free only once its process let go of it, and
 /// whoever wants a claim on it meanwhile does not wait for that process.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
 fn nfr5_a_held_page_waits_for_its_process_without_a_claim() {
     const FREED: u64 = 16 * PAGE;
@@ -1847,7 +1847,7 @@ fn nfr5_a_new_thread_waits_until_enough_old_ones_have_left() {
 /// A signal's frame needs the thread's extended state twice, going in and coming back. A process
 /// that was given a piece of the kernel's memory for it would have to apply that change, which the
 /// thread here answers wrongly, and would see what else the piece holds.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 #[test]
 fn nfr4_a_threads_extended_state_changes_nothing_of_its_processs_memory() {
     const AREA: u64 = 32 * PAGE;

@@ -67,10 +67,13 @@
 //! - [`Start`]: what the kernel's process hands a guest process when it starts it.
 //! - [`tie`]: a guest process's life, tied to the kernel's process.
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[path = "abi.linux.rs"]
+mod abi;
 pub mod above;
 #[cfg(any(
     all(
-        any(windows, target_os = "linux"),
+        any(windows, target_os = "linux", target_os = "android"),
         any(target_arch = "x86_64", target_arch = "aarch64")
     ),
     all(target_os = "macos", target_arch = "aarch64")
@@ -79,14 +82,14 @@ pub mod admissions;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
     all(
-        target_os = "linux",
+        any(target_os = "linux", target_os = "android"),
         any(target_arch = "x86_64", target_arch = "aarch64")
     ),
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 pub mod ahead;
 #[cfg(all(
-    target_os = "linux",
+    any(target_os = "linux", target_os = "android"),
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 #[path = "alarms.linux.rs"]
@@ -94,7 +97,7 @@ mod alarms;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
     all(
-        target_os = "linux",
+        any(target_os = "linux", target_os = "android"),
         any(target_arch = "x86_64", target_arch = "aarch64")
     ),
     all(target_os = "macos", target_arch = "aarch64")
@@ -113,80 +116,115 @@ pub mod child;
 #[path = "child.macos.rs"]
 pub mod child;
 #[cfg(all(
-    target_os = "linux",
+    any(target_os = "linux", target_os = "android"),
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 #[path = "clock.linux.rs"]
 mod clock;
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 mod cold;
 pub mod console;
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 pub mod contain;
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 pub mod crash;
 #[cfg(all(
-    target_os = "linux",
+    any(target_os = "linux", target_os = "android"),
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
+// What the program that starts a container does for it from outside is not needed on Android.
+#[cfg_attr(target_os = "android", allow(dead_code))]
 #[path = "debug.linux.rs"]
 pub(crate) mod debug;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
     target_os = "linux",
+    target_os = "android",
     target_os = "macos"
 ))]
 pub mod devices;
 #[cfg(windows)]
 #[path = "echoes.mingw.rs"]
 pub mod echoes;
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 pub mod ended;
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 pub mod ending;
 #[cfg(windows)]
 #[path = "endings.mingw.rs"]
 pub mod endings;
 #[cfg(all(
-    target_os = "linux",
+    any(target_os = "linux", target_os = "android"),
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 #[path = "errands.linux.rs"]
 pub mod errands;
 pub mod exit_code;
-#[cfg(all(target_os = "linux", feature = "compartment-on-linux"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    feature = "compartment-on-linux"
+))]
 #[path = "first_to_go.linux.rs"]
 pub mod first_to_go;
 pub mod follower;
 #[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
 #[path = "follows.mingw.rs"]
 pub mod follows;
-#[cfg(all(target_os = "linux", feature = "compartment-on-linux"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    feature = "compartment-on-linux"
+))]
 #[path = "group.linux.rs"]
 pub mod group;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
     target_os = "linux",
+    target_os = "android",
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 pub mod guest;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
     all(
-        target_os = "linux",
+        any(target_os = "linux", target_os = "android"),
         any(target_arch = "x86_64", target_arch = "aarch64")
     ),
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 pub mod guests;
 #[cfg(all(
-    target_os = "linux",
+    any(target_os = "linux", target_os = "android"),
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 #[path = "handover.linux.rs"]
 mod handover;
 #[cfg(all(
-    target_os = "linux",
+    any(target_os = "linux", target_os = "android"),
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 #[path = "hands.linux.rs"]
@@ -196,12 +234,17 @@ mod hands;
 mod heap_sites;
 #[cfg(any(windows, test))]
 mod held;
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 pub mod hypervisor;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
     all(
-        target_os = "linux",
+        any(target_os = "linux", target_os = "android"),
         any(target_arch = "x86_64", target_arch = "aarch64")
     ),
     all(target_os = "macos", target_arch = "aarch64")
@@ -212,11 +255,16 @@ mod input;
 #[cfg(any(windows, all(target_os = "macos", target_arch = "aarch64"), test))]
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 mod inputs;
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 pub mod kernel;
 #[cfg(any(
     all(
-        any(windows, target_os = "linux"),
+        any(windows, target_os = "linux", target_os = "android"),
         any(target_arch = "x86_64", target_arch = "aarch64")
     ),
     all(target_os = "macos", target_arch = "aarch64")
@@ -227,10 +275,18 @@ mod kernel_main;
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 mod kernel_place;
-#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    target_arch = "aarch64"
+))]
 #[path = "keys.linuxArm64.rs"]
 pub mod keys;
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 pub mod last_lines;
 pub mod layout;
 #[cfg(windows)]
@@ -239,20 +295,31 @@ mod limits;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
     target_os = "linux",
+    target_os = "android",
     target_os = "macos"
 ))]
 pub mod link_listener;
 #[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
 #[path = "localhost.mingw.rs"]
 pub mod localhost;
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 pub mod localhost_ports;
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 pub mod maintenance;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
     all(
-        target_os = "linux",
+        any(target_os = "linux", target_os = "android"),
         any(target_arch = "x86_64", target_arch = "aarch64")
     ),
     all(target_os = "macos", target_arch = "aarch64")
@@ -261,28 +328,43 @@ pub mod named;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
     all(
-        target_os = "linux",
+        any(target_os = "linux", target_os = "android"),
         any(target_arch = "x86_64", target_arch = "aarch64")
     ),
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 mod names;
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 pub mod orders;
 #[cfg(any(windows, test))]
 mod pieces;
 #[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
 #[path = "pipe.mingw.rs"]
 pub mod pipe;
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 pub mod priority;
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 pub mod process_end;
 pub mod programs;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
     all(
-        target_os = "linux",
+        any(target_os = "linux", target_os = "android"),
         any(target_arch = "x86_64", target_arch = "aarch64")
     ),
     all(target_os = "macos", target_arch = "aarch64")
@@ -291,11 +373,19 @@ mod proxy;
 #[cfg(windows)]
 #[path = "pseudo_console.mingw.rs"]
 pub mod pseudo_console;
-#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+#[cfg(all(
+    any(windows, target_os = "linux", target_os = "android"),
+    target_arch = "x86_64"
+))]
 #[path = "registers_x86_64.rs"]
 mod registers;
 #[cfg(all(
-    any(windows, target_os = "linux", target_os = "macos"),
+    any(
+        windows,
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos"
+    ),
     target_arch = "aarch64"
 ))]
 #[path = "registers_aarch64.rs"]
@@ -306,13 +396,23 @@ mod relay;
 #[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
 #[path = "service_pipe.mingw.rs"]
 mod service_pipe;
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 pub mod service_rest;
 #[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
 #[path = "service_start.mingw.rs"]
 pub mod service_start;
 pub mod session;
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 pub mod shell_client;
 #[cfg(windows)]
 pub mod sign;
@@ -325,7 +425,7 @@ mod socket;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
     all(
-        target_os = "linux",
+        any(target_os = "linux", target_os = "android"),
         any(target_arch = "x86_64", target_arch = "aarch64")
     ),
     all(target_os = "macos", target_arch = "aarch64")
@@ -335,7 +435,7 @@ mod spent_running;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
     all(
-        target_os = "linux",
+        any(target_os = "linux", target_os = "android"),
         any(target_arch = "x86_64", target_arch = "aarch64")
     ),
     all(target_os = "macos", target_arch = "aarch64")
@@ -347,14 +447,14 @@ mod spent_since;
 ))]
 mod stack;
 #[cfg(all(
-    target_os = "linux",
+    any(target_os = "linux", target_os = "android"),
     target_arch = "x86_64",
     feature = "compartment-on-linux"
 ))]
 #[path = "stand_in.linuxX64.rs"]
 pub mod stand_in;
 #[cfg(all(
-    target_os = "linux",
+    any(target_os = "linux", target_os = "android"),
     any(target_arch = "x86_64", target_arch = "aarch64"),
     feature = "settle-dump"
 ))]
@@ -362,7 +462,7 @@ pub mod stand_in;
 mod standing;
 mod start;
 #[cfg(all(
-    target_os = "linux",
+    any(target_os = "linux", target_os = "android"),
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 #[path = "stops.linux.rs"]

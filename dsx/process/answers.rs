@@ -21,13 +21,16 @@
 //! host refuses it is in the host's file.
 
 #[cfg_attr(windows, path = "answers.mingw.rs")]
-#[cfg_attr(target_os = "linux", path = "answers.linux.rs")]
+#[cfg_attr(
+    any(target_os = "linux", target_os = "android"),
+    path = "answers.linux.rs"
+)]
 #[cfg_attr(target_os = "macos", path = "answers.macos.rs")]
 mod host;
 
 #[cfg(target_os = "macos")]
 pub(crate) use host::hand_over;
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", target_os = "android", windows))]
 pub(crate) use host::handle;
 
 use crate::above::Above;

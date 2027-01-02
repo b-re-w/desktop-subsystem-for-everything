@@ -16,7 +16,7 @@ pub mod wire;
 #[cfg(windows)]
 #[path = "host.mingw.rs"]
 pub mod host;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[path = "host.linux.rs"]
 pub mod host;
 #[cfg(target_os = "macos")]

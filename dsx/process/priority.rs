@@ -12,14 +12,20 @@
 pub use dsx_kernel::spaces::State;
 
 #[cfg_attr(windows, path = "priority.mingw.rs")]
-#[cfg_attr(target_os = "linux", path = "priority.linux.rs")]
+#[cfg_attr(
+    any(target_os = "linux", target_os = "android"),
+    path = "priority.linux.rs"
+)]
 #[cfg_attr(target_os = "macos", path = "priority.macos.rs")]
 mod host;
 
-#[cfg(all(target_os = "linux", feature = "compartment-on-linux"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    feature = "compartment-on-linux"
+))]
 pub(crate) use host::values;
 pub(crate) use host::{give, own};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) use host::{give_thread, give_worker, makes_usual_threads};
 #[cfg(windows)]
 pub(crate) use host::{low, Ahead};
