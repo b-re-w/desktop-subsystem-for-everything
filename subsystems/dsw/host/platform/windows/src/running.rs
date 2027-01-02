@@ -33,6 +33,15 @@ fn account_name() -> Result<String, String> {
     Ok(name.trim().to_owned())
 }
 
+/// Names more words for the kernel's process, each in a line of its own, for whoever measures a start or looks into one.
+const MORE: &str = "DSW_KERNEL_WORDS";
+
+fn more_words() -> Vec<String> {
+    let words = std::env::var(MORE).unwrap_or_default();
+    let words = words.lines().filter(|word| !word.is_empty());
+    words.map(str::to_owned).collect()
+}
+
 /// Starts the kernel's process, and returns when it waits for programs.
 fn start_guest() -> Result<(), String> {
     let name = account_name()?;
@@ -45,6 +54,7 @@ fn start_guest() -> Result<(), String> {
     let says = File::create(&log).map_err(failed)?;
     let (told, tells) = pipe().map_err(|why| why.to_string())?;
     let words = ["--serve", "--account", &name].map(str::to_owned);
+    let words: Vec<String> = words.into_iter().chain(more_words()).collect();
     let begins = Start {
         program: &program,
         line: &command_line(&program.to_string_lossy(), &words),
