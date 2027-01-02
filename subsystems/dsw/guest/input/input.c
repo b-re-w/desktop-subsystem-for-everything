@@ -442,9 +442,11 @@ Hear(_In_ PDEVICE_OBJECT Device, _In_opt_ PCM_RESOURCE_LIST Resources)
     if (DswAskInput(ASK_READY, given[0]->u.Interrupt.Vector, 0, NULL) != 0) {
         return STATUS_NO_SUCH_DEVICE;
     }
-    /* Without this one the input works, and programs hear nothing of the host. */
-    status = given[1] == NULL ? STATUS_DEVICE_CONFIGURATION_ERROR
-                              : Connect(Device, given[1], MessageInterrupt, &input->Interrupts[1]);
+    /* Without this one the input works, and programs hear nothing of the host. The disk's driver counts on whoever hears it
+     * to tell it, so nobody hears it where that cannot be. */
+    status = given[1] == NULL || input->Message == NULL
+                 ? STATUS_DEVICE_CONFIGURATION_ERROR
+                 : Connect(Device, given[1], MessageInterrupt, &input->Interrupts[1]);
     Told(STEP_MESSAGES, (ULONG)status);
     if (!NT_SUCCESS(status)) {
         input->Interrupts[1] = NULL;
@@ -479,6 +481,10 @@ End(_In_ PDEVICE_OBJECT Device)
     }
     if (had) {
         KeFlushQueuedDpcs();
+        /* What the disk was asked for and is done now: no interrupt tells of it any more. */
+        if (input->Message != NULL) {
+            ExNotifyCallback(input->Message, NULL, NULL);
+        }
     }
     while ((irp = IoCsqRemoveNextIrp(&input->Queue, NULL)) != NULL) {
         (VOID)Complete(irp, STATUS_CANCELLED, 0);

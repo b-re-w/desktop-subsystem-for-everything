@@ -256,6 +256,230 @@ pub fn starts() -> Vec<u8> {
     unsafe { std::slice::from_raw_parts(begin, end.offset_from(begin) as usize) }.to_vec()
 }
 
+/// How often an interrupt goes round all processors of the kernel of [`together`].
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+pub const ROUNDS: u32 = 100;
+
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+std::arch::global_asm!(
+    ".globl dsw_nt_together",
+    ".globl dsw_nt_together_end",
+    // What is kept in the data: the tables of segments and gates at 0x300 and 0x310, how many processors there are at
+    // 0x320, how many of the others began, how often one was interrupted, and at 0x330 a bit for each that was.
+    ".balign 16",
+    "dsw_nt_together:",
+    "lea r12, [rip + dsw_nt_together]",
+    "add r12, 0x1000",
+    // A page of the stack that nothing uses is led to one place of memory after the other, by the way on which the
+    // tables lead to themselves.
+    "mov rbx, rsp",
+    "and rbx, -4096",
+    "sub rbx, 0x2000",
+    "mov rax, rbx",
+    "shl rax, 16",
+    "shr rax, 25",
+    "movabs r13, 0xFFFFF68000000000",
+    "add r13, rax",
+    // Tables of its own in the first MiB, which is free for this. They have the kernel's addresses, and from the address
+    // 0 on and from 1 << 39 on the first 2 MiB of memory and behind them the interrupt controller.
+    "mov qword ptr [r13], 0xB003",
+    "invlpg [rbx]",
+    "mov qword ptr [rbx], 0x83",
+    "mov eax, 0xFEE0009B",
+    "mov [rbx + 8], rax",
+    "mov qword ptr [r13], 0xA003",
+    "invlpg [rbx]",
+    "mov qword ptr [rbx], 0xB003",
+    "mov qword ptr [r13], 0x9003",
+    "invlpg [rbx]",
+    "movabs rsi, 0xFFFFF6FB7DBED000",
+    "mov rdi, rbx",
+    "mov ecx, 512",
+    "cld",
+    "rep movsq",
+    "mov qword ptr [rbx], 0xA003",
+    "mov qword ptr [rbx + 8], 0xA003",
+    // Where the others begin: the page 8.
+    "mov qword ptr [r13], 0x8003",
+    "invlpg [rbx]",
+    "lea rsi, [rip + 20f]",
+    "mov rdi, rbx",
+    "mov ecx, 0x100",
+    "rep movsb",
+    "lea rax, [rip + 30f]",
+    "mov [rbx + 0xC0], rax",
+    "mov eax, 0x9000",
+    "mov cr3, rax",
+    "sgdt [r12 + 0x300]",
+    "sidt [r12 + 0x310]",
+    // The gate of the interrupt 0x40.
+    "mov rdi, [r12 + 0x312]",
+    "add rdi, 0x400",
+    "lea rax, [rip + 40f]",
+    "mov [rdi], ax",
+    "mov word ptr [rdi + 2], 0x10",
+    "mov word ptr [rdi + 4], 0x8E00",
+    "shr rax, 16",
+    "mov [rdi + 6], ax",
+    "shr rax, 16",
+    "mov [rdi + 8], rax",
+    "movabs r15, 0x8000200000",
+    "mov dword ptr [r15 + 0xF0], 0x1FF",
+    // How many there are, as the processor says it.
+    "mov eax, 0xB",
+    "mov ecx, 1",
+    "cpuid",
+    "mov [r12 + 0x320], ebx",
+    // All but this one are to be as new, and to begin at that page.
+    "mov dword ptr [r15 + 0x300], 0xC4500",
+    "mov dword ptr [r15 + 0x300], 0xC4608",
+    "2:",
+    "pause",
+    "mov eax, [r12 + 0x324]",
+    "inc eax",
+    "cmp eax, [r12 + 0x320]",
+    "jne 2b",
+    // An interrupt goes round: each has the next one have it.
+    "mov ebx, [r12 + 0x320]",
+    "imul ebx, ebx, {ROUNDS}",
+    "call 50f",
+    "3:",
+    "cli",
+    "cmp [r12 + 0x328], ebx",
+    "jae 4f",
+    "sti",
+    "hlt",
+    "jmp 3b",
+    "4:",
+    "mov rax, [r12 + 0x330]",
+    "shl rax, 32",
+    "mov ecx, [r12 + 0x324]",
+    "lea rax, [rax + rcx + 1]",
+    "out 0xF4, al",
+    "5:",
+    "hlt",
+    "jmp 5b",
+    // One of the others with 16 bits, at 0x8000: with these tables it is one of 64 bits at once.
+    ".balign 16",
+    ".code16",
+    "20:",
+    "cli",
+    "mov ax, cs",
+    "mov ds, ax",
+    // `lgdt [0xA0]`
+    ".byte 0x0F, 0x01, 0x16, 0xA0, 0x00",
+    "mov eax, 0x620",
+    "mov cr4, eax",
+    "mov eax, 0x9000",
+    "mov cr3, eax",
+    "mov ecx, 0xC0000080",
+    "mov eax, 0x901",
+    "xor edx, edx",
+    "wrmsr",
+    "mov eax, 0x80050033",
+    "mov cr0, eax",
+    // To 0x8060, with the segment 8.
+    ".byte 0x66, 0xEA",
+    ".long 0x8060",
+    ".word 8",
+    ".org 20b + 0x60, 0xCC",
+    ".code64",
+    "mov eax, 0x10",
+    "mov ss, ax",
+    "mov ds, ax",
+    "mov es, ax",
+    "mov rax, [0x80C0]",
+    "jmp rax",
+    ".org 20b + 0x80, 0xCC",
+    ".quad 0, 0x00209B0000000000, 0x00CF93000000FFFF, 0",
+    // Its last byte, and where it is.
+    ".word 23",
+    ".long 0x8080",
+    ".org 20b + 0x100, 0",
+    // It goes on here, at the kernel's addresses, with the kernel's segments and gates and a stack of its own.
+    "30:",
+    "lea r12, [rip + dsw_nt_together]",
+    "add r12, 0x1000",
+    "movabs r15, 0x8000200000",
+    "mov eax, [r15 + 0x20]",
+    "shr eax, 24",
+    "shl eax, 12",
+    "movabs rsp, 0x8000010000",
+    "add rsp, rax",
+    "lgdt [r12 + 0x300]",
+    "lidt [r12 + 0x310]",
+    "push 0x10",
+    "lea rax, [rip + 31f]",
+    "push rax",
+    "retfq",
+    "31:",
+    "mov eax, 0x18",
+    "mov ss, ax",
+    "mov dword ptr [r15 + 0xF0], 0x1FF",
+    "lock inc dword ptr [r12 + 0x324]",
+    "32:",
+    "sti",
+    "hlt",
+    "jmp 32b",
+    // The interrupt.
+    ".balign 16",
+    "40:",
+    "push rax",
+    "push rcx",
+    "push r12",
+    "push r15",
+    "lea r12, [rip + dsw_nt_together]",
+    "add r12, 0x1000",
+    "movabs r15, 0x8000200000",
+    "mov eax, [r15 + 0x20]",
+    "shr eax, 24",
+    "lock bts [r12 + 0x330], rax",
+    "mov eax, 1",
+    "lock xadd [r12 + 0x328], eax",
+    "inc eax",
+    "mov dword ptr [r15 + 0xB0], 0",
+    "mov ecx, [r12 + 0x320]",
+    "imul ecx, ecx, {ROUNDS}",
+    "cmp eax, ecx",
+    "jae 41f",
+    "call 50f",
+    "41:",
+    "pop r15",
+    "pop r12",
+    "pop rcx",
+    "pop rax",
+    "iretq",
+    // Has the next processor be interrupted, and behind the last one the first.
+    "50:",
+    "mov eax, [r15 + 0x20]",
+    "shr eax, 24",
+    "inc eax",
+    "xor ecx, ecx",
+    "cmp eax, [r12 + 0x320]",
+    "cmove eax, ecx",
+    "shl eax, 24",
+    "mov [r15 + 0x310], eax",
+    "mov dword ptr [r15 + 0x300], 0x4040",
+    "ret",
+    "dsw_nt_together_end:",
+    ROUNDS = const ROUNDS,
+);
+
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+extern "C" {
+    static dsw_nt_together: u8;
+    static dsw_nt_together_end: u8;
+}
+
+/// The code of a kernel that has all processors begin and an interrupt go round them [`ROUNDS`] times. It ends with how many
+/// they are in the lower half, and with a bit for each that was interrupted in the upper one.
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+pub fn together() -> Vec<u8> {
+    let (begin, end) = (&raw const dsw_nt_together, &raw const dsw_nt_together_end);
+    // SAFETY: two labels of one piece of code, which is never written.
+    unsafe { std::slice::from_raw_parts(begin, end.offset_from(begin) as usize) }.to_vec()
+}
+
 /// Writes a whole system whose kernel has the code `code` into `folder`, as one is installed. Where the kernel's file of
 /// symbols is.
 pub fn install(folder: &Path, code: Vec<u8>) -> std::io::Result<PathBuf> {

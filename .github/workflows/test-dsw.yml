@@ -180,10 +180,21 @@ jobs:
           --include-ignored --nocapture --test-threads=1 bare:: shown_file::
           > .scratch\logs\core.txt 2>&1
 
+      # These are among the tests above as well. Here they stand alone, with what each says.
+      - name: Have several processors begin, and read while the guest goes on
+        if: ${{ !cancelled() && startsWith(matrix.target, 'x86_64') }}
+        timeout-minutes: 5
+        shell: cmd
+        run: >-
+          cargo test --locked --no-fail-fast --target ${{ matrix.target }} --manifest-path %MANIFEST%
+          -p dsw-nt -p dsw-host-kernel --
+          --include-ignored --nocapture --test-threads=1 x_fr15 w_fr8_the_guest_goes_on
+          > .scratch\logs\processors.txt 2>&1
+
       - name: Show what the tests said
         if: always()
         run: |
-          foreach ($log in 'tests', 'settings', 'ntfs', 'core') {
+          foreach ($log in 'tests', 'settings', 'ntfs', 'core', 'processors') {
             "=== $log"
             Get-Content ".scratch/logs/$log.txt" -ErrorAction SilentlyContinue
           }

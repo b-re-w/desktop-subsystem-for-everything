@@ -1,4 +1,4 @@
-//! What a guest does with its disk: which files it reads, how much of each, and how long it stands still for that. The
+//! What a guest does with its disk: which files it reads, how much of each, and how long the host takes for that. The
 //! places are noted as they come, and get their names only when somebody is told.
 
 use std::collections::HashMap;
@@ -89,7 +89,7 @@ impl<'a> Used<'a> {
             (noted.read, noted.written, noted.kept)
         };
         println!(
-            "the guest stood still {:?} for what it read, {:?} for what it wrote, and {:?} for all to be kept",
+            "the host took {:?} for what the guest read, {:?} for what it wrote, and {:?} for all to be kept",
             read.long, written.long, kept.long
         );
         let files = self.files();

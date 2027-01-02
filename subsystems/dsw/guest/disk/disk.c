@@ -1,8 +1,9 @@
 /* The guest's system disk: a storage driver whose disk is what the kernel's process says it is.
  *
  * There is no hardware and nothing that looks like some. Windows' own port driver (Storport) takes the requests, and
- * this one hands each to the process that runs the kernel, by one instruction. When that comes back the request is done,
- * so nothing waits for an interrupt and nobody asks again.
+ * this one hands each to the process that runs the kernel, by one instruction. While nothing could tell of it later, that
+ * comes back when the request is done. Once the interrupt below is there it comes back at once, the guest goes on, and the
+ * interrupt says that some are done. Which of the two it is, the process says each time.
  *
  * It also carries messages between the system's own programs and the host. Storport has a request for just that, which
  * waits in the driver until it has something to tell (IOCTL_MINIPORT_PROCESS_SERVICE_IRP), so there is no driver more. A
@@ -23,6 +24,31 @@
 #define ASK_WRITE 2
 #define ASK_KEEP 3
 #define ASK_FORGET 4
+/* To read and to write, later where that can be told, with a request in memory (MOVE). */
+#define ASK_READ_LATER 5
+#define ASK_WRITE_LATER 6
+/* Those that are done. The answer is how many. */
+#define ASK_DONE 7
+/* Comes back once all are done. */
+#define ASK_ALL 8
+
+/* What is answered for a request that is done later. */
+#define COMES 2
+
+typedef struct _MOVE {
+    ULONG64 At;
+    ULONG64 Length;
+    ULONG64 Address;
+    ULONG64 Request;
+} MOVE;
+
+typedef struct _MOVED {
+    ULONG64 Request;
+    ULONG64 Failed;
+} MOVED;
+
+/* How many are got at once. */
+#define MOVES 16
 
 /* What it is asked with, and 0 for what it did. */
 ULONG DswAsk(ULONG64 What, ULONG64 At, ULONG64 Length, PVOID Memory);
@@ -335,13 +361,46 @@ LinkGoOn(_Inout_ PDISK Disk)
     KeReleaseSpinLock(&Disk->Lock, irql);
 }
 
-/* The process has something, or room. */
+static UCHAR Refuse(_In_ PSTORAGE_REQUEST_BLOCK Srb, _In_ UCHAR Key, _In_ UCHAR Code);
+
+/* Gives back the requests of the disk that are done. */
+static VOID
+DiskDone(_In_ PDISK Disk)
+{
+    MOVED done[MOVES];
+    ULONG count;
+    ULONG index;
+
+    do {
+        count = DswAsk(ASK_DONE, 0, sizeof(done), done);
+        if (count > MOVES) {
+            return;
+        }
+        for (index = 0; index < count; index++) {
+            PSTORAGE_REQUEST_BLOCK srb = (PSTORAGE_REQUEST_BLOCK)(ULONG_PTR)done[index].Request;
+            UCHAR status = SRB_STATUS_SUCCESS;
+
+            if (done[index].Failed != 0) {
+                status = Refuse(
+                    srb, SCSI_SENSE_MEDIUM_ERROR,
+                    (SrbGetSrbFlags(srb) & SRB_FLAGS_DATA_IN) != 0 ? SCSI_ADSENSE_UNRECOVERED_ERROR
+                                                                  : SCSI_ADSENSE_WRITE_ERROR);
+            }
+            SrbSetSrbStatus(srb, status);
+            StorPortNotification(RequestComplete, Disk, (PSCSI_REQUEST_BLOCK)srb);
+        }
+        /* With fewer than there was room for, the interrupt comes for the next. */
+    } while (count == MOVES);
+}
+
+/* The process has something, or room, or has done what the disk was asked for. */
 VOID
 LinkHeard(_In_opt_ PVOID Context, _In_opt_ PVOID One, _In_opt_ PVOID Other)
 {
     UNREFERENCED_PARAMETER(One);
     UNREFERENCED_PARAMETER(Other);
     if (Context != NULL) {
+        DiskDone(Context);
         LinkGoOn(Context);
     }
 }
@@ -366,7 +425,7 @@ IsSystems(_In_ PIRP Irp)
     return NT_SUCCESS(status) && RtlEqualLuid(&whose, &system);
 }
 
-/* Has what the input's driver tells come here, from the first program on. */
+/* Has what the input's driver tells come here. */
 static NTSTATUS
 LinkHear(_Inout_ PDISK Disk)
 {
@@ -537,6 +596,8 @@ DiskFind(
             &disk->Queue, LinkInsert, LinkRemove, LinkPeek, LinkAcquire, LinkRelease, LinkCancel))) {
         return SP_RETURN_ERROR;
     }
+    /* Without it each request is done when its call comes back. The first program that wants messages asks for it again. */
+    (VOID)LinkHear(disk);
     Configuration->VirtualDevice = TRUE;
     Configuration->MaximumTransferLength = LONGEST;
     Configuration->NumberOfPhysicalBreaks = SP_UNINITIALIZED_VALUE;
@@ -564,9 +625,10 @@ DiskInitialize(_In_ PVOID Extension)
 BOOLEAN
 DiskResetBus(_In_ PVOID Extension, _In_ ULONG Path)
 {
-    /* No request is ever under way here: each is done when its call comes back. */
-    UNREFERENCED_PARAMETER(Extension);
+    /* Every request is to be given back before this is over, and the process uses the memory of those under way. */
     UNREFERENCED_PARAMETER(Path);
+    (VOID)DswAsk(ASK_ALL, 0, 0, NULL);
+    DiskDone(Extension);
     return TRUE;
 }
 
@@ -786,18 +848,21 @@ Keep(_Inout_ PSTORAGE_REQUEST_BLOCK Srb)
     return SRB_STATUS_SUCCESS;
 }
 
-/* Reads or writes, by what the process is asked. */
+/* Reads or writes, by what the process is asked. One that is under way when this comes back is somebody else's from then
+ * on, and may be gone already. */
 static UCHAR
 Move(
-    _In_ PVOID Extension,
+    _In_ PDISK Disk,
     _In_ const ABOUT *About,
     _Inout_ PSTORAGE_REQUEST_BLOCK Srb,
     _In_ ULONG What,
     _In_ ULONG64 Block,
-    _In_ ULONG Count)
+    _In_ ULONG Count,
+    _In_ BOOLEAN IsForced)
 {
     ULONG64 blocks = About->Length / BLOCK;
     PVOID memory;
+    ULONG answer;
 
     if (Block > blocks || Count > blocks - Block) {
         return Refuse(Srb, SCSI_SENSE_ILLEGAL_REQUEST, SCSI_ADSENSE_ILLEGAL_BLOCK);
@@ -809,10 +874,24 @@ Move(
         return SRB_STATUS_INVALID_REQUEST;
     }
     /* Whole pages, and one address for all of them. The process finds each page by the guest's own tables. */
-    if (StorPortGetSystemAddress(Extension, (PSCSI_REQUEST_BLOCK)Srb, &memory) != STOR_STATUS_SUCCESS) {
+    if (StorPortGetSystemAddress(Disk, (PSCSI_REQUEST_BLOCK)Srb, &memory) != STOR_STATUS_SUCCESS) {
         return SRB_STATUS_INSUFFICIENT_RESOURCES;
     }
-    if (DswAsk(What, Block * BLOCK, (ULONG64)Count * BLOCK, memory) != 0) {
+    if (Disk->Heard != NULL && !IsForced) {
+        MOVE move;
+
+        move.At = Block * BLOCK;
+        move.Length = (ULONG64)Count * BLOCK;
+        move.Address = (ULONG_PTR)memory;
+        move.Request = (ULONG_PTR)Srb;
+        answer = DswAsk(What == ASK_READ ? ASK_READ_LATER : ASK_WRITE_LATER, 0, sizeof(move), &move);
+        if (answer == COMES) {
+            return SRB_STATUS_PENDING;
+        }
+    } else {
+        answer = DswAsk(What, Block * BLOCK, (ULONG64)Count * BLOCK, memory);
+    }
+    if (answer != 0) {
         return Refuse(
             Srb, SCSI_SENSE_MEDIUM_ERROR,
             What == ASK_READ ? SCSI_ADSENSE_UNRECOVERED_ERROR : SCSI_ADSENSE_WRITE_ERROR);
@@ -859,6 +938,7 @@ Command(_In_ PVOID Extension, _Inout_ PSTORAGE_REQUEST_BLOCK Srb)
     ULONG what = ASK_READ;
     ULONG64 block;
     ULONG count;
+    BOOLEAN forced;
     UCHAR status;
 
     if (SrbGetPathId(Srb) != 0 || SrbGetTargetId(Srb) != 0 || SrbGetLun(Srb) != 0) {
@@ -868,6 +948,7 @@ Command(_In_ PVOID Extension, _Inout_ PSTORAGE_REQUEST_BLOCK Srb)
         return SRB_STATUS_INVALID_REQUEST;
     }
     SrbSetScsiStatus(Srb, SCSISTAT_GOOD);
+    forced = FALSE;
     switch (cdb->AsByte[0]) {
     case SCSIOP_TEST_UNIT_READY:
     case SCSIOP_START_STOP_UNIT:
@@ -899,25 +980,27 @@ Command(_In_ PVOID Extension, _Inout_ PSTORAGE_REQUEST_BLOCK Srb)
     case SCSIOP_READ:
         if (cdb->AsByte[0] == SCSIOP_WRITE) {
             what = ASK_WRITE;
+            forced = (cdb->AsByte[1] & FORCED) != 0;
         }
         block = RtlUlongByteSwap(*(const ULONG UNALIGNED *)(cdb->AsByte + 2));
         count = RtlUshortByteSwap(*(const USHORT UNALIGNED *)(cdb->AsByte + 7));
-        status = Move(Extension, about, Srb, what, block, count);
+        status = Move(Extension, about, Srb, what, block, count, forced);
         break;
     case SCSIOP_WRITE16:
     case SCSIOP_READ16:
         if (cdb->AsByte[0] == SCSIOP_WRITE16) {
             what = ASK_WRITE;
+            forced = (cdb->AsByte[1] & FORCED) != 0;
         }
         block = RtlUlonglongByteSwap(*(const ULONG64 UNALIGNED *)(cdb->AsByte + 2));
         count = RtlUlongByteSwap(*(const ULONG UNALIGNED *)(cdb->AsByte + 10));
-        status = Move(Extension, about, Srb, what, block, count);
+        status = Move(Extension, about, Srb, what, block, count, forced);
         break;
     default:
         return Refuse(Srb, SCSI_SENSE_ILLEGAL_REQUEST, SCSI_ADSENSE_ILLEGAL_COMMAND);
     }
-    /* A write may ask to be sure at once. */
-    if (what == ASK_WRITE && status == SRB_STATUS_SUCCESS && (cdb->AsByte[1] & FORCED) != 0) {
+    /* A write may ask to be sure at once. Such a one is never under way here. */
+    if (forced && status == SRB_STATUS_SUCCESS) {
         return Keep(Srb);
     }
     return status;
@@ -947,6 +1030,10 @@ DiskStartIo(_In_ PVOID Extension, _In_ PSCSI_REQUEST_BLOCK Request)
     default:
         status = SRB_STATUS_INVALID_REQUEST;
         break;
+    }
+    if (status == SRB_STATUS_PENDING) {
+        /* It is given back when it is done, perhaps already by another processor. */
+        return TRUE;
     }
     SrbSetSrbStatus(srb, status);
     StorPortNotification(RequestComplete, Extension, Request);

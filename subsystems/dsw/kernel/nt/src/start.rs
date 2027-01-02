@@ -10,6 +10,8 @@ use crate::hive::Hive;
 #[cfg(target_arch = "x86_64")]
 use crate::input::{self, Input};
 #[cfg(target_arch = "x86_64")]
+use crate::later::{Later, WORKERS};
+#[cfg(target_arch = "x86_64")]
 use crate::link::{self, Link};
 use crate::linked::{link, link_with, Files, Linked, Place as Came, Program};
 use crate::processor::{self, Area};
@@ -599,6 +601,7 @@ enum Went {
 struct Answers<'a> {
     memory: &'a Pool,
     has: Has<'a>,
+    later: Option<&'a Later<'a>>,
     asked: Mutex<Asked>,
 }
 
@@ -645,7 +648,7 @@ impl Answers<'_> {
                     let (tables, given) = stands()?;
                     // The others go on with theirs meanwhile.
                     let mut counts = disk::Counts::default();
-                    let done = disk::answer(disk, memory, tables, given, &mut counts);
+                    let done = disk::answer(disk, memory, tables, given, self.later, &mut counts);
                     self.asked().disk.add(counts);
                     done
                 } else if let Some(screen) = screen {
@@ -710,10 +713,16 @@ struct Together {
     /// Why a processor behind the first ended it, and how that one stood.
     ended: Mutex<Option<(String, Standing)>>,
     stopper: Option<Stopper>,
+    /// Why those behind the first left, together.
+    counts: Mutex<Counts>,
 }
 
 #[cfg(target_arch = "x86_64")]
 impl Together {
+    fn counts(&self) -> MutexGuard<'_, Counts> {
+        self.counts.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn ended(&self) -> MutexGuard<'_, Option<(String, Standing)>> {
         self.ended.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -729,6 +738,7 @@ impl Together {
     fn runs(&self, mut bare: Bare<'_>, number: usize, answers: &Answers<'_>) {
         let why = loop {
             if self.is_over.load(Ordering::SeqCst) {
+                self.counts().add(&bare.counts());
                 return;
             }
             let came = bare.run();
@@ -750,6 +760,7 @@ impl Together {
         };
         let standing = bare.standing().unwrap_or_default();
         self.ended().get_or_insert((why, standing));
+        self.counts().add(&bare.counts());
         self.stop();
     }
 }
@@ -762,12 +773,13 @@ fn nothing_at(at: u64, write: bool) -> String {
 
 /// Ends the run of the others when the first processor's does, however that ends.
 #[cfg(target_arch = "x86_64")]
-struct Last<'a>(&'a Together);
+struct Last<'a>(&'a Together, Option<&'a Later<'a>>);
 
 #[cfg(target_arch = "x86_64")]
 impl Drop for Last<'_> {
     fn drop(&mut self) {
         self.0.is_over.store(true, Ordering::SeqCst);
+        self.1.into_iter().for_each(Later::over);
         self.0.stop();
     }
 }
@@ -783,6 +795,12 @@ pub fn run_on(
     has: Has<'_>,
 ) -> Result<Ran> {
     let failed = |why: std::io::Error| format!("the kernel's compartment: {why}");
+    let unit = Arc::new(Unit::default());
+    let later = has.disk.map(|disk| {
+        let unit = Arc::clone(&unit);
+        Later::new(disk, memory, Box::new(move || unit.raise(link::LINE)))
+    });
+    let later = later.as_ref();
     let made = match watch.as_ref().filter(|watch| watch.is_close()) {
         Some(_) if processors != 1 => {
             return Err("a run is looked into with one processor alone".to_owned())
@@ -798,11 +816,21 @@ pub fn run_on(
     };
     let mut bare = made.map_err(failed)?;
     bare.start(start).map_err(failed)?;
-    let unit = Arc::new(Unit::default());
     let raiser = bare.raiser();
     unit.begins(Box::new(move |interrupt| raiser.raise(interrupt)));
     let registers = Arc::clone(&unit);
-    let registers = move |place, value| registers.register(place, value);
+    let registers = move |place, value| {
+        let lets = registers.lets(link::LINE, place, value);
+        let tells = |is| {
+            if let Some(later) = later.filter(|_| lets == Some(is)) {
+                later.is_heard(is);
+            }
+        };
+        tells(false);
+        let answer = registers.register(place, value);
+        tells(true);
+        answer
+    };
     (bare.answers(unit::AT, Box::new(registers))).map_err(failed)?;
     if let Some(input) = has.input {
         let unit = Arc::clone(&unit);
@@ -832,13 +860,22 @@ pub fn run_on(
     let answers = Answers {
         memory,
         has,
+        later,
         asked: Mutex::default(),
     };
     let mut faults: Vec<Met> = Vec::new();
     let interrupted = std::cell::Cell::new(0);
+    let asked = || {
+        let mut asked = answers.asked().clone();
+        if let Some((counts, wrong)) = later.map(Later::told) {
+            asked.disk.add(counts);
+            asked.wrong.extend(wrong);
+        }
+        asked
+    };
     let ran = |bare: &Bare<'_>, ended, faults: &[Met]| Ran {
         ended,
-        asked: answers.asked().clone(),
+        asked: asked(),
         faults: faults.to_vec(),
         counts: bare.counts(),
         controller: bare.controller(),
@@ -886,15 +923,22 @@ pub fn run_on(
         is_over: AtomicBool::new(false),
         ended: Mutex::new(None),
         stopper: bare.stopper().ok(),
+        counts: Mutex::default(),
     };
     let (together, answers) = (&together, &answers);
-    std::thread::scope(|threads| {
+    let ran: Result<Ran> = std::thread::scope(|threads| {
+        // Before any thread, so that one that cannot begin ends those that did.
+        let _last = Last(together, later);
+        for later in later.into_iter().flat_map(|one| [one; WORKERS]) {
+            let thread = std::thread::Builder::new().name("dsw-disk".to_owned());
+            let works = thread.spawn_scoped(threads, move || later.works());
+            works.map_err(failed)?;
+        }
         for (number, one) in (1..).zip(others) {
             let thread = std::thread::Builder::new().name(format!("dsw-processor-{number}"));
             let runs = thread.spawn_scoped(threads, move || together.runs(one, number, answers));
             runs.map_err(failed)?;
         }
-        let _last = Last(together);
         let why = loop {
             let left = bare.run().map_err(failed)?;
             let left = match answers.sees_to(&mut bare, left).map_err(failed)? {
@@ -1137,6 +1181,12 @@ pub fn run_on(
         };
         let standing = bare.standing().map_err(failed)?;
         Ok(ran(&bare, Ended::Stopped(why, standing), &faults))
+    });
+    // Everybody else is done only now.
+    ran.map(|mut ran| {
+        ran.asked = asked();
+        ran.counts.add(&together.counts());
+        ran
     })
 }
 
@@ -1146,7 +1196,9 @@ mod tests {
     use crate::bytes::{u32_at, u64_at, wide};
     use crate::disk::testing::Counted;
     use crate::drivers::List;
-    use crate::testing::program::{Gives, Program, CODE};
+    use crate::testing::program::Program;
+    #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+    use crate::testing::program::{Gives, CODE};
     use crate::testing::system::{kernel, structures, BASE};
     use crate::testing::Files;
 
@@ -1472,7 +1524,7 @@ mod tests {
         use super::*;
         #[cfg(windows)]
         use crate::testing::program::DATA;
-        use crate::testing::system::starts;
+        use crate::testing::system::{starts, together};
         use dsx_syscall::x86_64::Segment;
 
         std::arch::global_asm!(
@@ -1480,6 +1532,74 @@ mod tests {
             ".globl dsw_nt_calls_end",
             ".globl dsw_nt_program",
             ".globl dsw_nt_program_end",
+            // The kernel of a disk's test, with a page at rcx: requests of 32 bytes each from its beginning on, a word at
+            // 0x200 that the interrupt sets, and room at 0x300 for what is told of those that are done.
+            ".globl dsw_nt_later",
+            ".globl dsw_nt_later_end",
+            ".globl dsw_nt_later_heard",
+            ".balign 16",
+            "dsw_nt_later:",
+            "mov r12, rcx",
+            // The line of the messages comes as the interrupt 0x41, and the processor's own controller is on.
+            "movabs r13, 0xFFFFF800FEC00000",
+            "mov dword ptr [r13], 0x32",
+            "mov dword ptr [r13 + 0x10], 0x41",
+            "movabs r14, 0xFFFFF800FEE00000",
+            "mov dword ptr [r14 + 0xF0], 0x1FF",
+            // Two reads, for which it does not wait.
+            "mov r9, r12",
+            "call 60f",
+            "cmp eax, 2",
+            "jne 9f",
+            "lea r9, [r12 + 32]",
+            "call 60f",
+            "cmp eax, 2",
+            "jne 9f",
+            // What the test's disk waits for before it reads anything.
+            "mov ecx, 3",
+            "in al, 0xE6",
+            "xor ebx, ebx",
+            "3:",
+            "cli",
+            "cmp dword ptr [r12 + 0x200], 0",
+            "jne 4f",
+            "sti",
+            "hlt",
+            "jmp 3b",
+            "4:",
+            "mov dword ptr [r12 + 0x200], 0",
+            "mov ecx, 7",
+            "mov r8d, 64",
+            "mov r9d, ebx",
+            "shl r9d, 4",
+            "lea r9, [r9 + r12 + 0x300]",
+            "in eax, 0xE6",
+            "cmp eax, 2",
+            "ja 9f",
+            "add ebx, eax",
+            "cmp ebx, 2",
+            "jb 3b",
+            // The line is still from here on, and the third read is done when it is asked for.
+            "mov dword ptr [r13 + 0x10], 0x10041",
+            "lea r9, [r12 + 64]",
+            "call 60f",
+            "9:",
+            "add eax, 100",
+            "out 0xF4, al",
+            "2:",
+            "hlt",
+            "jmp 2b",
+            "60:",
+            "mov ecx, 5",
+            "xor edx, edx",
+            "mov r8d, 32",
+            "in eax, 0xE6",
+            "ret",
+            "dsw_nt_later_heard:",
+            "mov dword ptr [r12 + 0x200], 1",
+            "mov dword ptr [r14 + 0xB0], 0",
+            "iretq",
+            "dsw_nt_later_end:",
             // The kernel of the second test: it takes calls and page faults itself, and goes to a program
             // at rcx whose stack ends at rdx.
             ".balign 16",
@@ -1566,6 +1686,9 @@ mod tests {
         );
 
         extern "C" {
+            static dsw_nt_later: u8;
+            static dsw_nt_later_end: u8;
+            static dsw_nt_later_heard: u8;
             static dsw_nt_calls: u8;
             static dsw_nt_calls_end: u8;
             static dsw_nt_program: u8;
@@ -1595,6 +1718,48 @@ mod tests {
                 ..Asked::default()
             };
             assert_eq!(asked, ports);
+        }
+
+        #[test]
+        #[ignore = "needs a hypervisor of the host's"]
+        fn x_fr15_processors_begin_take_interrupts_from_each_other_and_stop_together() {
+            use std::sync::mpsc::{channel, RecvTimeoutError};
+            for count in [1u8, 2, 4] {
+                let memory = Pool::create(64 << 20).unwrap();
+                let ready = ready(&memory, together());
+                let (done, waits) = channel::<()>();
+                let mut waits = Some(waits);
+                let ran = std::thread::scope(|threads| {
+                    let watch = Watch {
+                        faults: false,
+                        // One that waits for another that never comes would do so for ever.
+                        begins: &mut |stopper| {
+                            let (stopper, waits) = (stopper.unwrap(), waits.take().unwrap());
+                            threads.spawn(move || {
+                                // It hears at once when the run is over.
+                                let most = std::time::Duration::from_secs(20);
+                                if waits.recv_timeout(most) == Err(RecvTimeoutError::Timeout) {
+                                    stopper.stop().unwrap();
+                                }
+                            });
+                        },
+                        stands: &mut |_| false,
+                        steps: None,
+                        from: None,
+                        before: 0,
+                        within: None,
+                        looks: None,
+                        heard: None,
+                    };
+                    let has = Has::default();
+                    let ran = run_on(count, &memory, &ready.start, Some(watch), has);
+                    drop(done);
+                    ran.unwrap()
+                });
+                let all = (1u64 << count) - 1;
+                let expected = all << 32 | u64::from(count);
+                assert_eq!(ran.ended, Ended::Returned(expected), "{count}: {ran:#x?}");
+            }
         }
 
         #[test]
@@ -2184,6 +2349,123 @@ mod tests {
             assert_eq!((ended, asked.wrong.len()), (Ended::Returned(1), 1));
         }
 
+        /// A disk that reads only once the guest went on, and then only when two reads are there at the same time.
+        struct Waits {
+            disk: Counted,
+            goes_on: Mutex<bool>,
+            changed: std::sync::Condvar,
+            both: std::sync::Barrier,
+        }
+
+        impl Disk for Waits {
+            fn len(&self) -> u64 {
+                self.disk.len()
+            }
+
+            fn id(&self) -> [u8; 16] {
+                self.disk.id()
+            }
+
+            fn read(&self, at: u64, into: &mut [u8]) -> std::io::Result<()> {
+                /// The first byte that is read without waiting.
+                const ALONE: u64 = 1 << 19;
+                if at < ALONE {
+                    let most = Duration::from_secs(20);
+                    let held = self.goes_on.lock().unwrap();
+                    let waited = self.changed.wait_timeout_while(held, most, |goes| !*goes);
+                    if waited.unwrap().1.timed_out() {
+                        return Err(std::io::ErrorKind::TimedOut.into());
+                    }
+                    self.both.wait();
+                }
+                self.disk.read(at, into)
+            }
+
+            fn write(&self, at: u64, bytes: &[u8]) -> std::io::Result<()> {
+                self.disk.write(at, bytes)
+            }
+
+            fn keep(&self) -> std::io::Result<()> {
+                *self.goes_on.lock().unwrap() = true;
+                self.changed.notify_all();
+                Ok(())
+            }
+
+            fn forget(&self, at: u64, len: u64) -> std::io::Result<()> {
+                self.disk.forget(at, len)
+            }
+        }
+
+        #[test]
+        #[ignore = "needs a hypervisor of the host's"]
+        fn w_fr8_the_guest_goes_on_while_two_reads_are_done_and_hears_of_their_end() {
+            const CONTROLLER: u64 = dsx_syscall::bare::LOCAL_APIC;
+            // SAFETY: the labels of one piece of code.
+            let (code, heard) = unsafe {
+                let begin = &raw const dsw_nt_later;
+                let code = between(begin, &raw const dsw_nt_later_end);
+                (code, between(begin, &raw const dsw_nt_later_heard).len())
+            };
+            let memory = Pool::create(64 << 20).unwrap();
+            let mut space = Space::new(&memory).unwrap();
+            let linked = link(&mut space, KERNEL_FILE, &kernel(code)).unwrap();
+            let entry = linked.libraries[0].entry;
+            for device in [CONTROLLER, unit::AT] {
+                (space.map(KERNEL + device, device, PAGE, Access::READ_WRITE)).unwrap();
+            }
+            let stack = space.give(&[0; 4 * PAGE as usize], Holds::Stack).unwrap();
+            let page = space.take(3 * PAGE, PAGE, Holds::Data).unwrap();
+            space
+                .map(KERNEL + page, page, 3 * PAGE, Access::READ_WRITE)
+                .unwrap();
+            // Each where on the disk, how long, where to, and what it is known by. The first goes over the end of a page.
+            let into = [PAGE + 512 * 7, 2 * PAGE + 512, 2 * PAGE + 1024];
+            let asked = [
+                (3 * 512, 1024, 0x11),
+                (9 * 512, 512, 0x22),
+                (1 << 19, 512, 0x33),
+            ];
+            let asked = asked.into_iter().zip(into);
+            let asked =
+                asked.flat_map(|((at, len, tag), into)| [at, len, KERNEL + page + into, tag]);
+            let asked: Vec<u8> = asked.flat_map(u64::to_le_bytes).collect();
+            space.put(page, &asked).unwrap();
+            let mut start = processor::start(&mut space, &Area::PLAIN, entry).unwrap();
+            processor::enter(&mut start, KERNEL + page, stack + 4 * PAGE);
+            let handler = entry + heard as u64;
+            let low = handler & 0xFFFF | 0x10 << 16 | 0x8E00 << 32 | (handler >> 16 & 0xFFFF) << 48;
+            let gate = [low, handler >> 32].map(u64::to_le_bytes).concat();
+            let tables = register(&start, Reg::Cr3);
+            crate::space::write(&memory, tables, start.gates.base + 0x41 * 16, &gate).unwrap();
+
+            let disk = Waits {
+                disk: Counted::new(1 << 20),
+                goes_on: Mutex::new(false),
+                changed: std::sync::Condvar::new(),
+                both: std::sync::Barrier::new(2),
+            };
+            let ran = run_from(&memory, &start, None, Some(&disk), None, None, None).unwrap();
+            assert_eq!(ran.ended, Ended::Returned(100), "{ran:#x?}");
+            let counts = ran.asked.disk;
+            assert_eq!((counts.reads, counts.bytes, counts.kept), (3, 2048, 1));
+            assert_eq!((counts.later, counts.at_once), (2, 2));
+            let byte = |at: u64| {
+                let mut byte = [0];
+                memory.read(page + at, &mut byte).unwrap();
+                byte[0]
+            };
+            assert_eq!((byte(into[0]), byte(into[0] + 512)), (3, 4));
+            assert_eq!((byte(into[1]), byte(into[2])), (9, 0));
+            let mut told = [[0; 8]; 4];
+            for (index, word) in told.iter_mut().enumerate() {
+                memory.read(page + 0x300 + index as u64 * 8, word).unwrap();
+            }
+            let mut told = told.map(u64::from_le_bytes);
+            // Whichever was done first.
+            told.sort();
+            assert_eq!(told, [0, 0, 0x11, 0x22]);
+        }
+
         #[test]
         #[ignore = "needs a hypervisor of the host's"]
         fn w_fr6_a_processor_that_waits_goes_on_when_a_key_is_pressed() {
@@ -2237,15 +2519,22 @@ mod tests {
 
             // Another thread presses it, while the processor waits or before.
             let (says, hears) = std::sync::mpsc::channel();
-            let input = Input::new(move |_| says.send(()).unwrap());
+            let over = says.clone();
+            let input = Input::new(move |_| says.send(true).unwrap());
             let ran = std::thread::scope(|threads| {
                 let input = &input;
                 threads.spawn(move || {
-                    hears.recv().unwrap();
-                    assert!(input.key(30, true));
+                    // A run that ends before that, as where the host has no hypervisor, leaves nothing to press.
+                    if hears.recv().unwrap() {
+                        assert!(input.key(30, true));
+                    }
                 });
-                run_from(&memory, &start, None, None, None, Some(input), None).unwrap()
+                let ran = run_from(&memory, &start, None, None, None, Some(input), None);
+                // Nobody waits any more where the key was pressed.
+                let _ = over.send(false);
+                ran
             });
+            let ran = ran.unwrap();
             assert_eq!(
                 (ran.ended, ran.asked),
                 (Ended::Returned(0x0017_0020), Asked::default())

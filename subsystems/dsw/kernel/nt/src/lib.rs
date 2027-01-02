@@ -23,6 +23,7 @@
 //! - [`firmware`]: the services of the firmware that the kernel finds, and its map of memory.
 //! - [`drivers`]: which drivers are there before the kernel can read a disk.
 //! - [`disk`]: the disk that the guest starts from, and our driver of it.
+//! - [`later`]: what of the disk the guest does not wait for.
 //! - [`screen`]: what the guest shows, and our driver of it.
 //! - [`handed`]: what the loader hands the kernel.
 //! - [`start`]: all of it, and running the kernel.
@@ -38,6 +39,9 @@ pub mod firmware;
 pub mod handed;
 pub mod hive;
 pub mod input;
+// On other processors nothing runs yet that would ask for it.
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+pub mod later;
 pub mod link;
 pub mod linked;
 pub mod logged;

@@ -3,7 +3,7 @@
 
 #![cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 
-use dsw_nt::testing::system::{install, starts};
+use dsw_nt::testing::system::{install, starts, together};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -44,6 +44,17 @@ fn w_fr1_the_program_starts_the_kernel_of_an_installed_system() {
     let ran = kernel(&system, &["--call", "hal.dll", "Twice", "21"]);
     let (out, wrong) = said(&ran);
     assert!(out.contains("returned 0x2a\n"), "{out}\n{wrong}");
+}
+
+#[test]
+#[ignore = "needs a hypervisor of the host's"]
+fn x_fr15_the_program_gives_a_system_several_processors() {
+    let (system, symbols) = installed("together", together());
+    let symbols = symbols.to_str().unwrap();
+    let words = ["--symbols", symbols, "--processors", "4", "--for", "60"];
+    let (out, wrong) = said(&kernel(&system, &words));
+    // All four began, and each was interrupted by another one.
+    assert!(out.contains("returned 0xf00000004\n"), "{out}\n{wrong}");
 }
 
 #[test]

@@ -2,10 +2,12 @@
 //! the settings say of it, and what the driver asks the kernel's process for.
 //!
 //! The driver is an ordinary one of Windows' own storage (a miniport of Storport), in `guest/disk`. It has no hardware
-//! and asks by one instruction for each request, which comes back when the request is done. What is read goes where the
+//! and asks by one instruction for each request. Until the input's driver is there, that comes back when the request is
+//! done. From then on the guest goes on meanwhile ([`crate::later`]). What is read goes where the
 //! guest's tables say, page by page, so whole pages may later be shown there instead of copied.
 
 use crate::hive::Hive;
+use crate::later::{places, Later, Request};
 use crate::settings::{self, Settings, BYTES, EXPANDING_TEXT, TEXTS};
 use crate::whole;
 use crate::zone::Zone;
@@ -21,10 +23,28 @@ const READ: u64 = 1;
 const WRITE: u64 = 2;
 const KEEP: u64 = 3;
 const FORGET: u64 = 4;
+/// To read and to write, done later if that can be told. The place on the disk, the length and the address are in memory
+/// then, and behind them what the driver knows the request by.
+const READ_LATER: u64 = 5;
+const WRITE_LATER: u64 = 6;
+/// Those that are done, as many as there is room for. The answer is how many.
+const DONE: u64 = 7;
+/// Comes back once all that was asked for is done.
+const ALL: u64 = 8;
 /// What is answered for one that was not done.
 const WRONG: u32 = 1;
+/// It is done later.
+const COMES: u32 = 2;
+/// What a port says that nobody is at, for a number of requests.
+const NOBODY: u32 = u32::MAX;
+/// How long a request in memory is, and what is told of one that is done.
+const ASKED: usize = 32;
+const TOLD: usize = 16;
 /// How much is copied in one go.
 const PART: u64 = 64 << 10;
+/// The longest request that is done later, which is the driver's longest, and how many are told of at once.
+const LONGEST: u64 = 1 << 20;
+const MOST_TOLD: u64 = 64;
 
 const SERVICE: &str = "dswdisk";
 /// The service of the file system that is on the disk.
@@ -82,6 +102,9 @@ pub struct Counts {
     pub written: u64,
     /// How often all was to be kept.
     pub kept: u64,
+    /// How many of these the guest did not wait for, and the most of them that were there at once.
+    pub later: u64,
+    pub at_once: u64,
     /// Where the last reads and writes were, how long, and which of the two each was.
     pub last: VecDeque<(u64, u64, bool)>,
 }
@@ -94,26 +117,71 @@ impl Counts {
         self.writes += other.writes;
         self.written += other.written;
         self.kept += other.kept;
+        self.later += other.later;
+        self.at_once = self.at_once.max(other.at_once);
         // The latest is the first.
         other.last.append(&mut self.last);
         other.last.truncate(LAST);
         self.last = other.last;
+    }
+
+    /// Counts a read or a write of `len` bytes at `at`.
+    pub(crate) fn note(&mut self, at: u64, len: u64, is_write: bool) {
+        let (times, bytes) = match is_write {
+            true => (&mut self.writes, &mut self.written),
+            false => (&mut self.reads, &mut self.bytes),
+        };
+        (*times, *bytes) = (*times + 1, *bytes + len);
+        self.last.truncate(LAST - 1);
+        self.last.push_front((at, len, is_write));
     }
 }
 
 /// How many of them are kept.
 const LAST: usize = 64;
 
-/// Does what the driver asks in `given`, for a processor whose tables are at `tables`. What it is answered, and 0 when it
-/// was done. An error is for whoever runs the kernel to tell.
+/// Does what the driver asks in `given`, for a processor whose tables are at `tables`, or has `later` do it. What it is
+/// answered, and 0 when it was done. An error is for whoever runs the kernel to tell.
 pub fn answer(
     disk: &dyn Disk,
     memory: &Pool,
     tables: u64,
     given: [u64; 4],
+    later: Option<&Later<'_>>,
     counts: &mut Counts,
 ) -> (u32, Option<String>) {
-    let [what, at, len, into] = given;
+    let [mut what, mut at, mut len, mut into] = given;
+    if matches!(what, READ_LATER | WRITE_LATER) {
+        let mut asked = [0; ASKED];
+        let read = crate::space::read_all(memory, tables, into, &mut asked);
+        if read.is_none() || len != ASKED as u64 {
+            let why = format!("the disk's driver asks with {len} bytes at {into:#x}");
+            return (WRONG, Some(why));
+        }
+        let word = |index: usize| {
+            asked[index * 8..]
+                .first_chunk()
+                .map(|it| u64::from_le_bytes(*it))
+        };
+        let [place, length, address, tag] = [0, 1, 2, 3].map(|index| word(index).unwrap_or(0));
+        (at, len, into) = (place, length, address);
+        let is_write = what == WRITE_LATER;
+        what = if is_write { WRITE } else { READ };
+        // One whose memory is not all there is told of by what does it at once.
+        let places = later.and_then(|later| Some((later, places(memory, tables, into, len)?)));
+        if let Some((later, places)) = places.filter(|_| len <= LONGEST) {
+            let request = Request {
+                is_write,
+                at,
+                len,
+                places,
+                tag,
+            };
+            if later.takes(request).is_ok() {
+                return (COMES, None);
+            }
+        }
+    }
     let put = |address: u64, bytes: &[u8]| {
         let done = crate::space::write(memory, tables, address, bytes);
         done.ok_or_else(|| format!("the disk's driver has nothing at {address:#x}"))
@@ -127,10 +195,7 @@ pub fn answer(
             }
         }
         READ => {
-            counts.reads += 1;
-            counts.bytes += len;
-            counts.last.truncate(LAST - 1);
-            counts.last.push_front((at, len, false));
+            counts.note(at, len, false);
             let mut part = vec![0; len.min(PART) as usize];
             (0..len.div_ceil(PART)).try_for_each(|index| {
                 let from = index * PART;
@@ -141,10 +206,7 @@ pub fn answer(
             })
         }
         WRITE => {
-            counts.writes += 1;
-            counts.written += len;
-            counts.last.truncate(LAST - 1);
-            counts.last.push_front((at, len, true));
+            counts.note(at, len, true);
             let mut part = vec![0; len.min(PART) as usize];
             (0..len.div_ceil(PART)).try_for_each(|index| {
                 let from = index * PART;
@@ -164,6 +226,21 @@ pub fn answer(
         FORGET => {
             let done = disk.forget(at, len);
             done.map_err(|why| format!("forgetting a part of the disk at {at:#x}: {why}"))
+        }
+        DONE => {
+            let room = (len / TOLD as u64).min(MOST_TOLD) as usize;
+            let done = later.map_or(Vec::new(), |later| later.done(room));
+            let told = done.iter();
+            let told = told.flat_map(|(tag, is_done)| [*tag, u64::from(!is_done)]);
+            let told: Vec<u8> = told.flat_map(u64::to_le_bytes).collect();
+            return match put(into, &told) {
+                Ok(()) => (done.len() as u32, None),
+                Err(why) => (NOBODY, Some(why)),
+            };
+        }
+        ALL => {
+            later.into_iter().for_each(Later::all);
+            Ok(())
         }
         what => Err(format!("the disk's driver asks for {what}")),
     };

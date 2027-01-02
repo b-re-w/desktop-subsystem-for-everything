@@ -152,6 +152,14 @@ impl Unit {
         self.held().raise(line as usize)
     }
 
+    /// Whether a write of `value` to the register at `place` lets `line` come (`true`) or keeps it still, and `None` for what
+    /// does not say so.
+    pub fn lets(&self, line: u32, place: u64, value: Option<u32>) -> Option<bool> {
+        let value = value.filter(|_| place == WINDOW)?;
+        let is_its = u32::from(self.held().index) == u32::from(TABLE) + 2 * line;
+        is_its.then_some(u64::from(value) & MASKED == 0)
+    }
+
     /// Answers for the register at `place` of the page, and with `value` for a write to it.
     pub fn register(&self, place: u64, value: Option<u32>) -> u32 {
         let mut held = self.held();
@@ -261,6 +269,13 @@ mod tests {
         unit.raise(16).unwrap();
         write(&unit, 0x11 + 2 * 16, 0x0300_0000);
         assert!(raised.lock().unwrap().is_empty());
+        unit.register(INDEX, Some(0x10 + 2 * 16));
+        assert_eq!(unit.lets(16, WINDOW, Some(0x991)), Some(true));
+        assert_eq!(unit.lets(16, WINDOW, Some(0x10991)), Some(false));
+        // Another line, a read, and the other register of the window.
+        assert_eq!(unit.lets(17, WINDOW, Some(0x991)), None);
+        assert_eq!(unit.lets(16, WINDOW, None), None);
+        assert_eq!(unit.lets(16, INDEX, Some(0x991)), None);
         write(&unit, 0x10 + 2 * 16, 0x991);
         // For the processors of a set, of which the least busy one gets it.
         let is = Interrupt {

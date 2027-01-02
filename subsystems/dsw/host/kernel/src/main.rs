@@ -770,9 +770,15 @@ fn run(
     ran.unit.iter().for_each(|told| println!("  {told}"));
     let counts = &ran.counts;
     println!(
-        "its processor left the compartment {} times for memory, {} for a port, {} for a register, {} to ask what it is and \
+        "its processors left the compartment {} times for memory, {} for a port, {} for a register, {} to ask what it is and \
          {} for a fault",
         counts.memory, counts.ports, counts.registers, counts.cpuid, counts.faults
+    );
+    println!(
+        "{} pieces of memory were given to it as it reached for them, {} KiB in all, which took {:?}",
+        counts.pieces,
+        counts.brought / 1024,
+        counts.bringing
     );
     // Without a disk there is nobody who would tell of a picture.
     if disk.is_some() {
@@ -791,6 +797,10 @@ fn run(
             counts.writes,
             counts.written / 1024,
             counts.kept
+        );
+        println!(
+            "the guest went on meanwhile for {} of these, of which at most {} were there at once",
+            counts.later, counts.at_once
         );
         println!("the last of these, the latest first:");
         for (at, len, is_write) in &counts.last {
