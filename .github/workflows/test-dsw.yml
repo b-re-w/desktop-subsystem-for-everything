@@ -242,6 +242,16 @@ jobs:
         timeout-minutes: 5
         env:
           DSW_TEST_MAY_CHANGE_THE_INPUT: "1"
-        run: >-
-          cargo test --locked --manifest-path %MANIFEST% -p dsw-guest-text --
-          --ignored --nocapture w_fr6_windows_own_editor_is_given_what_is_composed
+          DSW_TEST_PICTURES: ${{ github.workspace }}\.scratch\pictures
+        run: |
+          mkdir "%DSW_TEST_PICTURES%"
+          cargo test --locked --manifest-path %MANIFEST% -p dsw-guest-text -- --ignored --nocapture w_fr6_windows_own_editor_is_given_what_is_composed
+
+      - name: Keep the pictures of the editor
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsw-text-pictures
+          path: .scratch/pictures
+          include-hidden-files: true
+          retention-days: 7

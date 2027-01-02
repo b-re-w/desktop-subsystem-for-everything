@@ -4,6 +4,7 @@
 
 use std::cell::RefCell;
 use std::ffi::c_void;
+use std::os::windows::process::CommandExt;
 
 use dswtext::service::service;
 use dswtext::words::{self, Change, Editor, Kind};
@@ -412,6 +413,7 @@ fn w_fr6_windows_own_editor_is_given_what_is_composed() {
         println!("asked {times} times");
         println!("in front: {is_front:?}, told: {is_told}");
         all_well &= is_told;
+        let mut number = 0;
         let mut does = |change: Change| {
             let what = format!("{change:?}");
             let service = AGENT.with_borrow_mut(|agent| {
@@ -429,6 +431,26 @@ fn w_fr6_windows_own_editor_is_given_what_is_composed() {
             }
             let (text, seen) = (text_there(field), seen(field));
             println!("{what}: done {is_done}, the text is {text:?}, seen {seen:?}");
+            if let Some(folder) = std::env::var_os("DSW_TEST_PICTURES") {
+                number += 1;
+                let file = std::path::Path::new(&folder).join(format!("{which}-{number}.png"));
+                let does = format!(
+                    "Add-Type -A System.Windows.Forms,System.Drawing; \
+                     $b = New-Object Drawing.Bitmap 1024, 768; \
+                     [Drawing.Graphics]::FromImage($b).CopyFromScreen(0, 0, 0, 0, $b.Size); \
+                     $b.Save('{}')",
+                    file.display()
+                );
+                let mut shows = std::process::Command::new("powershell");
+                let mut shows = shows
+                    .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &does])
+                    .creation_flags(0x0800_0000)
+                    .spawn()
+                    .unwrap();
+                while shows.try_wait().unwrap().is_none() {
+                    comes(|_| true);
+                }
+            }
             all_well &= is_done;
         };
         if is_told {
