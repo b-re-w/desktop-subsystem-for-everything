@@ -155,6 +155,22 @@ fn dsg() -> Option<Dsg> {
 #[derive(Default)]
 struct Wrong(Vec<String>);
 
+/// Keeps what a kernel that failed said last, each under a number of its own, in the folder that
+/// DSG_TEST_LOGS names.
+fn keep_log(dsg: &Dsg) {
+    static KEPT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let failed = places::failed_log(&dsg.state);
+    let Some(folder) = std::env::var_os("DSG_TEST_LOGS").filter(|_| failed.exists()) else {
+        return;
+    };
+    let number = KEPT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    let kept = Path::new(&folder).join(format!("kernel-failed-{number}.log"));
+    match std::fs::rename(&failed, &kept) {
+        Ok(()) => eprintln!("the kernel failed: {} says why", kept.display()),
+        Err(why) => eprintln!("{}: {why}", kept.display()),
+    }
+}
+
 impl Wrong {
     fn is<T: PartialEq + std::fmt::Debug>(&mut self, what: &str, found: T, expected: T) {
         if found != expected {
@@ -188,6 +204,17 @@ fn starts(shell: &mut Shell, command: &str) {
     shell.until("re2dy");
 }
 
+/// As [`Wrong::part`], and keeps why the kernel failed, if that is what went wrong.
+fn part(wrong: &mut Wrong, dsg: &Dsg, what: &str, work: impl FnOnce(&mut Wrong)) {
+    let before = wrong.0.len();
+    wrong.part(what, work);
+    // Another shell is open, so the kernel only ends when it fails. Its service keeps the log then.
+    if (wrong.0[before..].iter()).any(|it| it.contains("DSG shut down")) {
+        dsg.ends();
+        keep_log(dsg);
+    }
+}
+
 /// Interrupting, stopping and continuing what runs in a terminal, and the end of what is typed for it.
 fn stopping(wrong: &mut Wrong, dsg: &Dsg) {
     // What is typed for a program that reads it comes back twice: from the terminal, and from the program.
@@ -197,7 +224,7 @@ fn stopping(wrong: &mut Wrong, dsg: &Dsg) {
         shell.until("first");
         shell.until("first");
     };
-    wrong.part("Ctrl+C", |_| {
+    part(wrong, dsg, "Ctrl+C", |_| {
         dsg.terminal(&|shell| {
             reads(shell);
             shell.types("\x03");
@@ -205,7 +232,7 @@ fn stopping(wrong: &mut Wrong, dsg: &Dsg) {
             shell.until("code-130");
         });
     });
-    wrong.part("Ctrl+Z and fg", |_| {
+    part(wrong, dsg, "Ctrl+Z and fg", |_| {
         dsg.terminal(&|shell| {
             starts(shell, "sleep 100");
             shell.types("\x1a");
@@ -219,19 +246,24 @@ fn stopping(wrong: &mut Wrong, dsg: &Dsg) {
     });
     // A read of the terminal that was stopped is an interrupted call on a Mac too once it goes on, and its
     // cat ends with that (https://go.dev/issue/37329, and step 4 of Go's signal_cgo_test.go).
-    wrong.part("Ctrl+Z and fg of what reads the terminal", |_| {
-        dsg.terminal(&|shell| {
-            reads(shell);
-            shell.types("\x1a");
-            shell.until("suspended");
-            shell.types("fg\n");
-            shell.until("continued");
-            shell.until("Interrupted system call");
-            shell.types("echo code-$?\n");
-            shell.until("code-1");
-        });
-    });
-    wrong.part("Ctrl+D", |_| {
+    part(
+        wrong,
+        dsg,
+        "Ctrl+Z and fg of what reads the terminal",
+        |_| {
+            dsg.terminal(&|shell| {
+                reads(shell);
+                shell.types("\x1a");
+                shell.until("suspended");
+                shell.types("fg\n");
+                shell.until("continued");
+                shell.until("Interrupted system call");
+                shell.types("echo code-$?\n");
+                shell.until("code-1");
+            });
+        },
+    );
+    part(wrong, dsg, "Ctrl+D", |_| {
         dsg.terminal(&|shell| {
             reads(shell);
             shell.types("\x04");
@@ -278,7 +310,12 @@ fn g_fr1_a_terminals_signals_work_every_time() {
     for time in 1..=times {
         let before = wrong.0.len();
         stopping(&mut wrong, &dsg);
-        eprintln!("{time} of {times}: {} wrong", wrong.0.len() - before);
+        let found = wrong.0.len() - before;
+        (wrong.0[before..].iter_mut()).for_each(|it| *it = format!("time {time}: {it}"));
+        eprintln!(
+            "{time} of {times}: {found} wrong, {} until now",
+            wrong.0.len()
+        );
         over.send(()).unwrap();
     }
     drop(beside);

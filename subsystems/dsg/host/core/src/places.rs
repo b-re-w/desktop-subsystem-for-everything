@@ -56,6 +56,11 @@ pub fn kernel_log(state: &Path) -> PathBuf {
     state.join("kernel.log")
 }
 
+/// The same of the last one that did not end as it should, which a new start does not write over.
+pub fn failed_log(state: &Path) -> PathBuf {
+    state.join("kernel-failed.log")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -194,14 +194,18 @@ pub fn run(
             .and_then(|lock| {
                 let mut kernel = start_kernel(&programs, state, &place)?;
                 let status = kernel.wait().map_err(|why| why.to_string())?;
-                drop(lock);
-                match status.success() {
-                    true => Ok(()),
-                    false => Err(format!(
-                        "the guest's kernel ended with {status}; {} says why",
-                        places::kernel_log(state).display()
-                    )),
+                if status.success() {
+                    drop(lock);
+                    return Ok(());
                 }
+                // Before the next one begins its own.
+                let (log, kept) = (places::kernel_log(state), places::failed_log(state));
+                let says = std::fs::rename(&log, &kept).map_or(log, |()| kept);
+                drop(lock);
+                Err(format!(
+                    "the guest's kernel ended with {status}; {} says why",
+                    says.display()
+                ))
             });
         let why = ended.as_ref().err().map_or("DSG shut down", String::as_str);
         shells.end(why);
