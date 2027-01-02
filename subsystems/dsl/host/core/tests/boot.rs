@@ -1113,6 +1113,16 @@ fn leaves_out_what_changes_nothing(shell: &Shell) {
     shell.must(&["sh", "-c", "ls /proc/sys/fs/binfmt_misc/python3*"]);
     shell.wait_for_unit("systemd-user-sessions.service", "active");
     shell.must(&["test", "!", "-e", "/run/nologin"]);
+    // The journal came up beside the program that gives its folder its owners, and whoever may read it can.
+    let journal = "systemd-journald.service";
+    shell.wait_for_unit(journal, "active");
+    shell.script(
+        "set -e\n\
+         cd /run/log/journal/$(cat /etc/machine-id)\n\
+         test \"$(stat --format=%G . system.journal | sort -u)\" = systemd-journal\n\
+         read=$(setpriv --reuid=nobody --regid=adm --clear-groups journalctl --lines 1 --quiet)\n\
+         test -n \"$read\"",
+    );
     // The record of the start is there soon after, on a systemd that writes one.
     let record = "systemd-update-utmp.service";
     if shell.run(&["systemctl", "cat", record]).status.success() {

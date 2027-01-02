@@ -494,6 +494,9 @@ impl Distribution<'_> {
         let run = root.join("run");
         let memory = libc::MS_NOSUID | libc::MS_NODEV;
         mount("tmpfs", &run, "tmpfs", memory, "mode=0755")?;
+        if let Some(journal) = services::journal_folder(layers) {
+            fs::create_dir_all(root.join(journal))?;
+        }
         make_devices(&root.join("dev"))?;
         if Path::new(PARTS).is_dir() {
             let parts = run.join("dsl/parts");

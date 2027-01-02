@@ -346,6 +346,13 @@ const REMOUNT: &str = "systemd-remount-fs.service";
 /// Has the journal go on to the disk, once that is there.
 const FLUSH: &str = "systemd-journal-flush.service";
 
+/// Keeps the journal. systemd has its socket from the start, and starts it once anything writes there, which the
+/// first program of a start does.
+const JOURNAL: &str = "systemd-journald.service";
+
+/// Where the journal is while it is in memory, with a folder for each computer.
+const JOURNALS: &str = "run/log/journal";
+
 /// Tells the kernel of the formats of programs that a distribution has interpreters for ([`crate::formats`]).
 pub const FORMATS: &str = "systemd-binfmt.service";
 
@@ -754,7 +761,26 @@ pub fn without_work(layers: Layers) -> Vec<Entry> {
             text: String::new(),
         });
     }
+    if layers.has_plain(JOURNAL) && journal_folder(layers).is_some() {
+        entries.extend(passed_over(&[JOURNAL]));
+    }
     entries
+}
+
+/// The folder that the journal of this start is written to, from the distribution's root. `None` when that is not
+/// known before the start, as at the first one, which gives the distribution its number.
+///
+/// The program that gives the folders in `/run` their owners comes after the journal, for it looks for this folder
+/// and for those who may read it. With the folder there from the start it finds it either way, and the two start
+/// at the same time: what the journal writes later takes its owner and its readers from the folder.
+pub fn journal_folder(layers: Layers) -> Option<String> {
+    if layers.places_the_journal() {
+        return None;
+    }
+    let number = layers.text("etc/machine-id")?;
+    let number = number.trim();
+    let is_one = number.len() == 32 && number.bytes().all(|digit| digit.is_ascii_hexdigit());
+    is_one.then(|| format!("{JOURNALS}/{}", number.to_ascii_lowercase()))
 }
 
 /// Those of [`OF_DEVICES`] that the distribution has.
@@ -1340,6 +1366,38 @@ mod tests {
         // A unit for the script is enough, wherever the user has it.
         let own = ["etc/init.d/old", "etc/systemd/system/old.service"];
         assert!(run(&own, "").is_empty());
+    }
+
+    #[test]
+    fn l_fr3_the_journal_starts_beside_the_rest_once_its_folder_is_known() {
+        let wanted = format!("usr/lib/systemd/system/sysinit.target.wants/{JOURNAL}");
+        let disks = Disks::new("journal", &[&wanted], &[]);
+        let write = |layer: &str, path: &str, text: &str| {
+            let place = disks.0.join(layer).join(path);
+            fs::create_dir_all(place.parent().unwrap()).unwrap();
+            fs::write(place, text).unwrap();
+        };
+        let mask = Entry::Mask {
+            path: format!("/run/systemd/system/sysinit.target.wants/{JOURNAL}"),
+        };
+        let is_beside = || disks.with(without_work).contains(&mask);
+        let number = "0123456789abcdef0123456789abcdef";
+        for first in ["", "uninitialized\n"] {
+            write("image", "etc/machine-id", first);
+            assert!(!is_beside(), "{first:?}");
+        }
+        write("user", "etc/machine-id", &format!("{number}\n"));
+        assert!(is_beside());
+        assert_eq!(
+            disks.with(journal_folder),
+            Some(format!("run/log/journal/{number}"))
+        );
+        let kept = "[Journal]\nStorage=persistent\n";
+        write("user", "etc/systemd/journald.conf.d/mine.conf", kept);
+        assert!(!is_beside());
+        fs::remove_dir_all(disks.0.join("user/etc/systemd")).unwrap();
+        disks.link(&format!("user/etc/systemd/system/{JOURNAL}"), "nowhere");
+        assert!(!is_beside());
     }
 
     #[test]
