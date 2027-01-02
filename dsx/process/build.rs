@@ -7,4 +7,5 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=link_guest_program.rs");
     link_guest_program("dsx-process-host");
+    link_kernel_program("dsx-process-kernel");
 }

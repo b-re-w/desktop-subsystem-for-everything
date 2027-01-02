@@ -36,6 +36,23 @@ pub fn check(program: &str) {
     );
 }
 
+/// Finds that `program` loads none of `later` as it starts.
+#[allow(dead_code)]
+pub fn lacks(program: &str, later: &[&str]) {
+    let loaded = loaded_with(&std::fs::read(program).unwrap());
+    assert!(
+        loaded.iter().any(|name| name == "kernel32.dll"),
+        "this is not the list of what it loads: {loaded:?}"
+    );
+    let too_soon: Vec<_> = (loaded.iter())
+        .filter(|name| later.contains(&name.as_str()))
+        .collect();
+    assert!(
+        too_soon.is_empty(),
+        "the kernel's program would load {too_soon:?} as it starts"
+    );
+}
+
 /// The libraries in the import table of the 64-bit program `file`, in lower case. Those that are
 /// loaded later are in another table.
 fn loaded_with(file: &[u8]) -> Vec<String> {
