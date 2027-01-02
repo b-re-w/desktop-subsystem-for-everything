@@ -64,8 +64,8 @@ pub struct Text {
     window: HWND,
     /// Has this thread look for news.
     heard: fn(),
-    /// How often each thread with a window that the user was in was asked to use the service.
-    asked: RefCell<HashMap<u32, u32>>,
+    /// How often each thread was asked to use the service, with the window of it that the user was in first.
+    asked: RefCell<HashMap<u32, (Handle, u32)>>,
 }
 
 thread_local! {
@@ -121,7 +121,10 @@ impl Text {
         // SAFETY: a question about a window that may be gone.
         let thread = unsafe { GetWindowThreadProcessId(window as HWND, null_mut()) };
         let mut asked = self.asked.borrow_mut();
-        let times = asked.entry(thread).or_default();
+        // The number of a thread that is gone may be another one's.
+        // SAFETY: only a question.
+        asked.retain(|_, (window, _)| unsafe { IsWindow(*window as HWND) } != 0);
+        let (_, times) = asked.entry(thread).or_insert((window, 0));
         if *times < most {
             *times += 1;
             dswtext::register::reach(window as usize, &started::languages());

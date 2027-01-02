@@ -435,6 +435,9 @@ fn w_fr6_windows_own_editor_is_given_what_is_composed() {
             waits(200);
             let (text, seen) = (text_there(field), seen(field));
             println!("{what}: done {is_done}, the text is {text:?}, seen {seen:?}");
+            // The window in which Windows shows what is composed in a field of the older way.
+            let is_seen = seen.iter().any(|class| class == "MSCTFIME Composition");
+            all_well &= is_done && is_seen == is_composed;
         };
         if is_told {
             for text in ["ㅎ", "하", "한"] {
