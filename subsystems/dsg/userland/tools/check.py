@@ -148,6 +148,24 @@ class Check:
                 if line.split() and not set(line.split()) & (set(self.members) | set(NOT_MADE)):
                     self.say(LIBSYSTEM, f"{line} of Apple's list is neither made nor explained")
 
+    def dispatch(self):
+        """libdispatch looks for a class's own functions right behind the class. Nothing says so to a linker but the
+        order that Apple lists, and with another one the first object that is let go of ends the program."""
+        install = f"{SYSTEM}/libdispatch.dylib"
+        if install not in self.files:
+            return
+        done = subprocess.run([self.b.tool("llvm-nm"), "--defined-only", str(self.root / install[1:])],
+                              text=True, check=True, stdout=subprocess.PIPE)
+        at = {line.split()[-1]: int(line.split()[0], 16) for line in done.stdout.splitlines() if line.strip()}
+        pairs = [(name, name.removeprefix("__OS_").removesuffix("_vtable")) for name in at
+                 if re.fullmatch(r"__OS_dispatch_\w+_vtable", name)]
+        # A class of Objective-C is five pointers.
+        apart = [called for name, called in pairs if at[name] != at.get(f"_OBJC_CLASS_$_OS_{called}", 0) + 40]
+        if apart:
+            self.say("libdispatch", f"has the functions of {' '.join(sorted(apart))} elsewhere than behind the class")
+        if len(pairs) < 15:
+            self.say("libdispatch", f"only {len(pairs)} classes with functions of their own were found")
+
     def math(self):
         """Every function the headers of <math.h> declare for a program is in libSystem."""
         declared = set()
@@ -227,6 +245,7 @@ class Check:
             if install != LIBSYSTEM:
                 (lists / f"{pathlib.PurePath(install).stem}.txt").write_text("\n".join(lines) + "\n")
         self.libsystem()
+        self.dispatch()
         self.math()
         self.dyld()
         for name in ("hello", *programs):

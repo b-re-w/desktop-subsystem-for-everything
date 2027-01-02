@@ -592,6 +592,8 @@ class Libraries:
             *PRIVATE])
         self.member("dispatch", objects, self.crash,
                     *aliases(root / "xcodeconfig/libdispatch.aliases", "_"),
+                    # Each of its classes has its functions right behind it, which only this order makes so.
+                    f"-Wl,-order_file,{root / 'xcodeconfig/libdispatch.order'}",
                     version=self.pins["libdispatch_version"])
 
     def system_m(self):

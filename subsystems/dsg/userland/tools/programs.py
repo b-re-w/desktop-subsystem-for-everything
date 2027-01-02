@@ -499,8 +499,33 @@ exec "${{command[@]}}" -ffile-prefix-map={self.b.work}= "$@"
             shutil.copyfile(folder / made, self.root / where)
             (self.root / where).chmod(0o755)
 
+    def manual(self):
+        """The index by which man(1) finds a page, and apropos(1) and whatis(1) what pages say. The same program writes
+        it here, built for this computer, as the guest's system cannot be written to."""
+        pages = self.root / "usr/share/man"
+        folder = self.b.obj / "host-mandoc"
+        shutil.copytree(self.src / PLAIN["mandoc"][0], folder)
+        zlib = folder / "zlib"
+        shutil.copytree(self.src / "zlib/zlib", zlib)
+        (folder / "config.h").unlink(missing_ok=True)
+        (folder / "configure.local").write_text(
+            f'CC=cc\nCFLAGS="-O1 -w -I{zlib}"\nLDFLAGS="-L{zlib}"\nBUILD_CGI=0\n')
+        files = [str(file) for file in sorted(zlib.glob("*.c"))]
+        for what, command in {
+            "zlib": ["cc", "-O1", "-w", "-DHAVE_UNISTD_H", "-include", "stdint.h", "-c", *files],
+            "an archive": ["sh", "-c", "ar rcs libz.a *.o"],
+        }.items():
+            if not self.b.run("manual", what, command, cwd=zlib):
+                return
+        for command in (["./configure"], ["make", "mandoc"], ["ln", "-sf", "mandoc", "makewhatis"],
+                        ["./makewhatis", pages]):
+            if not self.b.run("manual", pathlib.PurePath(command[0]).name, command, cwd=folder):
+                return
+        if not (pages / "mandoc.db").exists():
+            raise RuntimeError("error: the manual has no index")
+
     def make(self):
-        for step in (self.ncurses, self.small, self.tools, self.zsh, self.sudo):
+        for step in (self.ncurses, self.small, self.tools, self.zsh, self.sudo, self.manual):
             print(f"programs: {step.__name__}", flush=True)
             try:
                 step()

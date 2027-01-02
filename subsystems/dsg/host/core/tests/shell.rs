@@ -5,6 +5,7 @@
 //! the first it says so and passes. The state is the test's own, apart from the user's.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use dsg_host_core::{places, starting};
@@ -15,6 +16,16 @@ use dsx_process::terminal::ShellSpec;
 
 /// Longer than all of it takes on a slow computer: what does not come by then does not come.
 const AT_MOST: Duration = Duration::from_secs(120);
+
+/// How much the guest said, for whoever watches that it goes on.
+static CAME: AtomicU64 = AtomicU64::new(0);
+
+/// What the shell of `stream` says next.
+fn next(stream: &mut ShellStream) -> ShellReply {
+    let reply = stream.reply().unwrap();
+    CAME.fetch_add(1, Ordering::Relaxed);
+    reply
+}
 
 struct Shell {
     stream: ShellStream,
@@ -80,7 +91,7 @@ impl Dsg {
         shell.input.end().unwrap();
         let (mut output, mut errors) = (Vec::new(), Vec::new());
         loop {
-            match shell.stream.reply().unwrap() {
+            match next(&mut shell.stream) {
                 ShellReply::Output { data, stderr: true } => errors.extend(data),
                 ShellReply::Output { data, .. } => output.extend(data),
                 ShellReply::Exited { code, error } => {
@@ -114,7 +125,7 @@ impl Shell {
                 self.said.drain(..at + text.len());
                 return;
             }
-            match self.stream.reply().unwrap() {
+            match next(&mut self.stream) {
                 ShellReply::Output { data, .. } => {
                     let data = String::from_utf8_lossy(&data);
                     self.said += &data;
@@ -127,7 +138,7 @@ impl Shell {
 
     fn code(mut self) -> i32 {
         loop {
-            if let ShellReply::Exited { code, error } = self.stream.reply().unwrap() {
+            if let ShellReply::Exited { code, error } = next(&mut self.stream) {
                 assert_eq!(error, None);
                 return code;
             }
@@ -278,20 +289,20 @@ fn watched(dsg: &Dsg) -> std::sync::mpsc::Sender<()> {
     let (over, still) = std::sync::mpsc::channel::<()>();
     let state = dsg.state.clone();
     std::thread::spawn(move || {
-        use std::sync::mpsc::RecvTimeoutError::{Disconnected, Timeout};
-        loop {
-            match still.recv_timeout(AT_MOST) {
-                Ok(()) => {}
-                Err(Disconnected) => return,
-                Err(Timeout) => break,
+        use std::sync::mpsc::RecvTimeoutError::Timeout;
+        let mut before = CAME.load(Ordering::Relaxed);
+        while still.recv_timeout(AT_MOST) == Err(Timeout) {
+            let now = CAME.load(Ordering::Relaxed);
+            if std::mem::replace(&mut before, now) != now {
+                continue;
             }
+            let log = places::kernel_log(&state);
+            eprintln!(
+                "nothing came for {AT_MOST:?}; where each thread of the guest is, {} says",
+                log.display()
+            );
+            std::process::exit(101);
         }
-        let log = places::kernel_log(&state);
-        eprintln!(
-            "nothing came for {AT_MOST:?}; where each thread of the guest is, {} says",
-            log.display()
-        );
-        std::process::exit(101);
     });
     over
 }
@@ -316,7 +327,6 @@ fn g_fr1_a_terminals_signals_work_every_time() {
             "{time} of {times}: {found} wrong, {} until now",
             wrong.0.len()
         );
-        over.send(()).unwrap();
     }
     drop(beside);
     dsg.ends();
