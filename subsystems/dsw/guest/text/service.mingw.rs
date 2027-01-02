@@ -70,6 +70,8 @@ struct Thread {
     /// The app was asked for a session and did not grant it yet: one that changes, and one that reads.
     changes: Cell<bool>,
     reads: Cell<bool>,
+    /// There was more for it while it waited for the one that changes.
+    more: Cell<bool>,
     told: RefCell<Editor>,
 }
 
@@ -361,7 +363,11 @@ impl Thread {
 
     /// Takes the text that the agent has, and puts it into the app.
     fn goes_on(self: &Rc<Self>) {
-        if self.changes.get() || self.has_key() {
+        if self.changes.get() {
+            self.more.set(true);
+            return;
+        }
+        if self.has_key() {
             return;
         }
         // What there is comes while this waits for the answer.
@@ -385,6 +391,9 @@ impl Thread {
             }
             own.changes.set(false);
             own.is_done(count);
+            if own.more.take() {
+                own.come_again();
+            }
         });
         if !self.session(&context, TF_ES_READWRITE, work) {
             self.changes.set(false);

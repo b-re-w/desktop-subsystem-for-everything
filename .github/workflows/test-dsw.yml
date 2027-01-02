@@ -159,6 +159,7 @@ jobs:
           --skip w_fr4_made_settings_are_those_of_the_makers_image
           --skip w_fr4_the_settings_of_this_computers_system_are_made_of_its_parts
           --skip w_fr8_the_files_of_ntfs_are_compared_with_those_that_windows_makes
+          --skip w_fr6_windows_own_editor_is_given_what_is_composed
           --nocapture --test-threads=1 > .scratch\logs\tests.txt 2>&1
 
       - name: Make the settings of a new system of the runner's parts
@@ -189,10 +190,22 @@ jobs:
           --include-ignored --nocapture --test-threads=1 bare:: shown_file::
           > .scratch\logs\core.txt 2>&1
 
+      # It changes what this computer types with, so it is behind the others.
+      - name: Type into Windows' own editor by the host's input method
+        if: ${{ !cancelled() && matrix.os == 'windows-latest' }}
+        timeout-minutes: 5
+        shell: cmd
+        env:
+          DSW_TEST_MAY_CHANGE_THE_INPUT: "1"
+        run: >-
+          cargo test --locked --target ${{ matrix.target }} --manifest-path %MANIFEST% -p dsw-guest-text --
+          --ignored --nocapture w_fr6_windows_own_editor_is_given_what_is_composed
+          > .scratch\logs\editor.txt 2>&1
+
       - name: Show what the tests said
         if: always()
         run: |
-          foreach ($log in 'tests', 'settings', 'ntfs', 'core') {
+          foreach ($log in 'tests', 'settings', 'ntfs', 'core', 'editor') {
             "=== $log"
             Get-Content ".scratch/logs/$log.txt" -ErrorAction SilentlyContinue
           }

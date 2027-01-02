@@ -7,15 +7,23 @@ use std::ffi::c_void;
 
 use dswtext::service::service;
 use dswtext::words::{self, Change, Editor, Kind};
-use windows::core::{w, PCWSTR};
+use windows::core::{implement, w, Result, BOOL, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
 };
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::LoadLibraryW;
-use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
-use windows::Win32::UI::TextServices::{CLSID_TF_ThreadMgr, ITfThreadMgr};
+use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    SendInput, SetFocus, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
+    KEYEVENTF_KEYUP, VK_A, VK_HANGUL, VK_LEFT, VK_SHIFT,
+};
+use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+use windows::Win32::UI::TextServices::{
+    CLSID_TF_ThreadMgr, ITfContext, ITfEditSession, ITfEditSession_Impl, ITfTextInputProcessorEx,
+    ITfThreadMgr, TF_DEFAULT_SELECTION, TF_ES_ASYNCDONTCARE, TF_ES_READ, TF_SELECTION,
+};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// `EM_SETEDITSTYLE`, and the style by which the field takes text of text services.
@@ -27,6 +35,17 @@ struct Agent {
     waits: Vec<Change>,
     done: u32,
     editor: Editor,
+    /// The service that told of it.
+    service: HWND,
+    /// The process whose text it is of, where others may tell of theirs as well.
+    of: Option<u32>,
+}
+
+fn process(window: HWND) -> u32 {
+    let mut process = 0;
+    // SAFETY: a window that may be gone, and a place for the number.
+    unsafe { GetWindowThreadProcessId(window, Some(&mut process)) };
+    process
 }
 
 thread_local! {
@@ -59,8 +78,14 @@ unsafe extern "system" fn agent(window: HWND, what: u32, one: WPARAM, other: LPA
                 let bytes = std::slice::from_raw_parts(data.lpData.cast(), data.cbData as usize);
                 (data.dwData, bytes)
             };
+            let from = HWND(one.0 as *mut c_void);
+            if AGENT.with_borrow(|agent| agent.of.is_some_and(|of| of != process(from))) {
+                return LRESULT(1);
+            }
             AGENT.with_borrow_mut(|agent| match kind {
-                words::EDITOR => agent.editor = Editor::read(bytes).unwrap(),
+                words::EDITOR => {
+                    (agent.editor, agent.service) = (Editor::read(bytes).unwrap(), from);
+                }
                 words::DONE => agent.done += u32::from_le_bytes(bytes.try_into().unwrap()),
                 _ => panic!("the service says {kind:#x}"),
             });
@@ -73,6 +98,14 @@ unsafe extern "system" fn agent(window: HWND, what: u32, one: WPARAM, other: LPA
 
 /// Lets the windows of this thread do what they have to, until `is_so`.
 fn until(what: &str, is_so: impl Fn(&Agent) -> bool) {
+    if !comes(is_so) {
+        let editor = AGENT.with_borrow(|agent| agent.editor.clone());
+        panic!("{what} does not come: {editor:?}");
+    }
+}
+
+/// Whether it is so within five seconds.
+fn comes(is_so: impl Fn(&Agent) -> bool) -> bool {
     for _ in 0..500 {
         let mut message = MSG::default();
         // SAFETY: a place for a message of this thread's windows.
@@ -83,12 +116,11 @@ fn until(what: &str, is_so: impl Fn(&Agent) -> bool) {
             }
         }
         if AGENT.with_borrow(&is_so) {
-            return;
+            return true;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    let editor = AGENT.with_borrow(|agent| agent.editor.clone());
-    panic!("{what} does not come: {editor:?}");
+    false
 }
 
 fn units(text: &str) -> Vec<u16> {
@@ -102,9 +134,18 @@ fn text_of(window: HWND) -> String {
     String::from_utf16_lossy(&text[..len as usize])
 }
 
-#[test]
-#[ignore = "shows a window and takes the keyboard"]
-fn w_fr6_what_the_host_composes_is_composed_in_the_field_and_the_field_is_told_of() {
+/// A field of a window that is shown, with the service in its thread.
+struct Scene {
+    top: HWND,
+    field: HWND,
+    manager: ITfThreadMgr,
+    client: u32,
+    service: ITfTextInputProcessorEx,
+    own: HWND,
+}
+
+/// Begins one with a field of the class `kind`.
+fn scene(kind: PCWSTR) -> Scene {
     let class: Vec<u16> = words::AGENT.encode_utf16().chain([0]).collect();
     let service_class: Vec<u16> = words::SERVICE.encode_utf16().chain([0]).collect();
     // SAFETY: windows of this thread's, names that end with a zero, and Windows' own objects on their thread.
@@ -125,7 +166,7 @@ fn w_fr6_what_the_host_composes_is_composed_in_the_field_and_the_field_is_told_o
         window(PCWSTR(class.as_ptr()), WINDOW_STYLE(0), hidden, 0).unwrap();
         LoadLibraryW(w!("msftedit.dll")).unwrap();
         let top = window(w!("STATIC"), WS_POPUP | WS_VISIBLE, None, 300).unwrap();
-        let field = window(w!("RICHEDIT50W"), WS_CHILD | WS_VISIBLE, Some(top), 200).unwrap();
+        let field = window(kind, WS_CHILD | WS_VISIBLE, Some(top), 200).unwrap();
         let style = Some(LPARAM(TAKES_TEXT));
         SendMessageW(field, SET_STYLE, Some(WPARAM(TAKES_TEXT as usize)), style);
         let manager: ITfThreadMgr =
@@ -133,7 +174,7 @@ fn w_fr6_what_the_host_composes_is_composed_in_the_field_and_the_field_is_told_o
         (top, field, manager)
     };
     // SAFETY: as above.
-    let (service, own) = unsafe {
+    let (client, service, own) = unsafe {
         let client = manager.Activate().unwrap();
         let _ = SetForegroundWindow(top);
         SetFocus(Some(field)).unwrap();
@@ -141,39 +182,78 @@ fn w_fr6_what_the_host_composes_is_composed_in_the_field_and_the_field_is_told_o
         service.ActivateEx(&manager, client, 0).unwrap();
         let name = PCWSTR(service_class.as_ptr());
         let own = FindWindowExW(Some(HWND_MESSAGE), None, name, None).unwrap();
-        (service, own)
+        (client, service, own)
     };
-    until("the field", |agent| agent.editor.kind == Kind::Text);
-    AGENT.with_borrow(|agent| assert_eq!(agent.editor.window, top.0 as usize as u32));
-    let does = |changes: Vec<Change>| {
+    Scene {
+        top,
+        field,
+        manager,
+        client,
+        service,
+        own,
+    }
+}
+
+impl Scene {
+    /// Has the service do `changes`, and waits until it says that it did.
+    fn does(&self, changes: Vec<Change>) {
+        let count = self.has(changes);
+        until("that it is done", |agent| agent.done == count);
+    }
+
+    /// Tells the service that there are `changes`. How many it is to say are done.
+    fn has(&self, changes: Vec<Change>) -> u32 {
         let count = AGENT.with_borrow_mut(|agent| {
             agent.done = 0;
             agent.waits.extend(changes);
             agent.waits.len() as u32
         });
         // SAFETY: a message without anything to the service's window.
-        unsafe { PostMessageW(Some(own), words::THERE_IS, WPARAM(0), LPARAM(0)).unwrap() };
-        until("that it is done", |agent| agent.done == count);
-    };
-    let composes = |text: &str| Change::Composes {
+        unsafe { PostMessageW(Some(self.own), words::THERE_IS, WPARAM(0), LPARAM(0)).unwrap() };
+        count
+    }
+
+    fn ends(self) {
+        // SAFETY: what was begun above.
+        unsafe {
+            self.service.Deactivate().unwrap();
+            self.manager.Deactivate().unwrap();
+            DestroyWindow(self.top).unwrap();
+        }
+    }
+}
+
+fn composes(text: &str) -> Change {
+    Change::Composes {
         text: units(text),
         cursor: units(text).len() as u32,
-    };
-    let types = |text: &str| Change::Types { text: units(text) };
-    does(vec![composes("ㅎ"), composes("하"), composes("한")]);
-    assert_eq!(text_of(field), "한");
+    }
+}
+
+fn types(text: &str) -> Change {
+    Change::Types { text: units(text) }
+}
+
+#[test]
+#[ignore = "shows a window and takes the keyboard"]
+fn w_fr6_what_the_host_composes_is_composed_in_the_field_and_the_field_is_told_of() {
+    let scene = scene(w!("RICHEDIT50W"));
+    until("the field", |agent| agent.editor.kind == Kind::Text);
+    AGENT.with_borrow(|agent| assert_eq!(agent.editor.window, scene.top.0 as usize as u32));
+    scene.does(vec![composes("ㅎ"), composes("하"), composes("한")]);
+    assert_eq!(text_of(scene.field), "한");
     until("what is composed", |agent| agent.editor.composed == (0, 1));
     AGENT.with_borrow(|agent| assert!(agent.editor.cursor.is_some()));
-    does(vec![types("한"), composes("그")]);
-    assert_eq!(text_of(field), "한그");
+    scene.does(vec![types("한"), composes("그")]);
+    assert_eq!(text_of(scene.field), "한그");
     until("the next one", |agent| agent.editor.composed == (1, 2));
     // Taken back letter by letter, until there is nothing of it.
-    does(vec![composes("ㄱ"), composes("")]);
-    assert_eq!(text_of(field), "한");
-    does(vec![types("국어")]);
-    assert_eq!(text_of(field), "한국어");
+    scene.does(vec![composes("ㄱ"), composes("")]);
+    assert_eq!(text_of(scene.field), "한");
+    scene.does(vec![types("국어")]);
+    assert_eq!(text_of(scene.field), "한국어");
     // A word is made anew, as when it is turned into other letters.
-    does(vec![
+    scene.does(vec![
         Change::Deletes {
             before: 3,
             after: 0,
@@ -181,16 +261,273 @@ fn w_fr6_what_the_host_composes_is_composed_in_the_field_and_the_field_is_told_o
         composes("韓國語"),
         types("韓國語"),
     ]);
-    assert_eq!(text_of(field), "韓國語");
+    assert_eq!(text_of(scene.field), "韓國語");
     until("the word", |agent| {
         agent.editor.text.starts_with(&units("韓國語"))
             && agent.editor.composed.0 == agent.editor.composed.1
     });
     AGENT.with_borrow(|agent| assert_eq!(agent.editor.selection, (3, 3)));
-    // SAFETY: what was begun above.
-    unsafe {
-        service.Deactivate().unwrap();
-        manager.Deactivate().unwrap();
-        DestroyWindow(top).unwrap();
+    scene.ends();
+}
+
+thread_local! {
+    /// What the field was told of input methods: the message, and its flags.
+    static TOLD: RefCell<Vec<(u32, isize)>> = const { RefCell::new(Vec::new()) };
+}
+
+unsafe extern "system" fn hears(
+    window: HWND,
+    what: u32,
+    one: WPARAM,
+    other: LPARAM,
+    _: usize,
+    _: usize,
+) -> LRESULT {
+    let is_of_it = matches!(
+        what,
+        WM_IME_STARTCOMPOSITION | WM_IME_COMPOSITION | WM_IME_ENDCOMPOSITION | WM_IME_CHAR
+    );
+    if is_of_it {
+        TOLD.with_borrow_mut(|told| told.push((what, other.0)));
     }
+    // SAFETY: what Windows gave, handed on.
+    unsafe { DefSubclassProc(window, what, one, other) }
+}
+
+/// The windows of this thread that are seen now, by their class.
+fn seen() -> Vec<String> {
+    unsafe extern "system" fn each(window: HWND, all: LPARAM) -> BOOL {
+        let mut class = [0; 128];
+        // SAFETY: the list of the caller, which waits, and as much room as said.
+        unsafe {
+            if IsWindowVisible(window).as_bool() {
+                let len = GetClassNameW(window, &mut class) as usize;
+                let all = &mut *(all.0 as *mut Vec<String>);
+                all.push(String::from_utf16_lossy(&class[..len]));
+            }
+        }
+        true.into()
+    }
+    let mut all: Vec<String> = Vec::new();
+    // SAFETY: the list is there until this comes back.
+    let _ = unsafe {
+        EnumThreadWindows(
+            GetCurrentThreadId(),
+            Some(each),
+            LPARAM(&raw mut all as isize),
+        )
+    };
+    all
+}
+
+/// What the field lets a text service know of it.
+#[implement(ITfEditSession)]
+struct Asks(ITfContext);
+
+impl ITfEditSession_Impl for Asks_Impl {
+    fn DoEditSession(&self, ec: u32) -> Result<()> {
+        let mut all = [TF_SELECTION::default()];
+        let mut count = 0;
+        // SAFETY: Windows' own objects in a session, and room for one selection.
+        unsafe {
+            let asked = self
+                .0
+                .GetSelection(ec, TF_DEFAULT_SELECTION, &mut all, &mut count);
+            println!("its selection: {asked:?}, {count} of them");
+            std::mem::ManuallyDrop::drop(&mut all[0].range);
+            println!(
+                "its flags: {:?}",
+                self.0.GetStatus().map(|it| it.dwStaticFlags)
+            );
+            let window = self.0.GetActiveView().and_then(|view| view.GetWnd());
+            println!("the window of its view: {window:?}");
+        }
+        Ok(())
+    }
+}
+
+/// The field of Notepad and of most older apps, which knows input methods only by the older way (IMM32).
+#[test]
+#[ignore = "shows a window and takes the keyboard"]
+fn w_fr6_a_field_of_the_older_way_is_given_what_is_composed_and_what_is_typed() {
+    let scene = scene(w!("EDIT"));
+    // SAFETY: a window of this thread's, and a function that is there as long as it.
+    unsafe { SetWindowSubclass(scene.field, Some(hears), 1, 0).unwrap() };
+    // SAFETY: Windows' own objects, on their thread.
+    unsafe {
+        let context = scene.manager.GetFocus().and_then(|it| it.GetTop());
+        println!("the field's text for text services: {context:?}");
+        if let Ok(context) = context {
+            let asks: ITfEditSession = Asks(context.clone()).into();
+            let how = TF_ES_READ | TF_ES_ASYNCDONTCARE;
+            let asked = context.RequestEditSession(scene.client, &asks, how);
+            println!("a session of it: {asked:?}");
+        }
+    }
+    until("the field", |agent| agent.editor.kind == Kind::Text);
+    let now = |what: &str| {
+        let told = TOLD.with_borrow_mut(std::mem::take);
+        let editor = AGENT.with_borrow(|agent| agent.editor.clone());
+        let text = text_of(scene.field);
+        println!(
+            "{what}: {text:?}, told {told:x?}, seen {:?}, {editor:?}",
+            seen()
+        );
+        told
+    };
+    now("the field");
+    // One by one, as the host gives them.
+    for text in ["ㅎ", "하", "한"] {
+        scene.does(vec![composes(text)]);
+        let told = now(text);
+        let is_told = told.iter().any(|(what, _)| *what == WM_IME_COMPOSITION);
+        assert!(is_told, "the field hears nothing of {text}");
+    }
+    scene.does(vec![types("한"), composes("그")]);
+    now("한, and 그 behind it");
+    scene.does(vec![types("글")]);
+    until("the text", |_| text_of(scene.field) == "한글");
+    now("한글");
+    scene.ends();
+}
+
+/// A key that the app did not take yet goes before the text, and the text comes behind it with no other key.
+#[test]
+#[ignore = "shows a window and takes the keyboard"]
+fn w_fr6_text_behind_a_key_waits_for_that_key_alone() {
+    for kind in [w!("RICHEDIT50W"), w!("EDIT")] {
+        let scene = scene(kind);
+        until("the field", |agent| agent.editor.kind == Kind::Text);
+        let mut before = String::new();
+        for (key, letter) in [(VK_A, "a"), (VK_SHIFT, ""), (VK_HANGUL, ""), (VK_LEFT, "")] {
+            let press = |up| INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: key,
+                        dwFlags: up,
+                        ..KEYBDINPUT::default()
+                    },
+                },
+            };
+            let both = [press(KEYBD_EVENT_FLAGS(0)), press(KEYEVENTF_KEYUP)];
+            // SAFETY: as many keys as said, of the size said.
+            let sent = unsafe { SendInput(&both, size_of::<INPUT>() as i32) };
+            assert_eq!(sent, 2);
+            let count = scene.has(vec![types("한")]);
+            until(&format!("the text behind {key:?}"), |agent| {
+                agent.done == count
+            });
+            before = format!("{before}{letter}한");
+            until(&before, |_| text_of(scene.field) == before);
+        }
+        scene.ends();
+    }
+}
+
+/// Windows is told of the service and has every app use it, as in a guest, and its own editor is opened. That stays, so it
+/// is only for a computer that is thrown away behind it, and the one who starts it says so.
+#[test]
+#[ignore = "changes the input method of this computer"]
+fn w_fr6_windows_own_editor_is_given_what_is_composed() {
+    if std::env::var_os("DSW_TEST_MAY_CHANGE_THE_INPUT").is_none() {
+        println!("left out: DSW_TEST_MAY_CHANGE_THE_INPUT is not set");
+        return;
+    }
+    let runs = |program: &str, all: &[&str]| {
+        let done = std::process::Command::new(program).args(all).output();
+        let done = done.unwrap();
+        println!(
+            "{program} {all:?}: {}",
+            String::from_utf8_lossy(&done.stdout)
+        );
+        done.status.success()
+    };
+    let own = std::env::current_exe().unwrap();
+    let library = own.ancestors().nth(2).unwrap().join("dswtext.dll");
+    assert!(library.is_file(), "{} is not there", library.display());
+    let id = format!("{{{:?}}}", dswtext::register::SERVICE);
+    let key = format!(r"HKLM\SOFTWARE\Classes\CLSID\{id}\InprocServer32");
+    let library = library.to_string_lossy();
+    assert!(runs("reg", &["add", &key, "/ve", "/d", &library, "/f"]));
+    let model = ["add", &key, "/v", "ThreadingModel", "/d", "Apartment", "/f"];
+    assert!(runs("reg", &model));
+    dswtext::register::add(&[0x0409]).unwrap();
+    let (uses, steps) = dswtext::register::use_it(&[0x0409]);
+    println!("used: {uses}, {steps:#?}");
+    let class: Vec<u16> = words::AGENT.encode_utf16().chain([0]).collect();
+    // SAFETY: a window of this thread's that nobody sees, and a name that ends with a zero.
+    unsafe {
+        RegisterClassW(&WNDCLASSW {
+            lpfnWndProc: Some(agent),
+            lpszClassName: PCWSTR(class.as_ptr()),
+            ..WNDCLASSW::default()
+        });
+        let (name, none) = (PCWSTR(class.as_ptr()), PCWSTR::null());
+        let (how, style, hidden) = (WINDOW_EX_STYLE(0), WINDOW_STYLE(0), Some(HWND_MESSAGE));
+        CreateWindowExW(how, name, none, style, 0, 0, 0, 0, hidden, None, None, None).unwrap();
+    }
+    let mut all_well = true;
+    // A guest has no program of Windows' own that looks after input methods in a session.
+    for has_helper in [true, false] {
+        if !has_helper {
+            runs("taskkill", &["/f", "/im", "ctfmon.exe"]);
+        }
+        println!("=== with ctfmon.exe: {has_helper}");
+        runs("tasklist", &["/fi", "imagename eq ctfmon.exe"]);
+        let mut editor = std::process::Command::new("notepad.exe").spawn().unwrap();
+        let of = Some(editor.id());
+        AGENT.set(Agent {
+            of,
+            ..Agent::default()
+        });
+        let find = || {
+            let (mut top, mut field) = (None, None);
+            // SAFETY: questions about windows that may be gone.
+            unsafe {
+                while let Ok(next) = FindWindowExW(None, top, w!("Notepad"), None) {
+                    top = Some(next);
+                    if Some(process(next)) == of {
+                        field = FindWindowExW(top, None, w!("Edit"), None).ok();
+                        break;
+                    }
+                }
+            }
+            top.zip(field)
+        };
+        assert!(comes(|_| find().is_some()), "the editor shows no field");
+        let (top, field) = find().unwrap();
+        // SAFETY: a window that may be gone.
+        let is_front = unsafe { SetForegroundWindow(top) };
+        let is_told = comes(|agent| agent.editor.kind == Kind::Text);
+        let now = AGENT.with_borrow(|agent| agent.editor.clone());
+        println!("in front: {is_front:?}, told: {is_told}, {now:?}");
+        runs("tasklist", &["/m", "dswtext.dll"]);
+        let text = || {
+            let mut text = [0u16; 256];
+            let (size, into) = (WPARAM(text.len()), LPARAM(text.as_mut_ptr() as isize));
+            // SAFETY: Windows itself brings this message's text from one process to another.
+            let len = unsafe { SendMessageW(field, WM_GETTEXT, Some(size), Some(into)) };
+            String::from_utf16_lossy(&text[..len.0 as usize])
+        };
+        for change in [composes("ㅎ"), composes("하"), composes("한"), types("한")] {
+            if !is_told {
+                break;
+            }
+            let what = format!("{change:?}");
+            let service = AGENT.with_borrow_mut(|agent| {
+                (agent.done, agent.waits) = (0, vec![change]);
+                agent.service
+            });
+            // SAFETY: a message without anything to a window that may be gone.
+            let _ = unsafe { PostMessageW(Some(service), words::THERE_IS, WPARAM(0), LPARAM(0)) };
+            let is_done = comes(|agent| agent.done == 1);
+            println!("{what}: done {is_done}, the text is {:?}", text());
+            all_well &= is_done;
+        }
+        all_well &= is_told && comes(|_| text() == "한");
+        editor.kill().unwrap();
+        editor.wait().unwrap();
+    }
+    assert!(all_well, "what came is said above");
 }
