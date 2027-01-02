@@ -407,12 +407,7 @@ impl<'a> Bare<'a> {
         };
         let word = |at: usize| (at + 4 <= written as usize).then(|| page[at / 4]);
         check("WHvGetVirtualProcessorInterruptControllerState2", code).ok()?;
-        Some(Controller {
-            on: word(0xF0)?,
-            timer: word(0x320)?,
-            begun: word(0x380)?,
-            left: word(0x390)?,
-        })
+        Controller::of(word)
     }
 
     fn set(&self, name: WHV_REGISTER_NAME, value: WHV_REGISTER_VALUE) -> Result<()> {

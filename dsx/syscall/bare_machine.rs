@@ -150,3 +150,168 @@ impl<'a> Bare<'a> {
         self.host.standing()
     }
 }
+
+/// On every host that makes one.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bare::Table;
+    use crate::x86_64::{Reg, Segment, Value};
+    use dsx_memory::PAGE;
+
+    // Where the test's things lie in memory, whose addresses are its own places.
+    const CODE: u64 = PAGE;
+    const SEGMENTS: u64 = 3 * PAGE;
+    const TASK: u64 = SEGMENTS + 0x800;
+    const GATES: u64 = 4 * PAGE;
+    const TABLES: u64 = 5 * PAGE;
+    const STACK: u64 = 9 * PAGE;
+    const TASK_LEN: u16 = 104;
+
+    /// Memory with `code` of 64 bits in it, and how a processor begins with that.
+    fn with(code: &[u8]) -> (Pool, Start) {
+        let pool = Pool::create(1 << 20).unwrap();
+        pool.commit(0, pool.len()).unwrap();
+        let word = |at: u64, word: u64| pool.write(at, &word.to_le_bytes()).unwrap();
+        // The third table has the first 2 MiB in one piece.
+        word(TABLES, (TABLES + PAGE) | 3);
+        word(TABLES + PAGE, (TABLES + 2 * PAGE) | 3);
+        word(TABLES + 2 * PAGE, 0x83);
+        word(SEGMENTS + 0x10, 0x0020_9B00_0000_0000);
+        word(SEGMENTS + 0x18, 0x00CF_9300_0000_FFFF);
+        let task = u64::from(TASK_LEN - 1) | TASK << 16 | 0x89 << 40;
+        word(SEGMENTS + 0x20, task);
+        pool.write(CODE, code).unwrap();
+        let value = |reg, word| (reg, Value::Word(word));
+        let segment = |selector, attributes| {
+            Value::Segment(Segment {
+                selector,
+                attributes,
+            })
+        };
+        let table = |base, limit| Table { base, limit };
+        let start = Start {
+            registers: vec![
+                value(Reg::Cr3, TABLES),
+                value(Reg::Cr0, 0x8005_0033),
+                value(Reg::Cr4, 0x620),
+                value(Reg::Efer, 1 | 1 << 8 | 1 << 10 | 1 << 11),
+                (Reg::Cs, segment(0x10, 0xA09B)),
+                (Reg::Ss, segment(0x18, 0xC093)),
+                value(Reg::Rflags, 2),
+                value(Reg::Rip, CODE),
+                value(Reg::Rsp, STACK),
+            ],
+            segments: table(SEGMENTS, 0x2F),
+            gates: table(GATES, 256 * 16 - 1),
+            task: (0x20, table(TASK, TASK_LEN - 1)),
+        };
+        (pool, start)
+    }
+
+    #[test]
+    #[ignore = "needs a hypervisor of the host's"]
+    fn x_fr24_every_register_is_told_as_the_code_left_it_and_an_answer_changes_only_its_own() {
+        let mut code = Vec::new();
+        // `mov` of a number of 32 bits to each of the sixteen but the stack's: its number, and 0x1000.
+        for number in (0u8..16).filter(|number| *number != 4) {
+            code.extend([0x40 | number >> 3, 0xB8 | number & 7]);
+            code.extend((0x1000 + u32::from(number)).to_le_bytes());
+        }
+        // `in eax, 0x80`, `out 0x81, eax`.
+        code.extend([0xE5, 0x80]);
+        let behind = CODE + code.len() as u64;
+        code.extend([0xE7, 0x81]);
+        let (pool, start) = with(&code);
+        let mut bare = Bare::new(&pool).unwrap();
+        bare.start(&start).unwrap();
+        assert_eq!(bare.run().unwrap(), Left::PortRead { port: 0x80, len: 4 });
+        let stands = bare.standing().unwrap();
+        let word = |number: u64| 0x1000 + number;
+        assert_eq!((stands.result, stands.stack), (word(0), STACK));
+        // By their numbers: rcx, rdx, r8 and r9; and rbx, rbp, rsi, rdi and r12 to r15.
+        assert_eq!(stands.given, [1, 2, 8, 9].map(word));
+        assert_eq!(stands.kept, [3, 5, 6, 7, 12, 13, 14, 15].map(word));
+        assert_eq!((stands.tables, stands.fault), (TABLES, 0));
+        assert_eq!(stands.modes & 0xD01, 0xD01);
+        assert!(!stands.program);
+
+        bare.give(0xFEDC_BA98).unwrap();
+        let wrote = Left::PortWrite {
+            port: 0x81,
+            len: 4,
+            value: 0xFEDC_BA98,
+        };
+        assert_eq!(bare.run().unwrap(), wrote);
+        let after = bare.standing().unwrap();
+        assert_eq!(after.result, 0xFEDC_BA98);
+        // Some hosts say where the code goes on, and others where it stands.
+        assert!((behind..=behind + 2).contains(&after.at), "{after:#x?}");
+        assert_eq!((after.given, after.kept), (stands.given, stands.kept));
+    }
+
+    #[test]
+    #[ignore = "needs a hypervisor of the host's"]
+    fn x_fr24_code_that_goes_on_for_ever_is_stopped_from_another_thread_and_goes_on_again() {
+        // `inc dword ptr [0x2000]`, and back to it.
+        const COUNT: u64 = 2 * PAGE;
+        let (pool, start) = with(&[0xFF, 0x04, 0x25, 0, 0x20, 0, 0, 0xEB, 0xF7]);
+        let counted = || {
+            let mut count = [0; 4];
+            pool.read(COUNT, &mut count).unwrap();
+            u32::from_le_bytes(count)
+        };
+        let mut bare = Bare::new(&pool).unwrap();
+        bare.start(&start).unwrap();
+        let stopper = bare.stopper().unwrap();
+        for round in 0..100 {
+            // Before the run as well as in it, and never lost between the two.
+            let stopper = stopper.clone();
+            let before = counted();
+            let asks = std::thread::spawn(move || stopper.stop().unwrap());
+            assert_eq!(bare.run().unwrap(), Left::Interrupted, "round {round}");
+            asks.join().unwrap();
+            let at = bare.standing().unwrap().at;
+            assert!([CODE, CODE + 7].contains(&at), "{at:#x}");
+            assert!(counted() >= before);
+        }
+        assert_ne!(counted(), 0);
+        drop(bare);
+        // Nothing is there to stop.
+        stopper.stop().unwrap();
+    }
+
+    #[test]
+    #[ignore = "needs a hypervisor of the host's"]
+    fn x_nfr4_the_processors_interrupt_controller_says_what_its_timer_does() {
+        // `mov eax, 0xFEE00000` needs the page of the controller: it is mapped below. `mov dword ptr [rax + 0xF0], 0x1FF`, the
+        // timer kept off with the number 0x40 and 1000 to count, and `out 0x81, al`.
+        let mut code = vec![0xB8, 0, 0, 0xE0, 0xFE];
+        for (place, word) in [(0xF0u32, 0x1FFu32), (0x320, 0x1_0040), (0x380, 1000)] {
+            code.extend([0xC7, 0x80]);
+            code.extend(place.to_le_bytes());
+            code.extend(word.to_le_bytes());
+        }
+        code.extend([0xE6, 0x81]);
+        let (pool, start) = with(&code);
+        // The fourth GiB begins with a table of its own, whose piece of 2 MiB is at the controller. It is not kept in a cache.
+        let word = |at: u64, word: u64| pool.write(at, &word.to_le_bytes()).unwrap();
+        let more = TABLES + 3 * PAGE;
+        word(TABLES + PAGE + 3 * 8, more | 3);
+        let piece = LOCAL_APIC >> 21 & 511;
+        word(more + piece * 8, LOCAL_APIC | 0x9B);
+        let mut bare = Bare::new(&pool).unwrap();
+        bare.start(&start).unwrap();
+        assert!(matches!(
+            bare.run().unwrap(),
+            Left::PortWrite { port: 0x81, .. }
+        ));
+        let told = match bare.controller() {
+            // A Windows from before this call does not tell.
+            None if cfg!(windows) => return,
+            told => told.unwrap(),
+        };
+        assert_eq!((told.on, told.timer, told.begun), (0x1FF, 0x1_0040, 1000));
+        assert!(told.left <= 1000);
+    }
+}

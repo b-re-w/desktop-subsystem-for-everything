@@ -553,12 +553,28 @@ impl Drop for Kept {
     }
 }
 
+/// Why the host gives this program no KVM, in words for its user.
+fn no_kvm(why: Error) -> Error {
+    let how = match why.kind() {
+        std::io::ErrorKind::NotFound => {
+            "this computer has no /dev/kvm: virtualization is turned off in its firmware, or the system's module for it is \
+             not there"
+        }
+        std::io::ErrorKind::PermissionDenied => {
+            "this user may not use /dev/kvm: a member of the group that it belongs to, mostly kvm, may"
+        }
+        _ => "/dev/kvm cannot be used",
+    };
+    Error::new(why.kind(), format!("{how} ({why})"))
+}
+
 /// The host's KVM, when it has what a compartment here needs.
 pub(crate) fn kvm() -> Result<std::fs::File> {
     let kvm = std::fs::File::options()
         .read(true)
         .write(true)
-        .open("/dev/kvm")?;
+        .open("/dev/kvm")
+        .map_err(no_kvm)?;
     let has = |what: u64| {
         // SAFETY: the request takes a number.
         unsafe { asked(kvm.as_raw_fd(), CHECK_EXTENSION, what) }
@@ -800,6 +816,20 @@ impl Compartment {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn x_fr24_a_computer_without_kvm_says_what_is_off() {
+        for (number, word) in [(libc::ENOENT, "firmware"), (libc::EACCES, "group")] {
+            let host = Error::from_raw_os_error(number);
+            let why = no_kvm(Error::from_raw_os_error(number));
+            assert_eq!(why.kind(), host.kind());
+            let why = why.to_string();
+            assert!(
+                why.contains(word) && why.contains(&host.to_string()),
+                "{why}"
+            );
+        }
+    }
 
     #[test]
     fn xfr33_a_thread_is_in_the_kernel_by_its_stack_segment() {

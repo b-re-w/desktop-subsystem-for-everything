@@ -125,6 +125,25 @@ pub struct Controller {
     pub left: u32,
 }
 
+impl Controller {
+    /// What `word` reads at the places that these registers have in the controller's own page.
+    #[cfg_attr(
+        not(all(
+            target_arch = "x86_64",
+            any(windows, all(target_os = "linux", feature = "compartment-on-linux"))
+        )),
+        allow(dead_code)
+    )]
+    fn of(word: impl Fn(usize) -> Option<u32>) -> Option<Self> {
+        Some(Self {
+            on: word(0xF0)?,
+            timer: word(0x320)?,
+            begun: word(0x380)?,
+            left: word(0x390)?,
+        })
+    }
+}
+
 /// The registers of the processor, as a report has them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Standing {
