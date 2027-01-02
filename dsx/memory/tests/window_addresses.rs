@@ -1,6 +1,6 @@
 //! Addresses are not memory: a window far larger than what is in it costs the host nothing, neither
 //! memory nor the promise of it, page tables and the window's own records included.
-#![cfg(any(windows, target_os = "linux"))]
+#![cfg(any(windows, target_os = "linux", target_os = "android"))]
 
 use dsx_memory::{Access, Pool, Window, PAGE};
 
@@ -29,7 +29,7 @@ fn held() -> u64 {
 }
 
 /// The bytes of this process's own that the host has in memory for it, and of its page tables.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn held() -> u64 {
     let status = std::fs::read_to_string("/proc/self/status").unwrap();
     let kib = |name: &str| {

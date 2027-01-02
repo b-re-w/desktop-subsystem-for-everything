@@ -1,5 +1,5 @@
 //! A pool's room for files: the host's own pages of a file at addresses that follow the pool's.
-#![cfg(any(windows, target_os = "linux"))]
+#![cfg(any(windows, target_os = "linux", target_os = "android"))]
 
 use dsx_memory::{FileMemory, Pool, PAGE, VIEW};
 use std::fs::{File, OpenOptions};
@@ -224,7 +224,7 @@ fn fr51_a_file_is_shown_only_in_pieces_of_the_room_and_of_the_file() {
 
 /// Of the bytes from `at` for `len`, as /proc/self/smaps counts them: those in memory, and those
 /// of them that are this process's own (anonymous) rather than the host's cache of a file.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn held(pool: &Pool, at: u64, len: u64) -> (u64, u64) {
     let start = pool.address(at) as u64;
     let end = start + len;
@@ -259,7 +259,7 @@ fn held(pool: &Pool, at: u64, len: u64) -> (u64, u64) {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn fr51_pages_of_a_file_that_are_read_and_written_are_only_the_hosts_cache() {
     let on_disk = Temporary::new("cache", 32, 0);
     let pool = Pool::with_room(LEN, ROOM).unwrap();
@@ -290,7 +290,7 @@ fn fr51_pages_of_a_file_that_are_read_and_written_are_only_the_hosts_cache() {
 /// What the kernel's process puts in a page that programs share is in the memory of those
 /// programs, and the kernel's process holds none of it once it is done with the page.
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn fr51_a_page_the_kernel_filled_for_programs_is_in_their_memory_alone() {
     let pool = Pool::create(LEN).unwrap();
     pool.write(0, &[5; 4 * PAGE as usize]).unwrap();
@@ -312,7 +312,7 @@ fn fr51_a_page_the_kernel_filled_for_programs_is_in_their_memory_alone() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn fr51_a_page_of_a_file_that_the_host_cut_short_reads_as_zeros_to_the_kernel() {
     let on_disk = Temporary::new("cut", 16, 0);
     let pool = Pool::with_room(LEN, ROOM).unwrap();

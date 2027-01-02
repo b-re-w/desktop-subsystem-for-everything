@@ -1,5 +1,10 @@
 //! Where a pool for a kernel begins, which the kernel's pages depend on, and what that costs.
-#![cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#![cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 
 use dsx_memory::{Pool, VIEW};
 

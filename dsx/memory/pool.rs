@@ -14,12 +14,15 @@ use std::io::{Error, ErrorKind, Result};
 use std::sync::{Mutex, MutexGuard};
 
 #[cfg_attr(windows, path = "pool.mingw.rs")]
-#[cfg_attr(target_os = "linux", path = "pool.linux.rs")]
+#[cfg_attr(
+    any(target_os = "linux", target_os = "android"),
+    path = "pool.linux.rs"
+)]
 #[cfg_attr(target_os = "macos", path = "pool.macos.rs")]
 mod host;
 #[cfg(any(windows, target_os = "macos"))]
 pub(crate) use host::Behind;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub use host::PoolFile;
 #[cfg(windows)]
 pub(crate) use host::{protect, Section, Tables};
@@ -212,7 +215,7 @@ impl Pool {
     /// As [`Pool::for_kernel`], in a file of its own in `folder`: a file system in memory that is
     /// this program's alone and that gives a file its memory page by page (tmpfs mounted with
     /// `huge=never`). [`Pool::pages_alone`] says so then.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     pub fn for_kernel_in(
         len: u64,
         room: u64,
@@ -229,9 +232,9 @@ impl Pool {
     /// back ([`Pool::discard`]) is then no page of the pool's any more. Memory the host has in
     /// larger parts is not taken out of the pool while somebody holds any page of the part.
     pub fn pages_alone(&self) -> bool {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         let alone = self.host.pages_alone();
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
         let alone = false;
         alone
     }
@@ -284,7 +287,7 @@ impl Pool {
 
     /// This process's handle of the pool. Another process opens the pool from a handle of its
     /// own to the same thing, which whoever started it gives it.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     pub fn handle(&self) -> usize {
         self.host.handle()
     }
@@ -314,7 +317,7 @@ impl Pool {
     ///
     /// `handle` is this process's own handle of a pool of `len` bytes, from [`Pool::handle`]
     /// of the process that made it, and nothing else uses or closes it.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     pub unsafe fn open(handle: usize, len: u64) -> Result<Self> {
         Ok(Self {
             // SAFETY: the caller's contract.
@@ -606,9 +609,9 @@ impl Pool {
         if len == 0 {
             return Ok(Vec::new());
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
         return self.host.discard(at, len);
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         (self.host.discard(at, len, at + len < self.len)).map(|()| Vec::new())
     }
 
@@ -700,6 +703,17 @@ impl Pool {
             }
             lent.insert(piece, (std::sync::Arc::clone(&file), from));
         }
+        // Every piece is mapped, and the file has not been given to anybody yet.
+        #[cfg(target_os = "android")]
+        if let Some(error) = (!write).then(|| host::lent_to_read(&file).err()).flatten() {
+            for &back in pieces {
+                let _ = self.host.take_back_piece(back);
+                lent.remove(&back);
+            }
+            self.lending
+                .store(lent.len(), std::sync::atomic::Ordering::Release);
+            return Err(error);
+        }
         self.lending
             .store(lent.len(), std::sync::atomic::Ordering::Release);
         Ok(given)
@@ -732,7 +746,7 @@ impl Pool {
                         gone.push(file);
                     }
                 }
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", target_os = "android"))]
                 None => self.host.discard(piece, crate::VIEW, false)?,
                 #[cfg(target_os = "macos")]
                 None => drop(self.host.discard(piece, crate::VIEW)?),
@@ -747,7 +761,7 @@ impl Pool {
     /// descriptor of the file that holds them, and where in it they begin. The descriptor is
     /// `None` for the pool's own memory, where the run begins at its place in the pool: that is
     /// all of it but for the pieces that are lent ([`Pool::lend`]).
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     pub(crate) fn sources(&self, at: u64, len: u64) -> Vec<(u64, Option<u32>, u64)> {
         use std::os::fd::AsRawFd;
         if self.lending.load(std::sync::atomic::Ordering::Acquire) == 0 {
@@ -1194,7 +1208,7 @@ impl Pool {
     /// On macOS the piece's memory is the host's to take as it needs some, and not at once: that is
     /// only so of a piece that goes.
     pub fn empty(&self, at: u64, len: u64) -> Result<()> {
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
         {
             self.check(at, len)?;
             if at % PAGE != 0 || len % PAGE != 0 {
@@ -1205,7 +1219,7 @@ impl Pool {
             }
             self.host.empty(at, len)
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         self.discard(at, len)
     }
 
@@ -1259,7 +1273,7 @@ impl Pool {
         if at % PAGE != 0 || len % PAGE != 0 {
             return Err(Error::new(ErrorKind::InvalidInput, "pages rest whole"));
         }
-        #[cfg(any(windows, target_os = "linux"))]
+        #[cfg(any(windows, target_os = "linux", target_os = "android"))]
         self.host.let_go(at, len);
         Ok(())
     }

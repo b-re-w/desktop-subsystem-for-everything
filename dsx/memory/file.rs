@@ -13,7 +13,10 @@ use std::fs::File;
 use std::io::Result;
 
 #[cfg_attr(windows, path = "file.mingw.rs")]
-#[cfg_attr(target_os = "linux", path = "file.linux.rs")]
+#[cfg_attr(
+    any(target_os = "linux", target_os = "android"),
+    path = "file.linux.rs"
+)]
 #[cfg_attr(target_os = "macos", path = "file.macos.rs")]
 mod host;
 

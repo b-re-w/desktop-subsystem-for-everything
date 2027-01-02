@@ -1,5 +1,10 @@
 //! What the host holds for a table of the kernel's process.
-#![cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#![cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 
 use dsx_memory::table::Table;
 
@@ -20,7 +25,7 @@ fn held(at: *mut u8) -> bool {
 /// that shows it shows the same page, which the host has in any case, so no memory is behind it, and
 /// /proc/self/smaps does not count it either. On kernels 7.0 the first 2048 pages of a new table
 /// show it before anything here touched them. mincore() is not asked, as it says yes for it.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn held(at: *mut u8) -> bool {
     match scan(at, Table::part(), true) {
         Ok(found) => !found.is_empty(),
@@ -36,25 +41,25 @@ fn held(at: *mut u8) -> bool {
 }
 
 /// The page tables of this process, as a file.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn tables() -> &'static std::fs::File {
     static TABLES: std::sync::OnceLock<std::fs::File> = std::sync::OnceLock::new();
     TABLES.get_or_init(|| std::fs::File::open("/proc/self/pagemap").unwrap())
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 const PRESENT: u64 = 1 << 3;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 const SWAPPED: u64 = 1 << 4;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 const ZEROS: u64 = 1 << 5;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 const GUARD: u64 = 1 << 8;
 
 /// The pages of the `len` bytes at `at` that the page tables have an entry for, as ranges of
 /// addresses with what each is, at most 64; with `memory`, only those with memory behind them. One
 /// walk of the kernel's, which brings nothing.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn scan(at: *mut u8, len: usize, memory: bool) -> std::io::Result<Vec<[u64; 3]>> {
     use std::os::fd::AsRawFd;
     /// `PAGEMAP_SCAN`, which Linux has since 6.7.
@@ -92,7 +97,7 @@ fn scan(at: *mut u8, len: usize, memory: bool) -> std::io::Result<Vec<[u64; 3]>>
     Ok(found)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 const KINDS: [(u64, &str); 6] = [
     (1 << 2, "file"),
     (PRESENT, "present"),
@@ -129,7 +134,7 @@ fn about(base: *mut u8, there: &[usize]) -> String {
 
 /// What Linux says of the mapping that `at` is in, and of huge pages. It counts the memory by
 /// itself, not by asking for each page.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn mapping(at: usize) -> String {
     let read = |path: &str| std::fs::read_to_string(path).unwrap_or_default();
     let maps = read("/proc/self/smaps");
@@ -156,13 +161,13 @@ fn mapping(at: usize) -> String {
     told + "\n" + read("/proc/version").trim()
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 fn mapping(_at: usize) -> String {
     String::new()
 }
 
 /// What the page tables have for the `len` bytes at `at`, in words.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn kinds(at: *mut u8, len: usize) -> String {
     let found = match scan(at, len, false) {
         Ok(found) => found,
@@ -183,7 +188,7 @@ fn kinds(at: *mut u8, len: usize) -> String {
     told
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 fn kinds(_at: *mut u8, _len: usize) -> String {
     String::new()
 }

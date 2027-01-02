@@ -1,5 +1,8 @@
 //! Whose view of a pool may hold code.
-#![cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+#![cfg(all(
+    target_arch = "x86_64",
+    any(windows, target_os = "linux", target_os = "android")
+))]
 
 use dsx_memory::{CodeFile, Pool, PAGE, VIEW};
 

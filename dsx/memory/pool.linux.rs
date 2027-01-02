@@ -22,6 +22,7 @@ fn shown_word(file: u32, from: u64) -> u64 {
 /// A new file of `len` bytes of zeros that exists only in memory and has no name, for pieces the
 /// pool lends (`Pool::lend`): this process's own descriptor of it, and one to give away, which
 /// only reads unless `write` says so. It takes memory only for the pages that are touched.
+#[cfg(not(target_os = "android"))]
 pub(crate) fn lent_file(len: u64, write: bool) -> Result<(OwnedFd, OwnedFd)> {
     // Whoever is given it may not change its length.
     let file = crate::fixed_file(c"lent", len, false)?;
@@ -38,6 +39,25 @@ pub(crate) fn lent_file(len: u64, write: bool) -> Result<(OwnedFd, OwnedFd)> {
     }
     // SAFETY: a descriptor made above that nothing else owns.
     Ok((file, unsafe { OwnedFd::from_raw_fd(reads) }))
+}
+
+/// As on Linux, but that Android's policy opens no file in memory anew for an app: the one to give away is
+/// another descriptor of the same opening. The file itself refuses whoever would write from then on, once
+/// the pool has its pieces ([`lent_to_read`]).
+#[cfg(target_os = "android")]
+pub(crate) fn lent_file(len: u64, write: bool) -> Result<(OwnedFd, OwnedFd)> {
+    let file = match write {
+        true => crate::fixed_file(c"lent", len, false)?,
+        false => crate::fixed::unsealed(c"lent", len)?,
+    };
+    let given = file.try_clone()?;
+    Ok((file, given))
+}
+
+/// Has nobody write the lent `file` but through the mappings that the pool has of it by now.
+#[cfg(target_os = "android")]
+pub(crate) fn lent_to_read(file: &OwnedFd) -> Result<()> {
+    crate::fixed::seal(file, crate::fixed::WRITERS)
 }
 
 pub(crate) struct Section {

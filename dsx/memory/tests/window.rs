@@ -1,5 +1,5 @@
 //! A window shows pages of a pool at addresses of the kernel's choosing.
-#![cfg(any(windows, target_os = "linux"))]
+#![cfg(any(windows, target_os = "linux", target_os = "android"))]
 
 use dsx_memory::{Access, Pool, Window, PAGE};
 use std::sync::atomic::{AtomicBool, Ordering};

@@ -1,6 +1,11 @@
 //! What the kernel uses at addresses of its own alone holds the host's memory only while it is
 //! in use: the host is asked, not the window.
-#![cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#![cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 
 use dsx_memory::{Access, Pool, Window, PAGE};
 
@@ -25,7 +30,7 @@ fn held() -> (u64, u64) {
     (read.WorkingSetSize as u64, read.PagefileUsage as u64)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn held() -> (u64, u64) {
     let status = std::fs::read_to_string("/proc/self/status").unwrap();
     let line = status.lines().find(|line| line.starts_with("RssAnon:"));

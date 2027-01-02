@@ -13,7 +13,10 @@ use crate::Pool;
 use std::io::Result;
 
 #[cfg_attr(windows, path = "table.mingw.rs")]
-#[cfg_attr(target_os = "linux", path = "table.linux.rs")]
+#[cfg_attr(
+    any(target_os = "linux", target_os = "android"),
+    path = "table.linux.rs"
+)]
 #[cfg_attr(target_os = "macos", path = "table.macos.rs")]
 mod host;
 

@@ -34,22 +34,42 @@
 
 mod access;
 mod attach;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[path = "calls.linux.rs"]
 pub mod calls;
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 pub mod changes;
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 pub mod code;
 #[cfg(windows)]
 #[path = "elsewhere.mingw.rs"]
 pub mod elsewhere;
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 pub mod file;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[path = "fixed.linux.rs"]
 mod fixed;
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 pub mod gather;
 #[cfg(any(windows, target_os = "macos"))]
 mod gone;
@@ -59,77 +79,157 @@ mod groups;
 #[cfg_attr(unix, path = "held.posix.rs")]
 mod held;
 pub mod host_facts;
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-#[cfg_attr(target_os = "linux", allow(dead_code))]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
+#[cfg_attr(any(target_os = "linux", target_os = "android"), allow(dead_code))]
 mod leaves;
 #[cfg(windows)]
 #[path = "lent.mingw.rs"]
 pub mod lent;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[path = "looked.linux.rs"]
 mod looked;
 #[cfg(target_os = "macos")]
 #[path = "mach.macos.rs"]
 mod mach;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[path = "outside.linux.rs"]
 pub mod outside;
 #[cfg(any(windows, target_os = "macos"))]
 mod own;
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 pub mod peer;
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 pub mod pool;
 pub mod refusal;
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 pub mod shown_file;
 pub mod slots;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[path = "small.linux.rs"]
 mod small;
 #[cfg_attr(windows, path = "soon.mingw.rs")]
 #[cfg_attr(unix, path = "soon.posix.rs")]
 mod soon;
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 pub mod space;
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 pub mod table;
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 pub mod window;
 
 pub use access::Access;
 pub use attach::{Attach, Memory, Step};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub use calls::{Calls, Empties, Shows};
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 pub use changes::{Changes, Opens, Taken, FILES as QUEUE_FILES};
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 pub use code::{CodeFile, CodePages};
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 pub use file::FileMemory;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub use fixed::fixed_file;
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 pub use gather::Gathered;
 #[cfg(windows)]
 pub use lent::{Borrowed, Lent};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub use looked::{Looked, Offered};
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 pub use peer::Peer;
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 pub use pool::Pool;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub use pool::PoolFile;
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 pub use shown_file::ShownFile;
 #[cfg(target_os = "macos")]
 pub use space::OwnPages;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub use space::Room;
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 pub use space::{AddressSpace, Change};
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 pub use window::Window;
 
 /// The size of a page of guest memory, in bytes.
@@ -140,5 +240,5 @@ pub const PAGE: u64 = 4096;
 pub const VIEW: u64 = 64 << 10;
 
 /// The piece of its own memory that a process has room for at once ([`Change::Whole`]): `HOSTED_WHOLE_SHIFT`.
-#[cfg_attr(target_os = "linux", allow(dead_code))]
+#[cfg_attr(any(target_os = "linux", target_os = "android"), allow(dead_code))]
 pub(crate) const WHOLE: u64 = 64 << 10;

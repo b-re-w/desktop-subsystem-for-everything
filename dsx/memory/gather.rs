@@ -14,7 +14,10 @@ use crate::{Pool, VIEW};
 use std::io::{Error, ErrorKind, Result};
 
 #[cfg_attr(windows, path = "gather.mingw.rs")]
-#[cfg_attr(target_os = "linux", path = "gather.linux.rs")]
+#[cfg_attr(
+    any(target_os = "linux", target_os = "android"),
+    path = "gather.linux.rs"
+)]
 #[cfg_attr(target_os = "macos", path = "gather.macos.rs")]
 mod host;
 #[cfg(unix)]

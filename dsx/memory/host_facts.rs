@@ -17,7 +17,7 @@ pub trait HostFacts: Send + Sync {
 #[cfg(windows)]
 #[path = "host_facts.mingw.rs"]
 pub mod host;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[path = "host_facts.linux.rs"]
 pub mod host;
 #[cfg(target_os = "macos")]

@@ -1,6 +1,6 @@
 //! A page that something in the host still holds after it was given back is no page of the pool's
 //! any more.
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "android"))]
 
 use dsx_memory::{Pool, PAGE, VIEW};
 use std::fs::File;

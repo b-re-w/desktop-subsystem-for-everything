@@ -1,5 +1,10 @@
 //! Which pages of the pool are in the host's memory, on every host.
-#![cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#![cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 
 use dsx_memory::{Pool, PAGE, VIEW};
 

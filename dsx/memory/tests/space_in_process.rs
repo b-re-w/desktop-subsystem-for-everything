@@ -1,7 +1,7 @@
 //! A guest process on Linux: the kernel's changes become this process's own memory map, at
 //! addresses it set aside itself, from the pool's file, from its own private memory and from its
 //! shelf.
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "android"))]
 
 mod local;
 

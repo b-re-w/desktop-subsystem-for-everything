@@ -1,6 +1,6 @@
 //! An address space whose process lets its private memory be changed from outside: what the guest finds
 //! is what it finds without that, and the process is asked for less.
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "android"))]
 
 mod local;
 

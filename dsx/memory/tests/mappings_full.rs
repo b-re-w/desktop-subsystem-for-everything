@@ -1,7 +1,7 @@
 //! What is looked after from outside when the host has no more mappings for the process: what it began and
 //! refused can be undone, so nobody has to end the process for it. Alone in its program, as the whole program
 //! is without mappings meanwhile.
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "android"))]
 
 use dsx_memory::outside::offer;
 use dsx_memory::PAGE;

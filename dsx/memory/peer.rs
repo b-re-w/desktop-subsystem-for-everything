@@ -5,11 +5,14 @@
 //! what it was given here and nothing else of the kernel's process.
 
 #[cfg_attr(windows, path = "peer.mingw.rs")]
-#[cfg_attr(target_os = "linux", path = "peer.linux.rs")]
+#[cfg_attr(
+    any(target_os = "linux", target_os = "android"),
+    path = "peer.linux.rs"
+)]
 #[cfg_attr(target_os = "macos", path = "peer.macos.rs")]
 mod host;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub use host::Gives;
 #[cfg(windows)]
 pub use host::Right;
@@ -18,7 +21,7 @@ pub use host::{meet, Pieces};
 use std::io::Result;
 #[cfg(windows)]
 use std::os::windows::io::AsHandle;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 use std::process::Child;
 
 /// A process this one started.
@@ -36,7 +39,7 @@ pub fn put_own_away(goes_on: &dyn Fn() -> bool) -> Result<(u64, bool)> {
 
 impl Peer {
     /// The process `child` is. The peer stays usable after `child` is waited for or dropped.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     pub fn of(child: &Child) -> Result<Self> {
         host::Peer::of(child).map(Self)
     }
@@ -44,14 +47,14 @@ impl Peer {
     /// As [`Peer::of`], for a process that is only being started, and hands over its own memory once it has
     /// one: the file of its `/proc/self/mem`, opened for reading, which `gives` returns once and from then on
     /// not again. Until then nothing of the process is read or written, and every such call fails.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     pub fn that_gives(child: &Child, gives: Gives) -> Result<Self> {
         host::Peer::that_gives(child, gives).map(Self)
     }
 
     /// The process with the host's number `id`: a child of this one that nobody waited for yet, or this
     /// one itself.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     pub fn numbered(id: u32) -> Result<Self> {
         host::Peer::numbered(id).map(Self)
     }
@@ -199,35 +202,35 @@ impl Peer {
 
     /// As [`Peer::read`], but it fails where the peer's code may not read, and leaves nothing there.
     /// Read the other way, private memory with no access has a page of zeros from then on.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     pub fn read_allowed(&self, address: u64, into: &mut [u8]) -> Result<()> {
         self.0.read_allowed(address, into)
     }
 
     /// Has the host put a page of zeros at each of the `len` bytes from `at` where none is, as at a read by the
     /// peer's code, which may read there.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     pub fn fill(&self, at: u64, len: u64) -> Result<()> {
         self.0.fill(at, len)
     }
 
     /// The first of the `len` bytes from `at` where the peer has a page, among the first 512 pages. Nothing comes
     /// there by the question. `None` also where the host does not say.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     pub fn first_there(&self, at: u64, len: u64) -> Option<u64> {
         self.0.first_there(at, len)
     }
 
     /// What each way to read the peer's memory finds in each page of the `len` bytes from `at`, for a message
     /// about a read that failed.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     pub fn said_of(&self, at: u64, len: u64) -> String {
         self.0.said_of(at, len)
     }
 
     /// The peer's memory is written as that of the process `pid` from now on, a child of this one that has
     /// the same memory and stays when the peer itself is killed. It is read as before.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     pub fn goes_on_as(&self, pid: i32) {
         self.0.goes_on_as(pid);
     }

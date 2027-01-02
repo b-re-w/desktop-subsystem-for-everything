@@ -10,7 +10,10 @@ use crate::{Access, Pool, PAGE};
 use std::io::{Error, ErrorKind, Result};
 
 #[cfg_attr(windows, path = "window.mingw.rs")]
-#[cfg_attr(target_os = "linux", path = "window.linux.rs")]
+#[cfg_attr(
+    any(target_os = "linux", target_os = "android"),
+    path = "window.linux.rs"
+)]
 #[cfg_attr(target_os = "macos", path = "window.macos.rs")]
 mod host;
 
@@ -143,7 +146,7 @@ impl Window {
         }
         // Each run is shown from the file that holds it: the pool's, or the file of a piece
         // the pool lent.
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         {
             let mut place = at;
             for (count, file, start) in pool.sources(from, len) {

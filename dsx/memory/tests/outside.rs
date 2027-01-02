@@ -1,7 +1,7 @@
 //! A process's private memory is changed from outside: what its threads meet there, and what is left of
 //! that when the pages move.
 #![cfg(all(
-    target_os = "linux",
+    any(target_os = "linux", target_os = "android"),
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 

@@ -32,7 +32,10 @@ use crate::leaves::Leaves;
 use crate::{Access, PAGE, VIEW};
 
 #[cfg_attr(any(windows, target_os = "macos"), path = "space_compartment.rs")]
-#[cfg_attr(target_os = "linux", path = "space.linux.rs")]
+#[cfg_attr(
+    any(target_os = "linux", target_os = "android"),
+    path = "space.linux.rs"
+)]
 mod host;
 pub use host::*;
 
@@ -176,7 +179,7 @@ impl Change {
     /// Refuses a change that is not in whole pages or names pages outside a pool of `pool_len`
     /// bytes. The kernel's process sends neither, so the queue it came from is broken and the
     /// process cannot go on.
-    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    #[cfg_attr(any(target_os = "linux", target_os = "android"), allow(dead_code))]
     pub(crate) fn check(&self, pool_len: u64) {
         assert!(
             self.valid(pool_len),
@@ -344,7 +347,7 @@ impl Runs {
     }
 
     /// Forgets what is attached in `pages` pages from `guest`.
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    #[cfg_attr(not(any(target_os = "linux", target_os = "android")), allow(dead_code))]
     pub(crate) fn forget_all(&mut self, guest: u64, pages: u64) {
         let mut next = guest;
         while let Some((start, piece)) = self.forget_from(guest, pages, next) {
@@ -373,7 +376,7 @@ impl Runs {
 
     /// Where the last run before `at`, which none holds, ends, and where the first after it begins:
     /// 0 and the last address for none.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     pub(crate) fn beside(&self, at: u64) -> (u64, u64) {
         (
             (self.0.floor(at)).map_or(0, |(start, run)| start + run.pages * PAGE),
@@ -382,7 +385,7 @@ impl Runs {
     }
 
     /// How many runs there are.
-    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    #[cfg_attr(any(target_os = "linux", target_os = "android"), allow(dead_code))]
     pub(crate) fn count(&self) -> usize {
         self.all().count()
     }
@@ -457,7 +460,7 @@ impl Runs {
     }
 
     /// The parts of `wanted` at `guest` that are not attached just so already.
-    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    #[cfg_attr(any(target_os = "linux", target_os = "android"), allow(dead_code))]
     pub(crate) fn differing(
         &self,
         guest: u64,
@@ -492,7 +495,7 @@ impl Runs {
 }
 
 /// What a host has of the runs that a change names all at once.
-#[cfg_attr(target_os = "linux", allow(dead_code))]
+#[cfg_attr(any(target_os = "linux", target_os = "android"), allow(dead_code))]
 impl Runs {
     /// Takes every run, and leaves none.
     pub(crate) fn take_all(&mut self) -> Runs {
