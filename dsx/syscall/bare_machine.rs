@@ -1,8 +1,10 @@
 //! The compartment itself, on a host that can make one ([`crate::bare`]).
 
-use super::{Controller, Counts, Interrupt, Left, Standing, Start, LOCAL_APIC};
+use super::{Controller, Counts, Interrupt, Left, SeenTo, Standing, Start, LOCAL_APIC};
 use dsx_memory::Pool;
+use std::collections::BTreeMap;
 use std::io::{Error, Result};
+use std::time::Duration;
 
 #[cfg(target_os = "linux")]
 #[path = "bare.linuxX64.rs"]
@@ -36,6 +38,18 @@ impl Stopper {
     /// goes on where the code stood.
     pub fn stop(&self) -> Result<()> {
         self.0.stop()
+    }
+
+    /// How long the processors ran so far, all together: a guest that waits runs for none of the time. `None` where the host
+    /// does not say. Those whose threads have ended may not be counted any more.
+    pub fn ran(&self) -> Option<Duration> {
+        self.0.ran()
+    }
+
+    /// What the host's hypervisor saw to itself so far, without the processors leaving for it. Nothing where the host does
+    /// not say, and when the compartment is gone.
+    pub fn seen_to(&self) -> Vec<SeenTo> {
+        self.0.seen_to()
     }
 }
 
@@ -120,6 +134,12 @@ impl<'a> Bare<'a> {
 
     pub fn counts(&self) -> Counts {
         self.host.counts()
+    }
+
+    /// How often it left to ask what it is, by the number of what it asked for (`cpuid`). Nothing on a host where the
+    /// hypervisor answers all of that.
+    pub fn leaves(&self) -> &BTreeMap<u32, u64> {
+        self.host.leaves()
     }
 
     /// The processor's own interrupt controller. `None` on a host that does not tell.

@@ -4,7 +4,9 @@
 //! sleeps in the host until there is something for it. It also carries what one processor says to another by these: the
 //! first has the others begin so.
 
-use crate::bare::{described, Controller, Counts, Left, Standing, Start, Table, HYPERVISORS};
+use crate::bare::{
+    described, Controller, Counts, Left, SeenTo, Standing, Start, Table, HYPERVISORS,
+};
 use crate::compartment::{
     asked, kvm, owned, supported, take_room, Msr, Page, Slot, State, Table as Held, CREATE_VCPU,
     CREATE_VM, EXIT_HLT, EXIT_IO, EXIT_SHUTDOWN, GET_SREGS, GET_TSC_KHZ, GET_VCPU_MMAP_SIZE,
@@ -13,10 +15,12 @@ use crate::compartment::{
 use crate::compartment::{set_msrs, Segment};
 use crate::x86_64::{Reg, Value};
 use dsx_memory::Pool;
+use std::collections::BTreeMap;
 use std::io::{Error, ErrorKind, Result};
 use std::marker::PhantomData;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::time::Duration;
 
 const ENABLE_CAP: u64 = 0x4068_AEA3;
 const CHECK_EXTENSION: u64 = crate::compartment::CHECK_EXTENSION;
@@ -105,6 +109,25 @@ impl Stopper {
     fn of(count: u32) -> Self {
         let one = |_| Mutex::new(Runner::None { is_stopped: false });
         Self((0..count).map(one).collect())
+    }
+
+    pub fn ran(&self) -> Option<Duration> {
+        let threads = (0..self.0.len() as u32).filter_map(|index| match *self.of_one(index) {
+            Runner::Thread(thread) => Some(thread),
+            _ => None,
+        });
+        // The first number is how long the thread was on a processor, the guest's code among it, in billionths of a second.
+        let ran = threads.filter_map(|thread| {
+            let told =
+                std::fs::read_to_string(format!("/proc/self/task/{thread}/schedstat")).ok()?;
+            told.split_whitespace().next()?.parse().ok()
+        });
+        ran.reduce(|one: u64, other| one + other)
+            .map(Duration::from_nanos)
+    }
+
+    pub fn seen_to(&self) -> Vec<SeenTo> {
+        Vec::new()
     }
 
     fn of_one(&self, index: u32) -> MutexGuard<'_, Runner> {
@@ -453,6 +476,12 @@ impl<'a> Bare<'a> {
 
     pub fn counts(&self) -> Counts {
         self.counts
+    }
+
+    /// KVM answers itself.
+    pub fn leaves(&self) -> &BTreeMap<u32, u64> {
+        static NONE: BTreeMap<u32, u64> = BTreeMap::new();
+        &NONE
     }
 
     pub fn controller(&self) -> Option<Controller> {

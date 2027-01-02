@@ -10,16 +10,18 @@
 #![allow(non_upper_case_globals)]
 
 use crate::bare::{
-    described, is_on_way, then, Controller, Counts, Fault, Interrupt, Left, Standing, Start, Table,
-    Then, Way, DOUBLE_FAULT, HYPERVISORS, PAGE_FAULT,
+    described, is_on_way, then, Controller, Counts, Fault, Interrupt, Left, SeenTo, Standing,
+    Start, Table, Then, Way, DOUBLE_FAULT, HYPERVISORS, PAGE_FAULT,
 };
 use crate::compartment::{host_cpuid, register_name, Aligned, BASE_ATTRIBUTES};
 use crate::x86_64::{Reg, Value};
 use dsx_memory::{Pool, PAGE, VIEW};
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::io::{Error, Result};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 use windows_sys::Win32::System::Hypervisor::*;
 
 /// What of the extended exits is asked for: `cpuid`, and the registers that the platform does not know.
@@ -63,6 +65,33 @@ pub fn ticks() -> Result<u64> {
     Ok(ticks)
 }
 
+/// What of `cpuid` is answered here, and not by the platform itself: what [`described`] changes, what the platform says
+/// otherwise than the host's own processor, and what a hypervisor says of itself, as far as any has something there, with one
+/// more that stands for the rest. For everything else the answer here would be the platform's, so the processor does not
+/// leave for it.
+fn answered_here() -> impl Iterator<Item = u32> {
+    const OF_A_PROCESSOR: [u32; 14] = [
+        1,
+        2,
+        4,
+        6,
+        7,
+        0xB,
+        0x15,
+        0x16,
+        0x1F,
+        0x8000_0007,
+        0x8000_0008,
+        0x8000_001D,
+        0x8000_001E,
+        0x8000_0026,
+    ];
+    let of_a_hypervisor = HYPERVISORS.start..HYPERVISORS.start + 0x100;
+    (OF_A_PROCESSOR.into_iter())
+        .chain(of_a_hypervisor)
+        .chain([HYPERVISORS.end - 1])
+}
+
 /// Why a processor stops for good.
 const NO_WAY: &str = "a fault as the code went to a fault";
 
@@ -87,6 +116,82 @@ impl Stopper {
             })
         })
     }
+
+    /// One set of counters of every processor. Nothing once the partition is gone, and of a processor whose are not told.
+    fn counters<T: Default>(&self, which: WHV_PROCESSOR_COUNTER_SET) -> Vec<T> {
+        let partition = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(partition) = *partition else {
+            return Vec::new();
+        };
+        let of = |index| {
+            let (mut told, mut written) = (T::default(), 0);
+            // SAFETY: the partition is there, any thread may ask for this, and there is as much room as said. An older
+            // platform has fewer counters, and the rest are none.
+            let code = unsafe {
+                WHvGetVirtualProcessorCounters(
+                    partition,
+                    index,
+                    which,
+                    (&raw mut told).cast(),
+                    size_of::<T>() as u32,
+                    &mut written,
+                )
+            };
+            (code >= 0).then_some(told)
+        };
+        (0..self.1).filter_map(of).collect()
+    }
+
+    pub fn ran(&self) -> Option<Duration> {
+        let all = self.counters::<WHV_PROCESSOR_RUNTIME_COUNTERS>(WHvProcessorCounterSetRuntime);
+        let all = all.iter().map(|one| one.TotalRuntime100ns);
+        all.reduce(|one, other| one + other).map(tenths)
+    }
+
+    pub fn seen_to(&self) -> Vec<SeenTo> {
+        let all =
+            self.counters::<WHV_PROCESSOR_INTERCEPT_COUNTERS>(WHvProcessorCounterSetIntercepts);
+        let of = |what, one: fn(&WHV_PROCESSOR_INTERCEPT_COUNTERS) -> WHV_PROCESSOR_INTERCEPT_COUNTER| {
+            let ones = || all.iter().map(one);
+            let count: u64 = ones().map(|one| one.Count).sum();
+            let long = ones().map(|one| one.Time100ns).sum();
+            (what, count, tenths(long))
+        };
+        let mut told = vec![
+            of("page tables forgotten", |it| it.PageInvalidations),
+            of("control registers", |it| it.ControlRegisterAccesses),
+            of("ports", |it| it.IoInstructions),
+            of("waiting", |it| it.HaltInstructions),
+            of("cpuid", |it| it.CpuidInstructions),
+            of("registers of the kind", |it| it.MsrAccesses),
+            of("others", |it| it.OtherIntercepts),
+            of("interrupts to be let in", |it| it.PendingInterrupts),
+            of("instructions done for it", |it| it.EmulatedInstructions),
+            of("debug registers", |it| it.DebugRegisterAccesses),
+            of("page faults", |it| it.PageFaultIntercepts),
+            of("memory of its own compartments", |it| {
+                it.NestedPageFaultIntercepts
+            }),
+            of("calls of the hypervisor", |it| it.Hypercalls),
+            of("counters of events", |it| it.RdpmcInstructions),
+        ];
+        told.retain(|(_, count, _)| *count != 0);
+        let all = self.counters::<WHV_PROCESSOR_APIC_COUNTERS>(WHvProcessorCounterSetApic);
+        let of = |what, one: fn(&WHV_PROCESSOR_APIC_COUNTERS) -> u64| {
+            (what, all.iter().map(one).sum::<u64>(), Duration::ZERO)
+        };
+        told.extend([
+            of("interrupt controller, touched", |it| it.MmioAccessCount),
+            of("interrupt controller, ends of one", |it| it.EoiAccessCount),
+            of("interrupt controller, to others", |it| it.SentIpiCount),
+        ]);
+        told
+    }
+}
+
+/// A time that the platform has in tenths of a microsecond.
+fn tenths(count: u64) -> Duration {
+    Duration::from_nanos(count.saturating_mul(100))
 }
 
 /// The same, for whoever interrupts its processor.
@@ -305,6 +410,7 @@ pub struct Bare<'a> {
     /// Every page is looked at, and those in the list are not there.
     all: bool,
     counts: Counts,
+    leaves: BTreeMap<u32, u64>,
     /// The top of the stack as it was last asked for.
     seen: Cell<u64>,
     /// What does an instruction that reads or writes a device's registers, once there was one.
@@ -372,6 +478,17 @@ impl<'a> Bare<'a> {
             EXITS
         };
         property(WHvPartitionPropertyCodeExtendedVmExits, exits, 8)?;
+        let asked: Vec<u32> = answered_here().collect();
+        // A platform that does not take the list has every one come here, as it was without.
+        // SAFETY: as many numbers as their length says.
+        let _ = unsafe {
+            WHvSetPartitionProperty(
+                handle,
+                WHvPartitionPropertyCodeCpuidExitList,
+                asked.as_ptr().cast(),
+                size_of_val(asked.as_slice()) as u32,
+            )
+        };
         property(
             WHvPartitionPropertyCodeLocalApicEmulationMode,
             WHvX64LocalApicEmulationModeXApic as u64,
@@ -409,6 +526,7 @@ impl<'a> Bare<'a> {
             open: Vec::new(),
             all: false,
             counts: Counts::default(),
+            leaves: BTreeMap::new(),
             seen: Cell::new(0),
             emulator: None,
         }
@@ -447,6 +565,10 @@ impl<'a> Bare<'a> {
 
     pub fn counts(&self) -> Counts {
         self.counts
+    }
+
+    pub fn leaves(&self) -> &BTreeMap<u32, u64> {
+        &self.leaves
     }
 
     pub fn controller(&self) -> Option<Controller> {
@@ -823,6 +945,7 @@ impl<'a> Bare<'a> {
                     WHvRunVpExitReasonX64Cpuid => {
                         let asked = &context.Anonymous.CpuidAccess;
                         let (leaf, subleaf) = (asked.Rax as u32, asked.Rcx as u32);
+                        *self.leaves.entry(leaf).or_default() += 1;
                         let mut values = match leaf {
                             // Its caches and how fast it is are the host's.
                             2 | 4 | 0x15 | 0x16 => host_cpuid(leaf, subleaf),
@@ -1370,6 +1493,40 @@ mod tests {
         }
     }
 
+    /// The processor leaves only for what is answered here in another way than the platform does, and the platform says how
+    /// long it ran.
+    #[test]
+    #[ignore = "needs a hypervisor of the host's"]
+    fn x_nfr4_a_processor_does_not_leave_for_what_the_platform_says_as_well() {
+        // `cpuid` for 0, 0x80000002, 1 and 0x40000000, each with `xor ecx, ecx` before, and `out 0x80, al`.
+        let mut code = Vec::new();
+        for leaf in [0u32, 0x8000_0002, 1, 0x4000_0000] {
+            code.push(0xB8);
+            code.extend(leaf.to_le_bytes());
+            code.extend([0x31, 0xC9, 0x0F, 0xA2]);
+        }
+        code.extend([0xE6, 0x80]);
+        let (pool, start) = crate::bare::machine::tests::with_memory(1 << 20, &code);
+        let mut bare = Bare::new(&pool, None, 1).unwrap();
+        bare.start(&start).unwrap();
+        assert!(matches!(
+            bare.run().unwrap(),
+            Left::PortWrite { port: 0x80, .. }
+        ));
+        let asked: Vec<u32> = bare.leaves().keys().copied().collect();
+        assert_eq!(asked, [1, 0x4000_0000]);
+        assert_eq!(bare.counts().cpuid, 2);
+        let stopper = bare.stopper().unwrap();
+        println!(
+            "it ran {:?}, and the platform saw to {:?}",
+            stopper.ran(),
+            stopper.seen_to()
+        );
+        assert!(stopper.ran().is_some_and(|ran| !ran.is_zero()));
+        drop(bare);
+        assert!(stopper.ran().is_none());
+    }
+
     /// What it costs to give memory in pieces of some lengths, and how much of it the host then holds for this process though
     /// the code touched one page in each 64 KiB alone. It says so, for whoever chooses the length.
     #[test]
@@ -1386,14 +1543,18 @@ mod tests {
             // SAFETY: this process, and room of the length that is said.
             let done = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut told, len) };
             assert_ne!(done, 0);
-            (told.WorkingSetSize, told.PagefileUsage)
+            told.WorkingSetSize
         };
-        // `xor ebx, ebx`, `add byte ptr [rbx], 0`, `add rbx, 0x10000`, `cmp rbx, LEN`, back to the second, `out 0x80, al`.
-        let mut code = vec![0x31, 0xDB, 0x80, 0x03, 0, 0x48, 0x81, 0xC3, 0, 0, 1, 0];
-        code.extend([0x48, 0x81, 0xFB]);
-        code.extend((LEN as u32).to_le_bytes());
-        code.extend([0x72, 0xED, 0xE6, 0x80]);
-        for piece in [VIEW, 4 * VIEW, 16 * VIEW, 32 * VIEW] {
+        // One page in each 64 KiB, and one in each 2 MiB: a guest that touches here and there.
+        let steps = [VIEW, 32 * VIEW].into_iter();
+        let pieces = [VIEW, 4 * VIEW, 16 * VIEW, 32 * VIEW];
+        for (step, piece) in steps.flat_map(|step| pieces.map(|piece| (step, piece))) {
+            // `xor ebx, ebx`, `add byte ptr [rbx], 0`, `add rbx, step`, `cmp rbx, LEN`, back to the second, `out 0x80, al`.
+            let mut code = vec![0x31, 0xDB, 0x80, 0x03, 0, 0x48, 0x81, 0xC3];
+            code.extend((step as u32).to_le_bytes());
+            code.extend([0x48, 0x81, 0xFB]);
+            code.extend((LEN as u32).to_le_bytes());
+            code.extend([0x72, 0xED, 0xE6, 0x80]);
             let (pool, start) = crate::bare::machine::tests::with_memory(LEN, &code);
             let before = held();
             let mut bare = Bare::in_pieces(&pool, None, 1, piece).unwrap();
@@ -1406,15 +1567,17 @@ mod tests {
                 "{left:?}"
             );
             let counts = bare.counts();
-            assert_eq!((counts.pieces, counts.brought), (LEN / piece, LEN));
+            let pieces = LEN / step.max(piece);
+            assert_eq!((counts.pieces, counts.brought), (pieces, pieces * piece));
             let after = held();
             println!(
-                "pieces of {} KiB: {} of them in {:?}, of {all:?} in all; the host holds {} KiB more, and keeps {} KiB more",
+                "pages {} KiB apart, pieces of {} KiB: {} of them in {:?}, of {all:?} in all; the host holds {} KiB more, and has room ready for {} KiB",
+                step >> 10,
                 piece >> 10,
                 counts.pieces,
                 counts.bringing,
-                after.0.saturating_sub(before.0) >> 10,
-                after.1.saturating_sub(before.1) >> 10,
+                after.saturating_sub(before) >> 10,
+                pool.committed() >> 10,
             );
         }
     }

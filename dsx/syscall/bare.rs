@@ -146,6 +146,9 @@ impl Counts {
     }
 }
 
+/// What the host itself saw to for the processors, of one kind: what it is, how often, and how long that took in all.
+pub type SeenTo = (&'static str, u64, std::time::Duration);
+
 /// The processor's own interrupt controller, as a report has it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Controller {
