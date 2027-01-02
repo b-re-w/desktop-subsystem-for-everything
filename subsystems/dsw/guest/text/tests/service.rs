@@ -7,7 +7,7 @@ use std::ffi::c_void;
 
 use dswtext::service::service;
 use dswtext::words::{self, Change, Editor, Kind};
-use windows::core::{implement, w, Result, BOOL, PCWSTR};
+use windows::core::{implement, w, Interface, Result, BOOL, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
@@ -15,15 +15,22 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::LoadLibraryW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
-use windows::Win32::UI::Input::Ime::{ImmGetContext, ImmGetOpenStatus, ImmReleaseContext};
+use windows::Win32::UI::Input::Ime::{
+    ImmGetContext, ImmGetConversionStatus, ImmGetDefaultIMEWnd, ImmGetOpenStatus, ImmIsIME,
+    ImmReleaseContext, ImmSetConversionStatus, IME_CMODE_NATIVE, IME_CONVERSION_MODE,
+    IME_SENTENCE_MODE, IME_SMODE_NONE,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyboardLayout, SendInput, SetFocus, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
-    KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VK_A, VK_HANGUL, VK_LEFT, VK_SHIFT,
+    GetKeyboardLayout, LoadKeyboardLayoutW, SendInput, SetFocus, INPUT, INPUT_0, INPUT_KEYBOARD,
+    KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, KLF_ACTIVATE, VK_A, VK_HANGUL, VK_LEFT,
+    VK_SHIFT,
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::TextServices::{
-    CLSID_TF_ThreadMgr, ITfContext, ITfEditSession, ITfEditSession_Impl, ITfTextInputProcessorEx,
-    ITfThreadMgr, TF_DEFAULT_SELECTION, TF_ES_ASYNCDONTCARE, TF_ES_READ, TF_SELECTION,
+    CLSID_TF_ThreadMgr, ITfCompositionSink, ITfContext, ITfContextComposition, ITfEditSession,
+    ITfEditSession_Impl, ITfInsertAtSelection, ITfTextInputProcessorEx, ITfThreadMgr,
+    INSERT_TEXT_AT_SELECTION_FLAGS, TF_DEFAULT_SELECTION, TF_ES_ASYNCDONTCARE, TF_ES_READ,
+    TF_ES_READWRITE, TF_IAS_QUERYONLY, TF_SELECTION,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -357,6 +364,47 @@ impl ITfEditSession_Impl for Asks_Impl {
     }
 }
 
+/// Puts a letter into the field in one of three ways.
+#[implement(ITfEditSession)]
+struct Puts(ITfContext, u32);
+
+impl ITfEditSession_Impl for Puts_Impl {
+    fn DoEditSession(&self, ec: u32) -> Result<()> {
+        let letter = ['가' as u16];
+        // SAFETY: Windows' own objects in a session for writing.
+        let done = unsafe {
+            (|| {
+                let at: ITfInsertAtSelection = self.0.cast()?;
+                if self.1 == 0 {
+                    at.InsertTextAtSelection(ec, INSERT_TEXT_AT_SELECTION_FLAGS(0), &letter)?;
+                    return Ok(());
+                }
+                let range = at.InsertTextAtSelection(ec, TF_IAS_QUERYONLY, &[])?;
+                let makes: ITfContextComposition = self.0.cast()?;
+                let composition =
+                    makes.StartComposition(ec, &range, None::<&ITfCompositionSink>)?;
+                let range = composition.GetRange()?;
+                range.SetText(ec, 0, &letter)?;
+                let all = self.0.GetEnd(ec)?;
+                let mut moved = 0;
+                all.ShiftStart(ec, -50, &mut moved, std::ptr::null())?;
+                let (mut text, mut len) = ([0; 50], 0);
+                all.GetText(ec, 0, &mut text, &mut len)?;
+                println!(
+                    "  there is {:?}",
+                    String::from_utf16_lossy(&text[..len as usize])
+                );
+                if self.1 == 1 {
+                    composition.EndComposition(ec)?;
+                }
+                Result::Ok(())
+            })()
+        };
+        println!("  the way {}: {done:?}", self.1);
+        Ok(())
+    }
+}
+
 /// The field of Notepad and of most older apps, which knows input methods only by the older way (IMM32).
 #[test]
 #[ignore = "shows a window and takes the keyboard"]
@@ -387,6 +435,55 @@ fn w_fr6_a_field_of_the_older_way_is_given_what_is_composed_and_what_is_typed() 
         told
     };
     now("the field");
+    for way in [
+        "as it is",
+        "of its own language",
+        "Korean",
+        "as letters of a language",
+    ] {
+        println!("=== in the field: {way}");
+        // SAFETY: Windows' own objects and a field, on their thread.
+        unsafe {
+            match way {
+                "Korean" => println!(
+                    "it types with {:?}",
+                    LoadKeyboardLayoutW(w!("00000412"), KLF_ACTIVATE)
+                ),
+                "as letters of a language" => {
+                    let of = ImmGetContext(scene.field);
+                    println!(
+                        "{:?}",
+                        ImmSetConversionStatus(of, IME_CMODE_NATIVE, IME_SMODE_NONE)
+                    );
+                    let _ = ImmReleaseContext(scene.field, of);
+                }
+                _ => {}
+            }
+            let of = ImmGetContext(scene.field);
+            let (mut one, mut two) = (IME_CONVERSION_MODE(0), IME_SENTENCE_MODE(0));
+            let _ = ImmGetConversionStatus(of, Some(&mut one), Some(&mut two));
+            println!(
+                "its older way is {of:?}, open {:?}, {one:?}, {two:?}, its window {:?}, the layout {:?} is one of an input method: {:?}",
+                ImmGetOpenStatus(of),
+                ImmGetDefaultIMEWnd(scene.field),
+                GetKeyboardLayout(0),
+                ImmIsIME(GetKeyboardLayout(0)),
+            );
+            let _ = ImmReleaseContext(scene.field, of);
+            let context = scene.manager.GetFocus().and_then(|it| it.GetTop()).unwrap();
+            for how in 0..3 {
+                let puts: ITfEditSession = Puts(context.clone(), how).into();
+                let flags = TF_ES_READWRITE | TF_ES_ASYNCDONTCARE;
+                let asked = context.RequestEditSession(scene.client, &puts, flags);
+                let _ = comes(|_| false);
+                now(&format!("put in the way {how}: {asked:?}"));
+            }
+        }
+        scene.does(vec![composes("ㅎ")]);
+        now("ㅎ of the service");
+        scene.does(vec![types("하")]);
+        now("하 of the service");
+    }
     // One by one, as the host gives them.
     let mut is_told = true;
     for text in ["ㅎ", "하", "한"] {
@@ -494,7 +591,7 @@ fn w_fr6_windows_own_editor_is_given_what_is_composed() {
     runs("reg", &["query", imm]);
     runs("reg", &["query", r"HKCU\Software\Microsoft\CTF", "/s"]);
     runs("reg", &["query", r"HKCU\Keyboard Layout", "/s"]);
-    for way in ["as it is", "the language asked for"] {
+    for way in ["the language asked for", "Korean asked for"] {
         println!("=== {way}");
         match way {
             "ctfmon anew" => {
@@ -566,7 +663,13 @@ fn w_fr6_windows_own_editor_is_given_what_is_composed() {
             let thread = GetWindowThreadProcessId(field, None);
             println!("it types with {:?}", GetKeyboardLayout(thread));
             if way != "as it is" {
-                let layout = LPARAM(0x0409_0409);
+                let is_korean = way == "Korean asked for";
+                if is_korean {
+                    println!("{:?}", dswtext::register::add(&[0x0412]));
+                    println!("{:#?}", dswtext::register::use_it(&[0x0412]));
+                    println!("{:?}", LoadKeyboardLayoutW(w!("00000412"), KLF_ACTIVATE));
+                }
+                let layout = LPARAM(if is_korean { 0x0412_0412 } else { 0x0409_0409 });
                 println!(
                     "asked: {:?}",
                     PostMessageW(Some(field), WM_INPUTLANGCHANGEREQUEST, WPARAM(0), layout)
