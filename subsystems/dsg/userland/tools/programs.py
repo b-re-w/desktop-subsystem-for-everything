@@ -503,6 +503,9 @@ exec "${{command[@]}}" -ffile-prefix-map={self.b.work}= "$@"
         """The index by which man(1) finds a page, and apropos(1) and whatis(1) what pages say. The same program writes
         it here, built for this computer, as the guest's system cannot be written to."""
         pages = self.root / "usr/share/man"
+        # These have theirs elsewhere than beside their sources.
+        for where, name in (("zsh/zsh/Doc", "zsh*"), ("vim/runtime/doc", "vim"), ("vim/runtime/doc", "xxd")):
+            self.pages(self.src / where, name)
         folder = self.b.obj / "host-mandoc"
         shutil.copytree(self.src / PLAIN["mandoc"][0], folder)
         zlib = folder / "zlib"
