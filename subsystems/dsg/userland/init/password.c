@@ -137,3 +137,8 @@ bool password_is(const char *password, const char *kept)
 	}
 	return differ == 0;
 }
+
+char *dsg_crypt(const char *password, const char *kept)
+{
+	return password_is(password, kept) ? (char *)(uintptr_t)kept : NULL;
+}

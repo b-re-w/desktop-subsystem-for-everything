@@ -86,6 +86,9 @@ adv_cmds_revision=6bed8737a34dbb54782a18f47dccf933a9967a12
 system_cmds_url=https://github.com/apple-oss-distributions/system_cmds
 system_cmds_revision=15832a892bdd86cf3e3f2fde9265142f714437c8
 system_cmds_folders=system_cmds.xcodeproj dmesg getconf hostinfo nologin purge sync sysctl vm_stat wait4path
+# What an administrator has root do (ISC).
+sudo_url=https://github.com/sudo-project/sudo
+sudo_revision=d1b48c651cec19fe37d1f0d3299d2283fb0f88e4
 # It is inside the tools that write their numbers with it (BSD-2-Clause).
 libxo_url=https://github.com/Juniper/libxo
 libxo_revision=9a1dfaf7928f1238cbf9ab7b8588dd02d6c99223

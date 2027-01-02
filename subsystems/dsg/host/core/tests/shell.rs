@@ -382,6 +382,17 @@ fn g_fr1_a_shell_of_the_guest_works_as_on_a_mac() {
             true,
         );
         wrong.is("a second user", dsg.run(&add("bo"), "").code != 0, true);
+        let sudo = ["/usr/bin/sudo", "-S", "-p", "", "/usr/bin/id", "-un"];
+        let done = dsg.run(&sudo, "correct horse\n");
+        wrong.is("sudo", (done.output.as_str(), done.code), ("root\n", 0));
+        // Without what it keeps of the password that was right just now.
+        let _ = dsg.run(&["/usr/bin/sudo", "-K"], "");
+        let refused = dsg.run(&sudo, "another\nwrong\none\n");
+        wrong.is(
+            "sudo with a wrong password",
+            (refused.output.as_str(), refused.code),
+            ("", 1),
+        );
         let shell = terminal(&|shell| {
             shell.types("touch /dev/tty && echo tty-$?; tty | cut -c1-8\n");
             shell.until("tty-0");

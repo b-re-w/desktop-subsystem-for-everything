@@ -12,3 +12,6 @@
 extern void password_keep(const char *password, char kept[PASSWORD_KEPT]);
 /* Whether `password` is the one that `kept` is of. Nothing else that may stand there is one. */
 extern bool password_is(const char *password, const char *kept);
+
+/* The same for sudo, which asks as crypt(3) is asked: `kept` itself, or NULL for another password. */
+extern char *dsg_crypt(const char *password, const char *kept);

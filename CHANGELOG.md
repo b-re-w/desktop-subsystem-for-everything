@@ -14,8 +14,8 @@
 - Windows Terminal lists DSG, and a Linux desktop has it in its menu.
 - The command `dsg-kernel` of 0.0.1 is no command of yours any more: `dsg` takes its place.
 - The first shell in a terminal asks for the name and the password of your user there, as DSL does. Your home
-  is `/Users/<name>`.
-- No app with a window runs yet, there is no network, and there is no `sudo`.
+  is `/Users/<name>`, and `sudo` takes that password.
+- No app with a window runs yet, and there is no network.
 
 ## v0.0.1 (2026-12-28)
 

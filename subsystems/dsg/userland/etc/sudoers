@@ -1,0 +1,7 @@
+# Who may have root do what (sudoers(5)). As on a Mac, every administrator may do everything.
+Defaults	env_reset
+Defaults	env_keep += "LANG LC_* TERM COLORTERM LSCOLORS CLICOLOR EDITOR VISUAL"
+Defaults	secure_path = "/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin"
+
+root	ALL = (ALL) ALL
+%admin	ALL = (ALL) ALL

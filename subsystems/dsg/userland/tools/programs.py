@@ -333,8 +333,34 @@ exec "${{command[@]}}" -ffile-prefix-map={self.b.work}= "$@"
         for name in ("zprofile", "zshrc"):
             shutil.copyfile(source / name, etc / name)
 
+    def sudo(self):
+        """Its policy is inside it, and it knows the passwords that the first user is made with."""
+        password = self.b.compile("sudo", [Unit(self.b.here / "init/password.c", ["-std=gnu17"])],
+                                  ["-Os", *PRIVATE])
+        library = self.b.archive("sudo", password, self.b.obj / "libdsgpassword.a")
+        folder = self.configured("sudo", self.src / "sudo", [
+            "--prefix=/usr", "--sysconfdir=/etc", "--with-rundir=/var/run/sudo", "--with-vardir=/var/db/sudo",
+            "--without-pam", "--with-passwd", "--without-logincap", "--without-noexec", "--without-sendmail",
+            "--with-logging=syslog", "--with-editor=/bin/ed", "--with-env-editor", "--disable-shared",
+            "--enable-static-sudoers", "--disable-intercept", "--disable-openssl", "--disable-gcrypt",
+            "--disable-zlib", "--disable-nls", "--disable-log-server", "--disable-log-client",
+            "--disable-hardening", "--disable-year2038",
+        ], {
+            "CPPFLAGS": "-Dcrypt=dsg_crypt", "LIBS": str(library), "HOSTCC": "cc",
+            # A program of this system finds each name in the library that it says.
+            "ax_cv_check_ldflags___Wl__force_flat_namespace": "no",
+            "ax_cv_check_ldflags___Wl__flat_namespace": "no",
+        }, [["-C", "lib/util"], ["-C", "lib/eventlog"], ["-C", "lib/iolog"], ["-C", "plugins/sudoers"],
+            ["-C", "src"]])
+        if folder is None:
+            return
+        for made, where in (("src/sudo", "usr/bin/sudo"), ("plugins/sudoers/visudo", "usr/sbin/visudo")):
+            (self.root / where).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(folder / made, self.root / where)
+            (self.root / where).chmod(0o755)
+
     def make(self):
-        for step in (self.ncurses, self.small, self.tools, self.zsh):
+        for step in (self.ncurses, self.small, self.tools, self.zsh, self.sudo):
             print(f"programs: {step.__name__}", flush=True)
             try:
                 step()

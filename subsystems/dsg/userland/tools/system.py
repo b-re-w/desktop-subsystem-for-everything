@@ -63,6 +63,10 @@ def assemble(here, built, into):
         if not path.is_symlink():
             path.chmod(0o755 if path.is_dir() or os.access(path, os.X_OK) else 0o644)
     (data / "private/etc/master.passwd").chmod(0o600)
+    (data / "private/etc/sudoers").chmod(0o440)
+    # It has root's rights whoever starts it, and decides itself what it does with them.
+    if (into / "usr/bin/sudo").exists():
+        (into / "usr/bin/sudo").chmod(0o4755)
     into.chmod(0o755)
     folders(FOLDERS, into)
     folders(DATA_FOLDERS, data)
