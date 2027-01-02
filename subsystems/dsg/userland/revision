@@ -98,6 +98,18 @@ file_url=https://github.com/apple-oss-distributions/file
 file_revision=e2670b69c4210a25191ac87e8aa223809be3580b
 zlib_url=https://github.com/apple-oss-distributions/zlib
 zlib_revision=3dbd11404a18ac1d6ed3ca9c1d6a01d049bf8674
+# The editor and xxd (Vim's own licence), bc and dc (BSD-2-Clause), zip and unzip (Info-ZIP's), and what shows
+# the pages of the manual: mandoc, which macOS has too, as FreeBSD keeps it (ISC).
+vim_url=https://github.com/apple-oss-distributions/vim
+vim_revision=d38ae1b4db1eef337df2578c5a8930f295367cf5
+vim_folders=src runtime vim.xcodeproj
+bc_url=https://github.com/apple-oss-distributions/bc
+bc_revision=1380dc3bc699205e039669295243c10006a48fa9
+zip_url=https://github.com/apple-oss-distributions/zip
+zip_revision=c8d52ed44169a71e362af3814988685aa39ee7b4
+freebsd_url=https://github.com/freebsd/freebsd-src
+freebsd_revision=c8918d6c7412fce87922e9bd7e4f5c7d7ca96eb7
+freebsd_folders=contrib/mandoc lib/libopenbsd
 # What an administrator has root do (ISC).
 sudo_url=https://github.com/sudo-project/sudo
 sudo_revision=d1b48c651cec19fe37d1f0d3299d2283fb0f88e4

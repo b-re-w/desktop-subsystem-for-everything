@@ -44,6 +44,8 @@ TOOLS = {
     "patch_cmds": {"usr/bin": "cmp diff diff3 diffstat patch sdiff"},
     "less": {"usr/bin": "less"},
     "file": {"usr/bin": "file"},
+    "vim": {"usr/bin": "vim xxd"},
+    "bc": {"usr/bin": "bc"},
     "system_cmds": {
         "bin": "sync wait4path",
         "sbin": "dmesg nologin",
@@ -63,6 +65,12 @@ DEFINES = {
     "gzip": [f"-DNO_{name}_SUPPORT" for name in ("BZIP2", "LZ", "XZ")],
     "less": ['-DBINDIR="/usr/bin"', '-DSYSDIR="/etc"'],
     "file": ["-DHAVE_CONFIG_H", '-DMAGIC="/usr/share/file/magic"', "-DBUILTIN_MACHO"],
+    "vim": ["-DHAVE_CONFIG_H", "-DHAVE_CLOCK_GETTIME", "-D_FORTIFY_SOURCE=0", '-DINLINE=""',
+            "-DSNPRINTF=vim_snprintf", "-DVSNPRINTF=vim_vsnprintf", "-DWCWIDTH_FUNCTION=utf_uint2cells",
+            "-DIS_COMBINING_FUNCTION=utf_iscomposing_uint"],
+    # Its own history of lines, as libedit is not here.
+    "bc": ["-DBUILD_TYPE=A", "-DMAINEXEC=bc", "-DNDEBUG", "-DBC_ENABLE_HISTORY", "-DBC_ENABLE_EXTRA_MATH",
+           "-DBC_ENABLED", "-DDC_ENABLED"],
     "awk": ["-D_XOPEN_SOURCE=500", "-D_DARWIN_C_SOURCE"],
     **{name: ["-DHAVE_CONFIG_H", "-D_XOPEN_SOURCE=600", "-D_DARWIN_C_SOURCE", "-D_XOPEN_SOURCE_EXTENDED"]
        for name in ("clear", "infocmp", "tic", "toe", "tput", "tset")},
@@ -70,13 +78,14 @@ DEFINES = {
 # Folders of headers beside those of a tool's own sources.
 HEADERS = {
     "gzip": ["zlib/zlib"], "file": ["file", "file/file/src", "zlib/zlib"], "less": ["less", "less/less"],
-    "patch": ["patch_cmds/patch"], "diff": ["patch_cmds/diff"],
+    "vim": ["vim/src", "vim/src/proto", "vim/src/libvterm/include", "vim/src/libvterm/src"],
+    "bc": ["bc/bc/include"], "patch": ["patch_cmds/patch"], "diff": ["patch_cmds/diff"],
 }
 NEEDS = {
     "df": "util xo", "wc": "xo", "dd": "util", "du": "util", "ls": "util ncurses",
     "locale": "c++", "truncate": "util", "split": "util", "tail": "util",
     "script": "util", "last": "xo", "users": "c++", "tabs": "ncurses", "ul": "ncurses",
-    "gzip": "zlib", "file": "zlib", "less": "ncurses",
+    "gzip": "zlib", "file": "zlib", "less": "ncurses", "vim": "ncurses",
     **{name: "ncurses" for name in ("clear", "infocmp", "tic", "toe", "tput", "tset")},
 }
 # Compiled with the public headers alone: a private one has a macro with the name of a word of its own (BSD).
@@ -88,12 +97,30 @@ NAMES = {
     "usr/bin/chgrp": "../sbin/chown", "usr/bin/sum": "cksum", "bin/link": "ln", "bin/unlink": "rm",
     "usr/bin/base64": "bintrans", "usr/bin/uuencode": "bintrans", "usr/bin/uudecode": "bintrans",
     "usr/bin/uncompress": "compress", "usr/bin/zcat": "gzip", "usr/bin/gunzip": "gzip", "usr/bin/gzcat": "gzip",
-    "usr/bin/more": "less", "usr/bin/pgrep": "pkill", "usr/bin/reset": "tset",
+    "usr/bin/vi": "vim", "usr/bin/view": "vim", "usr/bin/ex": "vim", "usr/bin/vimdiff": "vim",
+    "usr/bin/dc": "bc", "usr/bin/zipinfo": "unzip", "usr/bin/man": "mandoc", "usr/bin/apropos": "mandoc",
+    "usr/bin/whatis": "mandoc", "usr/bin/more": "less", "usr/bin/pgrep": "pkill", "usr/bin/reset": "tset",
     "usr/bin/cpio": "../../bin/pax",
     "usr/bin/tar": "../../bin/pax",
 }
 # Written for a program that the project makes a table for with a script of its own.
 TABLES = {"getconf": "fake-gperf.awk"}
+# What is no project of Xcode's: its sources, flags and libraries.
+PLAIN = {
+    "zip": ("zip/zip/zip30", "zip zipfile zipup fileio util globals crypt ttyio unix/unix crc32 zbz2err deflate trees",
+            "-I. -DUNIX -DLARGE_FILE_SUPPORT -DUNICODE_SUPPORT -DHAVE_DIRENT_H -DHAVE_TERMIOS_H "
+            "-DUIDGID_NOT_16BIT", ""),
+    "unzip": ("zip/unzip/unzip60", "unzip crc32 crypt envargs explode extract fileio globals inflate list match "
+              "process ttyio ubz2err unreduce unshrink zipinfo unix/unix",
+              "-I. -Iunix -DUNIX -DBSD -DLARGE_FILE_SUPPORT -DUNICODE_SUPPORT", ""),
+    "mandoc": ("freebsd/contrib/mandoc", """man man_macro man_validate arch att lib mdoc mdoc_argv mdoc_macro
+        mdoc_markdown mdoc_state mdoc_validate st eqn roff roff_html roff_term roff_validate tbl tbl_data
+        tbl_layout tbl_opts chars mandoc mandoc_aux mandoc_msg mandoc_ohash mandoc_xr msec preconv read
+        compat_recallocarray eqn_html html man_html mdoc_html tbl_html mdoc_man eqn_term man_term mdoc_term term
+        term_ascii term_ps term_tab term_tag tbl_term dbm dbm_map mansearch dba dba_array dba_read dba_write
+        mandocdb main manpath out tag tree ../../lib/libopenbsd/ohash""",
+               "-I. -I../../lib/libopenbsd -DHAVE_CONFIG_H", "zlib"),
+}
 # The terminals that a host's terminal program says it is.
 TERMINALS = """ansi dumb linux screen screen-256color tmux tmux-256color vt100 vt220 xterm
     xterm-256color""".split()
@@ -257,7 +284,15 @@ exec "${{command[@]}}" -ffile-prefix-map={self.b.work}= "$@"
 
     def tool(self, project, name, where):
         folders, units = set(), []
-        for path, flags in self.project(project, name):
+        sources = list(self.project(project, name))
+        if name == "vim":
+            # Its terminal is a library of its own in the project. What asks the host for its clipboard and for
+            # the encodings of macOS needs parts that are not published, and is left out.
+            sources = [one for one in (*sources, *self.project(project, "libvterm"))
+                       if one[0].name not in ("os_macosx.m", "os_mac_conv.c")]
+            config = self.src / "vim/src/auto/config.h"
+            config.write_text(re.sub(r"^#define HAVE_ICONV.*$", "", config.read_text(), flags=re.M))
+        for path, flags in sources:
             if name in TABLES and not path.exists() and path.with_suffix(".gperf").exists():
                 table = self.made / f"{name}-{path.name}"
                 made = 'awk -f "$1" "$2" > "$3"'
@@ -266,6 +301,15 @@ exec "${{command[@]}}" -ffile-prefix-map={self.b.work}= "$@"
                     return
                 folders.add(path.parent)
                 path = table
+            elif name == "bc" and not path.exists():
+                # A text that it has in itself, as bc's own script makes a source of it.
+                made, script = self.made / f"bc-{path.name}", self.src / "bc/bc/gen/strgen.sh"
+                text = {"lib.c": "lib.bc 0 bc_lib bc_lib_name 1 1", "lib2.c": "lib2.bc 0 bc_lib2 bc_lib2_name 1 1",
+                        "bc_help.c": "bc_help.txt 0 bc_help", "dc_help.c": "dc_help.txt 0 dc_help"}[path.name].split()
+                if not self.b.run(name, f"the text {path.name}", [
+                        "sh", script, script.with_name(text[0]), made, *text[1:]], cwd=script.parent.parent):
+                    return
+                path = made
             elif path.suffix == ".y":
                 # bison's, as yacc's, puts the parser where it is told.
                 parser = self.made / f"{name}-{path.stem}.c"
@@ -306,16 +350,45 @@ exec "${{command[@]}}" -ffile-prefix-map={self.b.work}= "$@"
             "-Os", "-fno-common", "-D__FBSDID=__RCSID", "-D_DARWIN_USE_64_BIT_INODE",
             *DEFINES.get(name, []), *includes, *(OWN if name in PUBLIC else PRIVATE)])
         libraries = [part for need in NEEDS.get(name, "").split() for part in self.libraries.get(need, [])]
-        self.b.link(f"tool-{name}", objects, self.root / where / name, [
-            self.tree, "-Wl,-dead_strip", "-Wl,-undefined,error", *libraries, self.system])
+        if self.b.link(f"tool-{name}", objects, self.root / where / name, [
+                self.tree, "-Wl,-dead_strip", "-Wl,-undefined,error", *libraries, self.system]):
+            for folder in sorted(folders):
+                self.pages(folder, name)
+
+    def pages(self, folder, name):
+        """The pages of the manual that a program's source has of it."""
+        for page in folder.glob(f"{name}.[1-8]"):
+            target = self.root / f"usr/share/man/man{page.suffix[1:]}" / page.name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(page, target)
+
+    def plain(self, name):
+        folder, sources, flags, needs = PLAIN[name]
+        folder = self.src / folder
+        flags = [f"-I{folder / word[2:]}" if word.startswith("-I") else word for word in flags.split()]
+        objects = self.b.compile(f"tool-{name}", [Unit(folder / f"{source}.c", []) for source in sources.split()], [
+            "-Os", "-std=gnu89" if name != "mandoc" else "-std=gnu17", "-D_DARWIN_C_SOURCE",
+            "-Wno-error=implicit-function-declaration", "-Wno-error=implicit-int", "-Wno-error=int-conversion",
+            *flags, *(part for need in needs.split() for part in ("-I", str(self.src / f"{need}/{need}"))), *OWN])
+        libraries = [part for need in needs.split() for part in self.libraries.get(need, [])]
+        if self.b.link(f"tool-{name}", objects, self.root / "usr/bin" / name, [
+                self.tree, "-Wl,-dead_strip", "-Wl,-undefined,error", *libraries, self.system]):
+            for pages in (folder, folder / "man"):
+                self.pages(pages, name)
 
     def tools(self):
         for project, places in TOOLS.items():
             for where, names in places.items():
                 for name in names.split():
                     self.tool(project, name, where)
+        for name in PLAIN:
+            self.plain(name)
         for name, target in NAMES.items():
             self.link_to(name, target)
+            page = self.root / f"usr/share/man/man1/{pathlib.PurePath(target).name}.1"
+            if page.exists() and pathlib.PurePath(name).name not in ("man", "["):
+                self.link_to(f"usr/share/man/man1/{pathlib.PurePath(name).name}.1", page.name)
+        self.vim_files()
         # What file knows files by, as its sources have it: it reads the text where nothing was made of it.
         magic = self.src / "file/file/magic"
         texts = [magic / "Header", magic / "Localstuff", *sorted((magic / "Magdir").iterdir())]
@@ -341,6 +414,21 @@ exec "${{command[@]}}" -ffile-prefix-map={self.b.work}= "$@"
                 lines[number] = line.replace(" link=no ", " link=static ", 1).replace(
                     " load=no", f" load={load}", 1)
         listed.write_text("\n".join(lines) + "\n")
+
+    def vim_files(self):
+        """What vim reads as it runs: how each kind of file is shown and edited. Its manual, its lessons, its
+        words for spelling and its messages in other languages are some 20 MiB more, and are left out, as is
+        every file that says it is under the GPL."""
+        source, target = self.src / "vim/runtime", self.root / "usr/share/vim/vim91"
+        shutil.rmtree(target, ignore_errors=True)
+        for path in sorted(source.rglob("*.vim")):
+            part = path.relative_to(source)
+            if part.parts[0] in ("doc", "spell", "tutor", "lang", "pack", "keymap", "print", "tools", "macros"):
+                continue
+            if "testdir" in part.parts or GPL.search(path.read_text(errors="replace")):
+                continue
+            (target / part).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, target / part)
 
     def zsh(self):
         if "ncurses" not in self.libraries:
