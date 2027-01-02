@@ -195,8 +195,13 @@ fn w_fr5_a_window_of_the_guests_is_one_here_with_its_picture_and_closes_when_the
     leave.close();
     let ended = program.wait_for(Some(WAITS)).unwrap();
     assert_eq!(ended, Some(0));
+    // The program that has the window closes it with the last word of the window manager, and may still be at it.
+    let end = Instant::now() + WAITS;
     // SAFETY: as above.
-    assert_eq!(unsafe { IsWindow(here) }, 0);
+    while unsafe { IsWindow(here) } != 0 {
+        assert!(Instant::now() < end, "the window stays");
+        std::thread::sleep(Duration::from_millis(50));
+    }
     drop(memory);
     let _ = std::fs::remove_dir_all(folder);
 }
