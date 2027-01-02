@@ -1,9 +1,11 @@
 //! The agent's window by which the services in the apps reach it ([`dswtext`]), and the way to them.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ptr::null_mut;
 
 use dsw_guest_windows::seen::Handle;
+
 use dsw_guest_windows::typed::{Service, Typed};
 use dswtext::words::{self, Change, Editor};
 use dsx_guest_windows::types::envelope::Body;
@@ -14,6 +16,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+use crate::started;
 
 /// How long an app has for what it comes for itself.
 const APP_TAKES: u32 = 1000;
@@ -61,6 +65,8 @@ pub struct Text {
     window: HWND,
     /// Has this thread look for news.
     heard: fn(),
+    /// How often the app of a window was asked to use the service.
+    asked: RefCell<HashMap<Handle, u32>>,
 }
 
 thread_local! {
@@ -99,7 +105,29 @@ impl Text {
             // SAFETY: this one's own window.
             unsafe { ChangeWindowMessageFilterEx(window, what, MSGFLT_ALLOW, null_mut()) };
         }
-        Text { window, heard }
+        Text {
+            window,
+            heard,
+            asked: RefCell::default(),
+        }
+    }
+
+    /// Looks after the app of `window`, which the user is in now: the first one of a session may have no service of its own.
+    /// It is asked once as it comes, and once more when there is text for it.
+    pub fn is_in(&self, window: Handle) {
+        self.reach(window, 1);
+    }
+
+    fn reach(&self, window: Handle, most: u32) {
+        if TYPED.with_borrow(Typed::has_come) {
+            return;
+        }
+        let mut asked = self.asked.borrow_mut();
+        let times = asked.entry(window).or_default();
+        if *times < most {
+            *times += 1;
+            dswtext::register::reach(window as usize, &started::languages());
+        }
     }
 
     /// Does `change` in the app's window `window`.
@@ -115,6 +143,7 @@ impl Text {
                 }
             }
             None => {
+                self.reach(window, 2);
                 // An app without a place for text of an input method reads keys. What is typed comes to it as these, and
                 // what is only composed is nothing for it.
                 match change {

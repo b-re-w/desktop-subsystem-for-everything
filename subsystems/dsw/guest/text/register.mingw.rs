@@ -1,12 +1,14 @@
 //! Tells Windows of the text service, by Windows' own calls for that, and has the apps of a session use it.
 
+use std::ffi::c_void;
+
 use windows::core::{s, w, Error, Result, GUID, PCWSTR};
-use windows::Win32::Foundation::{SetLastError, WIN32_ERROR};
+use windows::Win32::Foundation::{SetLastError, HWND, LPARAM, WIN32_ERROR, WPARAM};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
 };
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
-use windows::Win32::UI::Input::KeyboardAndMouse::HKL;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayout, HKL};
 use windows::Win32::UI::TextServices::{
     CLSID_TF_CategoryMgr, CLSID_TF_InputProcessorProfiles, CLSID_TF_ThreadMgr, ITfCategoryMgr,
     ITfInputProcessorProfileMgr, ITfThreadMgr, GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
@@ -14,6 +16,9 @@ use windows::Win32::UI::TextServices::{
     GUID_TFCAT_TIPCAP_UIELEMENTENABLED, GUID_TFCAT_TIP_KEYBOARD, TF_INPUTPROCESSORPROFILE,
     TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE, TF_IPPMF_ENABLEPROFILE, TF_IPPMF_FORSESSION,
     TF_PROFILETYPE_INPUTPROCESSOR,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetWindowThreadProcessId, PostMessageW, WM_INPUTLANGCHANGEREQUEST,
 };
 
 /// The service, as Windows knows it. The settings of a new guest say where its file is.
@@ -195,4 +200,18 @@ pub fn use_it(languages: &[u16]) -> (bool, Vec<String>) {
         }
     }
     (false, steps)
+}
+
+/// Has the app of `window` use the service that [`use_it`] made the user's, where it began without it. Windows gives it to no
+/// app that is the first of a session, not even to one that begins long behind [`use_it`]: only that, said anew while such
+/// an app is there, and the app's word that it types in its language from now on, bring it there. The language stays as it is.
+pub fn reach(window: usize, languages: &[u16]) {
+    use_it(languages);
+    let window = HWND(window as *mut c_void);
+    // SAFETY: a question about a window that may be gone, and a message of numbers to it.
+    let _ = unsafe {
+        let layout = GetKeyboardLayout(GetWindowThreadProcessId(window, None));
+        let asks = WM_INPUTLANGCHANGEREQUEST;
+        PostMessageW(Some(window), asks, WPARAM(0), LPARAM(layout.0 as isize))
+    };
 }

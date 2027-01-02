@@ -368,7 +368,6 @@ fn w_fr6_windows_own_editor_is_given_what_is_composed() {
     dswtext::register::add(&[0x0409]).unwrap();
     let (uses, steps) = dswtext::register::use_it(&[0x0409]);
     println!("used: {uses}, {steps:#?}");
-    println!("again: {}", dswtext::register::use_it(&[0x0409]).0);
     let class: Vec<u16> = words::AGENT.encode_utf16().chain([0]).collect();
     // SAFETY: a window of this thread's that nobody sees, and a name that ends with a zero.
     unsafe {
@@ -397,15 +396,20 @@ fn w_fr6_windows_own_editor_is_given_what_is_composed() {
         let (top, field) = editor_of(of).unwrap();
         // SAFETY: a window that may be gone.
         let is_front = unsafe { SetForegroundWindow(top) };
-        let ask = || {
-            let (ask, layout) = (WM_INPUTLANGCHANGEREQUEST, LPARAM(0x0409_0409));
-            // SAFETY: a message to a window that may be gone.
-            let _ = unsafe { PostMessageW(Some(field), ask, WPARAM(0), layout) };
-            comes(|agent| agent.editor.kind == Kind::Text)
+        // As the agent does it, which looks after the first app that the user is in.
+        let has_come = which != 1;
+        let mut times = 0;
+        let is_told = loop {
+            if !has_come {
+                times += 1;
+                dswtext::register::reach(top.0 as usize, &[0x0409]);
+            }
+            let is_told = comes(|agent| agent.editor.kind == Kind::Text);
+            if is_told || times == 2 || has_come {
+                break is_told;
+            }
         };
-        let is_there = comes(|agent| agent.editor.kind == Kind::Text);
-        println!("told without a request: {is_there}");
-        let is_told = is_there || ask();
+        println!("asked {times} times");
         println!("in front: {is_front:?}, told: {is_told}");
         all_well &= is_told;
         let mut does = |change: Change| {

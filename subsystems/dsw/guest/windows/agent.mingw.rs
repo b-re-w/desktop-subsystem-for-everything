@@ -703,6 +703,11 @@ pub fn run() {
             let mut news = agent.describe(news);
             led.keep(|window| agent.seen.has(window));
             news.extend(pictures.of(agent.seen.with_pictures().collect()));
+            // SAFETY: only a question.
+            let front = unsafe { GetForegroundWindow() } as Handle;
+            if all && agent.seen.has(front) {
+                text.is_in(front);
+            }
             news.extend(agent.of_text(&text));
             if !say(&mut into, news) {
                 return;
