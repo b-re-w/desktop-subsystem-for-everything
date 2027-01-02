@@ -3,7 +3,7 @@
     One executable per app. After the build, ILRepack merges every managed library the app
     copies beside itself (DsxSettings.Core, WPF UI, System.Text.Json and the libraries it
     brings) into the app's .exe, and the separate DLLs are removed from the output. The
-    installer then ships the .exe, its .exe.config and the NOTICE.txt written here, and
+    installer then ships the .exe, its .exe.config and the licences written here, and
     NGen compiles the one file.
 
     WPF: ILRepack moves each library's compiled XAML into the app's own resources under the

@@ -140,7 +140,8 @@ $parts = @(
     "licenses\graphics.txt"
 )
 if ($Settings) {
-    $parts += "settings\DsxSettings.exe", "settings\DsxSettings.exe.config", "settings\NOTICE.txt"
+    $parts += "settings\DsxSettings.exe", "settings\DsxSettings.exe.config", "settings\NOTICE.txt",
+        "settings\licences.json", "settings\licence-texts.gz"
 }
 $missing = $parts | Where-Object {
     $file = Get-Item (Join-Path $stage $_) -ErrorAction SilentlyContinue

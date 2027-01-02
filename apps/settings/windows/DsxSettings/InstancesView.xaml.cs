@@ -38,6 +38,9 @@ public partial class InstancesView : UserControl
 
     private void OnGuide(object sender, RoutedEventArgs e) => GuideWindow.Open(Window.GetWindow(this)!, App.Model.GuideAgain());
 
+    private void OnLicences(object sender, RoutedEventArgs e) => LicencesCard.Open(Root, LicencePlaces.Folders(AppContext.BaseDirectory),
+        closed: () => WorkingSetTrim.PageLeft(Window.GetWindow(this)!));
+
     private void OnCancel(object sender, RoutedEventArgs e) => RowOf<InstallRow>(sender)?.Cancel();
 
     private void OnForget(object sender, RoutedEventArgs e) => RowOf<InstallRow>(sender)?.Forget();

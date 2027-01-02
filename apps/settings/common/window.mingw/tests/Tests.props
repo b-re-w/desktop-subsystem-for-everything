@@ -4,6 +4,7 @@
     embeds its own pages and the shared ones as `pages/<name>.xaml`.
   -->
   <Import Project="..\WpfUi\Source.props" />
+  <Import Project="Licences.props" />
 
   <ItemGroup>
     <Compile Include="$(MSBuildThisFileDirectory)*.cs" Link="Shared\%(Filename)%(Extension)" />

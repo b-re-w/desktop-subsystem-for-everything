@@ -23,7 +23,7 @@
   <!-- The pages as they are written, for the test of the words that are not in the texts. -->
   <ItemGroup>
     <EmbeddedResource Include="..\DsxSettings\**\*.xaml" LogicalName="pages/%(Filename).xaml" WithCulture="false" />
-    <EmbeddedResource Include="..\..\common\window.mingw\*.xaml" LogicalName="pages/%(Filename).xaml" WithCulture="false" />
+    <EmbeddedResource Include="..\..\common\window.mingw\*.xaml;..\..\common\window.mingw\licences\*.xaml" LogicalName="pages/%(Filename).xaml" WithCulture="false" />
   </ItemGroup>
 
   <!-- The tests of the window that every settings app shares. -->

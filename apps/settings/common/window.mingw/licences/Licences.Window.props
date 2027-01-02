@@ -1,0 +1,11 @@
+<Project>
+  <!--
+    The licence screen itself. An app imports this file beside its library's Licences.Core.props, has the styles of
+    Theme.xaml and the classes Announce and SettingCard, and opens it with LicencesView.Open.
+  -->
+  <ItemGroup>
+    <Compile Include="$(MSBuildThisFileDirectory)LicencesView.xaml.cs;$(MSBuildThisFileDirectory)WorkList.cs"
+             Link="Shared\%(Filename)%(Extension)" />
+    <Page Include="$(MSBuildThisFileDirectory)LicencesView.xaml" Link="LicencesView.xaml" />
+  </ItemGroup>
+</Project>

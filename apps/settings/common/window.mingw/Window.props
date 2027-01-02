@@ -1,4 +1,5 @@
 <Project>
+  <Import Project="$(MSBuildThisFileDirectory)licences\Licences.Window.props" />
   <!--
     The window that the settings apps of every subsystem share: how it looks (Theme.xaml), its
     navigation pane, its controls for screen readers, and what it does with its memory. A WPF app

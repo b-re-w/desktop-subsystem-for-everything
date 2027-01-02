@@ -1,0 +1,6 @@
+<Project>
+  <!-- The sources that the tests of the licence screen read, for the tests of an app to import. -->
+  <ItemGroup>
+    <EmbeddedResource Include="$(MSBuildThisFileDirectory)..\licences\*.cs" LogicalName="licences/%(Filename)%(Extension)" WithCulture="false" />
+  </ItemGroup>
+</Project>

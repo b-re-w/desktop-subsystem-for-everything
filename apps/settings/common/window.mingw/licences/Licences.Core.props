@@ -1,0 +1,12 @@
+<Project>
+  <!--
+    What the licence screen knows apart from how it looks: the lists of works that the packages come with, its
+    words and the way through it. An app's own library without WPF imports this file.
+  -->
+  <ItemGroup>
+    <Compile Include="$(MSBuildThisFileDirectory)LicenceWords.cs;$(MSBuildThisFileDirectory)LicenceList.cs;$(MSBuildThisFileDirectory)LicencesModel.cs"
+             Link="Shared\%(Filename)%(Extension)" />
+    <EmbeddedResource Include="$(MSBuildThisFileDirectory)..\..\licences\texts\*.json" LogicalName="licences/%(Filename).json"
+                      Link="Shared\licences\%(Filename)%(Extension)" WithCulture="false" />
+  </ItemGroup>
+</Project>

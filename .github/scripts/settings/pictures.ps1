@@ -1,8 +1,10 @@
 # Opens the settings app of Windows with two made-up distributions, and takes pictures of its list,
 # of a distribution's pages, and of the first settings. It fails when the app ends or shows no window.
 #
-#   powershell pictures.ps1 <folder with DsxSettings.exe> <folder of the pictures>
-param([Parameter(Mandatory)][string]$App, [Parameter(Mandatory)][string]$Pictures)
+#   powershell pictures.ps1 <folder with DsxSettings.exe> <folder of the pictures> [<folder of notices.py>]
+#
+# With the licences of a package it takes those of the licence screen as well.
+param([Parameter(Mandatory)][string]$App, [Parameter(Mandatory)][string]$Pictures, [string]$Licences)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing, System.Windows.Forms, UIAutomationClient, UIAutomationTypes
 
@@ -91,3 +93,11 @@ foreach ($at in 1..5) {
     if ($process.HasExited) { Show-Reasons; throw "the app ended with code $($process.ExitCode) at step $at" }
 }
 $process | Stop-Process -Force
+
+# The licence screen, with what a package would have in it.
+if ($Licences) {
+    $folder = Join-Path $env:RUNNER_TEMP 'dsx-settings-licences'
+    & (Join-Path $PSScriptRoot 'sample.ps1') $App $folder -Licences $Licences
+    & (Join-Path $PSScriptRoot '..\..\..\apps\settings\common\window.mingw\tests\licence-pictures.ps1') `
+        -App (Join-Path $folder 'settings\DsxSettings.exe') -Pictures $Pictures
+}

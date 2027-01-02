@@ -1,4 +1,5 @@
 <Project>
+  <Import Project="$(MSBuildThisFileDirectory)licences\Licences.Core.props" />
   <!--
     What the settings apps of every subsystem know apart from their screens. The app's own library
     without WPF imports this file and compiles the sources in. The languages and the Korean words

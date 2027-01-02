@@ -6,6 +6,12 @@ name: Test
 
 on:
   workflow_dispatch:
+    inputs:
+      part:
+        description: "settings: the settings apps alone, with their pictures; empty: everything"
+        type: string
+        required: false
+        default: ""
   # Another workflow runs it as one of its jobs.
   workflow_call:
 
@@ -25,6 +31,7 @@ env:
 jobs:
   rust:
     name: Test the Rust code (${{ matrix.os }})
+    if: inputs.part != 'settings'
     strategy:
       fail-fast: false
       matrix:
@@ -126,6 +133,7 @@ jobs:
 
   scripts:
     name: Test the scripts
+    if: inputs.part != 'settings'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -164,7 +172,11 @@ jobs:
       - name: Open the app for Windows and take its picture
         if: runner.os == 'Windows'
         shell: powershell
-        run: .github/scripts/settings/pictures.ps1 "$PWD/.scratch/settings" "$PWD/.scratch/pictures"
+        run: |
+          python subsystems/dsl/host/packaging/licenses/notices.py .scratch/licences --version 0.1.0 --windows `
+            --host x86_64-pc-windows-msvc --guest x86_64-unknown-linux-musl
+          if ($LASTEXITCODE -ne 0) { throw 'writing the licences failed' }
+          .github/scripts/settings/pictures.ps1 "$PWD/.scratch/settings" "$PWD/.scratch/pictures" "$PWD/.scratch/licences"
 
       - name: Install GTK
         if: runner.os == 'Linux'

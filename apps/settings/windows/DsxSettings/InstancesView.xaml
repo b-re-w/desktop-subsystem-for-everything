@@ -3,10 +3,11 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
-    xmlns:l="clr-namespace:Dsx.Settings">
+    xmlns:l="clr-namespace:Dsx.Settings"
+    xmlns:licences="clr-namespace:Dsx.Settings.Licences">
     <!-- Every installed system, each with how it is; a click opens its settings. Below them, what can be
          installed. -->
-    <Grid>
+    <Grid x:Name="Root">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
@@ -155,6 +156,8 @@
                         </DataTemplate>
                     </l:RowList.ItemTemplate>
                 </l:RowList>
+                <TextBlock Text="{l:Text Page_About}" Style="{StaticResource SectionHeader}" />
+                <licences:LicencesCard x:Name="LicencesCard" Icon="{ui:SymbolIcon People24}" Click="OnLicences" />
                 <l:Notices Margin="0,24,0,0" />
             </StackPanel>
         </ScrollViewer>
