@@ -3079,12 +3079,9 @@ impl<H: Host> Guests<H> {
             let took = began.elapsed().as_micros();
             eprintln!("memory: {}, in {took} us", cold.tally);
         }
-        // A guest that says nothing of its processes says no more than that nobody looks at it. It may be
-        // wanted again at once, as by a script's next command, and all that it does needs this process.
-        if !says {
-            return;
-        }
-        // Last: all of the above is done with it.
+        // Last: all of the above is done with it. Also for a guest that says nothing of its processes: somebody who looks
+        // at it again, as with a script's next command, ends this at once ([`Guests::looked_at`]), and what went is read
+        // from nowhere but memory as it is touched.
         let began = std::time::Instant::now();
         match H::put_own_away(&goes_on) {
             Ok((0, _)) => {}
