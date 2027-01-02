@@ -372,7 +372,7 @@ hosted_registers_to(struct hosted_registers *to, const x86_saved_state_t *state)
 {
 	const x86_saved_state64_t *from = &state->ss_64;
 
-	if (__improbable(hosted_tells)) {
+	if (__improbable(hosted_tells == 1)) {
 		hosted_tell_answer(state);
 	}
 
@@ -418,7 +418,7 @@ hosted_call(x86_saved_state_t *state)
 
 	registers->isf.trapno = T_SYSCALL;
 	registers->isf.err = registers->rax;
-	if (__improbable(hosted_tells)) {
+	if (__improbable(hosted_tells == 1)) {
 		hosted_tell_call(state);
 	}
 	registers->isf.cs = SYSCALL_CS;
@@ -456,7 +456,7 @@ hosted_touch(x86_saved_state_t *state, uint64_t address, unsigned long access)
 
 	registers->isf.cs = USER64_CS;
 	(void)ml_set_interrupts_enabled(TRUE);
-	if (__improbable(hosted_tells)) {
+	if (__improbable(hosted_tells == 1)) {
 		hosted_tell_fault(state, T_PAGE_FAULT, address, access);
 	}
 	if (access & HOSTED_ACCESS_REFUSED) {

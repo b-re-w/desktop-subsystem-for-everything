@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
- * What programs do, for whoever brings one up (dsx_tells=1). Nothing of it runs without that word.
+ * What programs do, for whoever brings one up (dsx_tells=1, or 2). Nothing of it runs without that word.
  */
 #include <mach/mach_types.h>
 #include <mach/vm_param.h>
@@ -28,7 +28,7 @@
 #include <hosted/hosted.h>
 #include <hosted/hosted_door.h>
 
-TUNABLE(bool, hosted_tells, "dsx_tells", false);
+TUNABLE(unsigned int, hosted_tells, "dsx_tells", 0);
 
 static thread_call_t where_call;
 

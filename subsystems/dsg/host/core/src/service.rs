@@ -44,6 +44,9 @@ const GUEST_WORDS: [&str; 5] = [
     "dsg.run=/usr/libexec/dsg-shells",
 ];
 
+/// More words for the guest's kernel, for whoever looks for a fault in it.
+pub const ALSO: &str = "DSG_KERNEL_WORDS";
+
 /// The most that the user's files may take. The host's file has holes, and takes room for what is there.
 const DATA_SIZE: u64 = 1 << 38;
 
@@ -77,6 +80,7 @@ impl Programs {
     /// What the kernel's program is started with, for a guest that reaches this service at `place` and has
     /// the user's disk in `state`.
     fn arguments(&self, state: &Path, place: &str) -> Vec<String> {
+        let also = std::env::var(ALSO).map_or(String::new(), |words| format!(" {words}"));
         let programs = self.system.parent().unwrap_or(Path::new(""));
         let shared = [("programs", programs), ("state", state)];
         let link = format!("{LINK}={place}");
@@ -94,7 +98,7 @@ impl Programs {
             .chain(folders)
             .chain([self.xnu.to_string_lossy().into_owned()])
             // The guest's words are one of the kernel's program.
-            .chain([GUEST_WORDS.join(" ")])
+            .chain([GUEST_WORDS.join(" ") + &also])
             .collect()
     }
 }

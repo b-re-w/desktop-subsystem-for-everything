@@ -356,7 +356,7 @@ hosted_to_program(void)
 			own->isf.err = 0;
 			own->isf.cs = USER64_CS;
 			hosted->dr6 = left.address;
-			if (__improbable(hosted_tells)) {
+			if (__improbable(hosted_tells == 1)) {
 				hosted_tell_fault(state, own->isf.trapno, left.address, 0);
 			}
 			user_trap(state);

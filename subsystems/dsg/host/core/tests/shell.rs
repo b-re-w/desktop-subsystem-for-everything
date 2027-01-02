@@ -64,6 +64,15 @@ impl Dsg {
         }
     }
 
+    /// A shell in a terminal that answered once, with which `work` was done.
+    fn terminal(&self, work: &dyn Fn(&mut Shell)) -> Shell {
+        let mut shell = self.open(&[], true);
+        shell.types("echo is-$((6 * 7))\n");
+        shell.until("is-42");
+        work(&mut shell);
+        shell
+    }
+
     /// Runs `command` with `input`, without a terminal.
     fn run(&self, command: &[&str], input: &str) -> Said {
         let mut shell = self.open(command, false);
@@ -133,6 +142,9 @@ fn dsg() -> Option<Dsg> {
     };
     let state = std::env::temp_dir().join(format!("dsg-shell-test-{}", std::process::id()));
     std::fs::create_dir_all(&state).unwrap();
+    // The service that this starts has it too.
+    // SAFETY: nothing else of this process reads or writes its variables yet.
+    unsafe { std::env::set_var(dsg_host_core::service::ALSO, "dsx_tells=2") };
     Some(Dsg {
         programs: Path::new(&programs).to_owned(),
         state,
@@ -169,23 +181,120 @@ impl Wrong {
     }
 }
 
+/// Has a program run in the foreground that said so. What is typed may be shown twice, by the terminal and by
+/// the shell's editor, so what says that it runs is nothing that was typed.
+fn starts(shell: &mut Shell, command: &str) {
+    shell.types(&format!("sh -c 'echo re$((1 + 1))dy; exec {command}'\n"));
+    shell.until("re2dy");
+}
+
+/// Interrupting, stopping and continuing what runs in a terminal, and the end of what is typed for it.
+fn stopping(wrong: &mut Wrong, dsg: &Dsg) {
+    // What is typed for a program that reads it comes back twice: from the terminal, and from the program.
+    let reads = |shell: &mut Shell| {
+        starts(shell, "cat");
+        shell.types("first\n");
+        shell.until("first");
+        shell.until("first");
+    };
+    wrong.part("Ctrl+C", |_| {
+        dsg.terminal(&|shell| {
+            reads(shell);
+            shell.types("\x03");
+            shell.types("echo code-$?\n");
+            shell.until("code-130");
+        });
+    });
+    wrong.part("Ctrl+Z and fg", |_| {
+        dsg.terminal(&|shell| {
+            starts(shell, "sleep 100");
+            shell.types("\x1a");
+            shell.until("suspended");
+            shell.types("fg\n");
+            shell.until("continued");
+            shell.types("\x03");
+            shell.types("echo code-$?\n");
+            shell.until("code-130");
+        });
+    });
+    // A read of the terminal that was stopped is an interrupted call on a Mac too once it goes on, and its
+    // cat ends with that (https://go.dev/issue/37329, and step 4 of Go's signal_cgo_test.go).
+    wrong.part("Ctrl+Z and fg of what reads the terminal", |_| {
+        dsg.terminal(&|shell| {
+            reads(shell);
+            shell.types("\x1a");
+            shell.until("suspended");
+            shell.types("fg\n");
+            shell.until("continued");
+            shell.until("Interrupted system call");
+            shell.types("echo code-$?\n");
+            shell.until("code-1");
+        });
+    });
+    wrong.part("Ctrl+D", |_| {
+        dsg.terminal(&|shell| {
+            reads(shell);
+            shell.types("\x04");
+            shell.types("echo code-$?\n");
+            shell.until("code-0");
+        });
+    });
+}
+
+/// Ends the test when nothing comes for too long, for as long as what this gives is there.
+fn watched(dsg: &Dsg) -> std::sync::mpsc::Sender<()> {
+    let (over, still) = std::sync::mpsc::channel::<()>();
+    let state = dsg.state.clone();
+    std::thread::spawn(move || {
+        use std::sync::mpsc::RecvTimeoutError::{Disconnected, Timeout};
+        loop {
+            match still.recv_timeout(AT_MOST) {
+                Ok(()) => {}
+                Err(Disconnected) => return,
+                Err(Timeout) => break,
+            }
+        }
+        let log = places::kernel_log(&state);
+        eprintln!(
+            "nothing came for {AT_MOST:?}; where each thread of the guest is, {} says",
+            log.display()
+        );
+        std::process::exit(101);
+    });
+    over
+}
+
+/// The same again and again, to find what goes wrong only now and then: DSG_TEST_TIMES says how often.
+#[test]
+#[ignore = "it takes minutes"]
+fn g_fr1_a_terminals_signals_work_every_time() {
+    let Some(dsg) = dsg() else {
+        return;
+    };
+    let over = watched(&dsg);
+    let times = std::env::var("DSG_TEST_TIMES").map_or(50, |times| times.parse().unwrap());
+    let beside = dsg.open(&["/bin/cat"], false);
+    let mut wrong = Wrong::default();
+    for time in 1..=times {
+        let before = wrong.0.len();
+        stopping(&mut wrong, &dsg);
+        eprintln!("{time} of {times}: {} wrong", wrong.0.len() - before);
+        over.send(()).unwrap();
+    }
+    drop(beside);
+    dsg.ends();
+    drop(over);
+    assert!(wrong.0.is_empty(), "{}", wrong.0.join("\n"));
+    std::fs::remove_dir_all(&dsg.state).unwrap();
+}
+
 /// Everything in one test: a computer may have room for one guest at a time.
 #[test]
 fn g_fr1_a_shell_of_the_guest_works_as_on_a_mac() {
     let Some(dsg) = dsg() else {
         return;
     };
-    let (over, still) = std::sync::mpsc::channel::<()>();
-    let state = dsg.state.clone();
-    std::thread::spawn(move || {
-        if still.recv_timeout(AT_MOST) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
-            eprintln!(
-                "nothing came for {AT_MOST:?}; the kernel's log is in {}",
-                state.display()
-            );
-            std::process::exit(101);
-        }
-    });
+    let over = watched(&dsg);
     let mut wrong = Wrong::default();
 
     wrong.part("a command", |wrong| {
@@ -236,13 +345,7 @@ fn g_fr1_a_shell_of_the_guest_works_as_on_a_mac() {
     });
     // Another shell stays open beside each, so that they are one start of the kernel.
     let beside = dsg.open(&["/bin/cat"], false);
-    let terminal = |work: &dyn Fn(&mut Shell)| {
-        let mut shell = dsg.open(&[], true);
-        shell.types("echo is-$((6 * 7))\n");
-        shell.until("is-42");
-        work(&mut shell);
-        shell
-    };
+    let terminal = |work: &dyn Fn(&mut Shell)| dsg.terminal(work);
     wrong.part("a command beside an open shell", |wrong| {
         let began = Instant::now();
         let said = dsg.run(&["/bin/echo", "beside"], "").output;
@@ -262,59 +365,7 @@ fn g_fr1_a_shell_of_the_guest_works_as_on_a_mac() {
         });
     });
     // What is typed for a program that reads it comes back twice: from the terminal, and from the program.
-    wrong.part("Ctrl+C", |_| {
-        terminal(&|shell| {
-            shell.types("cat\n");
-            shell.types("first\n");
-            shell.until("first");
-            shell.until("first");
-            shell.types("\x03");
-            shell.types("echo code-$?\n");
-            shell.until("code-130");
-        });
-    });
-    wrong.part("Ctrl+Z and fg", |_| {
-        terminal(&|shell| {
-            shell.types("sh -c 'echo ready; sleep 100'\n");
-            shell.until("ready");
-            shell.until("ready");
-            shell.types("\x1a");
-            shell.until("suspended");
-            shell.types("fg\n");
-            shell.until("continued");
-            shell.types("\x03");
-            shell.types("echo code-$?\n");
-            shell.until("code-130");
-        });
-    });
-    // A read of the terminal that was stopped is an interrupted call on a Mac too once it goes on, and its
-    // cat ends with that (https://go.dev/issue/37329, and step 4 of Go's signal_cgo_test.go).
-    wrong.part("Ctrl+Z and fg of what reads the terminal", |_| {
-        terminal(&|shell| {
-            shell.types("cat\n");
-            shell.types("first\n");
-            shell.until("first");
-            shell.until("first");
-            shell.types("\x1a");
-            shell.until("suspended");
-            shell.types("fg\n");
-            shell.until("continued");
-            shell.until("Interrupted system call");
-            shell.types("echo code-$?\n");
-            shell.until("code-1");
-        });
-    });
-    wrong.part("Ctrl+D", |_| {
-        terminal(&|shell| {
-            shell.types("cat\n");
-            shell.types("second\n");
-            shell.until("second");
-            shell.until("second");
-            shell.types("\x04");
-            shell.types("echo code-$?\n");
-            shell.until("code-0");
-        });
-    });
+    stopping(&mut wrong, &dsg);
     wrong.part("what runs behind", |wrong| {
         let shell = terminal(&|shell| {
             shell.types("sleep 0.1 & wait; echo waited-$?\n");

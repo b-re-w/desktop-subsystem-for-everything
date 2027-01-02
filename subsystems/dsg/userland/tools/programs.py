@@ -349,6 +349,8 @@ exec "${{command[@]}}" -ffile-prefix-map={self.b.work}= "$@"
             "CPPFLAGS": "-Dcrypt=dsg_crypt",
             # Not as a library of configure's, which would give it to the compiler of this computer too.
             "DSG_LINKS_ALSO": str(library),
+            # openpty() is in util.h, and this is another library's.
+            "ac_cv_header_libutil_h": "no",
             # A program of this system finds each name in the library that it says.
             "ax_cv_check_ldflags___Wl__force_flat_namespace": "no",
             "ax_cv_check_ldflags___Wl__flat_namespace": "no",
