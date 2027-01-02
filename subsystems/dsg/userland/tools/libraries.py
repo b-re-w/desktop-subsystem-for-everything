@@ -830,9 +830,14 @@ class Libraries:
             (self.b.root / "sbin" / name).unlink(missing_ok=True)
             (self.b.root / "sbin" / name).symlink_to("halt")
         user = self.b.compile("user", [Unit(self.here / f"init/{name}.c", ["-std=gnu17"])
-                                       for name in ("user", "password")], ["-Os", *PRIVATE])
+                                       for name in ("user", "accounts", "password")], ["-Os", *PRIVATE])
         self.b.link("user", user, self.b.root / "usr/libexec/dsg-user",
                     [tree, "-Wl,-undefined,error", system])
+        login = self.b.compile("login", [Unit(self.here / f"init/{name}.c", ["-std=gnu17"])
+                                         for name in ("login", "accounts", "password")], ["-Os", *PRIVATE])
+        # Three files, as each has the rights of root by its own mode.
+        for name in ("login", "su", "passwd"):
+            self.b.link("login", login, self.b.root / "usr/bin" / name, [tree, "-Wl,-undefined,error", system])
 
     def protocol(self):
         """The messages of the host's service and its terminals, from their definitions."""

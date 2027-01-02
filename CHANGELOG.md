@@ -5,8 +5,8 @@
 ### DSG
 - `dsg` in a terminal opens a shell (zsh) on the real XNU kernel, on Windows on x64 and on Linux on
   x86_64. `dsg -- <command>` runs one command there and ends with its exit code. ARM64 is not there yet.
-- The shell has the tools that Apple publishes of macOS: `ls`, `cat`, `cp`, `grep`, `sed`, `find`, `ps`
-  and some sixty more. Everything in it is built from published source, without a file of Apple's SDKs,
+- The shell has the tools that Apple publishes of macOS: `ls`, `cat`, `cp`, `grep`, `sed`, `awk`, `less`, `vim`,
+  `diff`, `gzip`, `man` and some hundred and fifty more. Everything in it is built from published source, without a file of Apple's SDKs,
   and none of it is under the GPL.
 - What you write stays: it is on a disk of your own, in `%LOCALAPPDATA%\DSG` or `~/.local/share/dsg`,
   apart from the system. A new version brings a new system and leaves your files.

@@ -153,7 +153,7 @@ DSG의 일은 셋으로 나뉘고, 서로 다른 사람이 맡는다(2026-12-30 
 - 파일: 사용자의 파일이 디스크 하나(HFS Plus, 호스트의 성긴 파일) 안에 있다. 이름은 디스크에, 내용은 호스트의 파일에 두는 것(DSL의 모양)이 목표다. 지금은 같은 내용이 게스트와 호스트의 캐시에 둘 다 있을 수 있다.
 - 호스트가 프로그램의 칸을 4초 안에 만들지 못하면 그 프로그램이 끝난다. fork가 EAGAIN을 받아야 한다.
 - 커널을 호스트의 낮은 권한(AppContainer) 안에서 켜지 않았다.
-- 맥에 있는데 아직 없는 명령: `awk`, `bc`, `curl`, `diff`, `file`, `gzip`, `less`, `login`, `make`, `man`, `perl`, `pkill`, `reboot`, `rsync`, `ssh`, `su`, `vim`, `w`, `xxd`와 네트워크의 명령들. 공개된 소스가 있는 것부터 채우고, GPL인 것은 대신할 것을 먼저 찾는다.
+- 맥에 있는데 아직 없는 명령: `top`(IOKit의 사용자 쪽 라이브러리가 먼저 있어야 한다), `mount`(APFS와 FSKit의 공개되지 않은 헤더를 쓴다), `strings`, `w`, `perl`, 네트워크가 있어야 하는 것(`curl`, `ssh`, `scp`, `ping`, `nc`, `rsync`, `ifconfig`). `sw_vers`와 `open`은 공개된 소스가 없고, 맥의 `make`와 `nano`는 GPL이라 싣지 않는다.
 - Linux 호스트에서 셸, ARM64.
 
 **Apple 시스템 통합**

@@ -441,6 +441,9 @@ fn g_fr1_a_shell_of_the_guest_works_as_on_a_mac() {
             ("sleep 77 & pgrep -x sleep | wc -l | tr -d ' '; pkill -x sleep; wait $!; echo $?", "1\n143\n"),
             ("TERM=xterm-256color tput colors; install -m 600 /tmp/a /tmp/d && ls -l /tmp/d | cut -c1-10", "256\n-rw-------\n"),
             ("echo through | less", "through\n"),
+            ("echo '2^70' | bc; cd /tmp && zip -q z.zip a && unzip -p z.zip a", "1180591620717411303424\n2\n"),
+            ("cd /tmp && echo one > v && vim -es -c 's/one/two/' -c wq v; cat v; xxd -p v", "two\n74776f0a\n"),
+            ("man ls | col -b | grep -c 'list directory contents'", "1\n"),
         ] {
             let said = dsg.run(&["/bin/sh", "-c", script], "");
             wrong.is(script, said.output.as_str(), says);
@@ -498,6 +501,18 @@ fn g_fr1_a_shell_of_the_guest_works_as_on_a_mac() {
             (refused.output.as_str(), refused.code),
             ("", 1),
         );
+        let mut shell = dsg.open(&["/usr/bin/passwd"], true);
+        for (asks, types) in [
+            ("Old password: ", "correct horse\n"),
+            ("New password: ", "battery staple\n"),
+            ("again: ", "battery staple\n"),
+        ] {
+            shell.until(asks);
+            shell.types(types);
+        }
+        wrong.is("another password", shell.code(), 0);
+        let done = dsg.run(&sudo, "battery staple\n");
+        wrong.is("sudo with that", done.output.as_str(), "root\n");
         let shell = terminal(&|shell| {
             shell.types("touch /dev/tty && echo tty-$?; tty | cut -c1-8\n");
             shell.until("tty-0");

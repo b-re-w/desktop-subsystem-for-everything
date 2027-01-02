@@ -11,12 +11,11 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
-#include <readpassphrase.h>
 #include <stdio.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
-#include "password.h"
+#include "accounts.h"
 #include "person.h"
 
 // The codes that the host knows (dsx/process/new_user.rs).
@@ -26,7 +25,6 @@
 #define STAFF 20
 #define ADMIN "admin"
 #define NAME_MOST 32
-#define ETC "/private/etc/"
 #define HOMES "/Users/"
 
 static bool is_name(const char *name)
@@ -42,48 +40,6 @@ static bool is_name(const char *name)
 		if (!islower(one) && !isdigit(one) && one != '_' && one != '-') {
 			return false;
 		}
-	}
-	return true;
-}
-
-// Puts a new file in the place of `name` of /etc: with `line` at its end, and with `member` in the group
-// admin. Whoever reads it meanwhile has the one or the other, and never a part.
-static bool change(const char *name, mode_t mode, const char *line, const char *member)
-{
-	char from[64], to[64], read[2048];
-	FILE *in, *out;
-	bool whole;
-	int file;
-
-	snprintf(from, sizeof(from), ETC "%s", name);
-	snprintf(to, sizeof(to), ETC "%s.new", name);
-	(void)unlink(to);
-	in = fopen(from, "r");
-	file = open(to, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, mode);
-	out = file < 0 ? NULL : fdopen(file, "w");
-	if (in == NULL || out == NULL) {
-		warn("%s", in == NULL ? from : to);
-		return false;
-	}
-	(void)fchmod(file, mode);
-	while (fgets(read, sizeof(read), in) != NULL) {
-		if (member != NULL && strncmp(read, ADMIN ":", strlen(ADMIN ":")) == 0) {
-			read[strcspn(read, "\n")] = '\0';
-			fprintf(out, "%s%s%s\n", read, read[strlen(read) - 1] == ':' ? "" : ",", member);
-		} else {
-			fputs(read, out);
-		}
-	}
-	if (line != NULL) {
-		fprintf(out, "%s\n", line);
-	}
-	whole = !ferror(in) && fflush(out) == 0 && fsync(file) == 0;
-	fclose(in);
-	whole = fclose(out) == 0 && whole;
-	if (!whole || rename(to, from) != 0) {
-		warn("%s", to);
-		(void)unlink(to);
-		return false;
 	}
 	return true;
 }
@@ -108,28 +64,15 @@ static bool make_home(const char *name)
 	return true;
 }
 
-// Asks until the same password was typed twice. False when it is given up.
-static bool ask(char kept[PASSWORD_KEPT])
+static bool in_admin(const char *name)
 {
-	char one[256], two[256];
-	bool same;
-
-	for (;;) {
-		if (readpassphrase("New password: ", one, sizeof(one), RPP_REQUIRE_TTY) == NULL || one[0] == '\0' ||
-			readpassphrase("Type it again: ", two, sizeof(two), RPP_REQUIRE_TTY) == NULL) {
+	return accounts_change("group", 0644, ^bool(char *line, char *to, size_t size) {
+		if (strncmp(line, ADMIN ":", strlen(ADMIN ":")) != 0) {
 			return false;
 		}
-		same = strcmp(one, two) == 0;
-		if (same) {
-			password_keep(one, kept);
-		}
-		memset_s(one, sizeof(one), 0, sizeof(one));
-		memset_s(two, sizeof(two), 0, sizeof(two));
-		if (same) {
-			return true;
-		}
-		fprintf(stderr, "These were two passwords. An empty one gives up.\n");
-	}
+		snprintf(to, size, "%s%s%s", line, line[strlen(line) - 1] == ':' ? "" : ",", name);
+		return true;
+	}, NULL);
 }
 
 static int add(const char *name)
@@ -152,16 +95,16 @@ static int add(const char *name)
 		return GIVEN_UP;
 	}
 	// Whoever has a number without a name owns nothing, so the order says when there is a user: last.
-	if (!ask(kept) || !make_home(name) || !change("group", 0644, NULL, name)) {
+	if (!accounts_ask(kept) || !make_home(name) || !in_admin(name)) {
 		return GIVEN_UP;
 	}
 	snprintf(line, sizeof(line), "%s:*:%d:%d:%s:" HOMES "%s:/bin/zsh", name, FIRST_PERSON, STAFF, name, name);
-	if (!change("passwd", 0644, line, NULL)) {
+	if (!accounts_change("passwd", 0644, NULL, line)) {
 		return GIVEN_UP;
 	}
 	snprintf(line, sizeof(line), "%s:%s:%d:%d::0:0:%s:" HOMES "%s:/bin/zsh", name, kept, FIRST_PERSON, STAFF,
 		name, name);
-	return change("master.passwd", 0600, line, NULL) ? 0 : GIVEN_UP;
+	return accounts_change("master.passwd", 0600, NULL, line) ? 0 : GIVEN_UP;
 }
 
 int main(int argc, char *argv[])
