@@ -60,7 +60,10 @@ fn x_fr41_windows_says_whose_program_asks() {
 /// A user's pipe of that name is not the service's.
 #[test]
 fn x_fr41_a_pipe_that_somebody_else_made_is_not_believed() {
-    assert!(TAKES.starts_with("O:SY"), "whoever asks looks for the system's");
+    assert!(
+        TAKES.starts_with("O:SY"),
+        "whoever asks looks for the system's"
+    );
     let name = pipe("false");
     let _callers = PipeCallers::bind_as(&name, &takes()).unwrap();
     let why = connect_to(&name, Keeper::Service)
