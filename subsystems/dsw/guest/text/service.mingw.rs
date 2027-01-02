@@ -172,9 +172,6 @@ impl Thread {
             let look = names.and_then(|names| names.RegisterGUID(&COMPOSED));
             self.look.set(look.unwrap_or(0));
         }
-        if let Err(why) = is_on(manager, client) {
-            self.cannot(&format!("it cannot be on: {:#010x}", why.code().0));
-        }
         self.follow();
         Ok(())
     }
@@ -385,6 +382,11 @@ impl Thread {
         let Some(context) = self.context() else {
             return self.is_done(count);
         };
+        // An app turns it off as the user comes to another field.
+        let manager = self.manager.borrow().clone();
+        if let Some(Err(why)) = manager.map(|manager| is_on(&manager, self.client.get())) {
+            self.cannot(&format!("it cannot be on: {:#010x}", why.code().0));
+        }
         self.changes.set(true);
         let (own, of) = (Rc::clone(self), context.clone());
         let work = Box::new(move |ec| {

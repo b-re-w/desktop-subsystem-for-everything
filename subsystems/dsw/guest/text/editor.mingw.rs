@@ -39,7 +39,12 @@ pub fn is_on(manager: &ITfThreadMgr, client: u32) -> Result<()> {
     // SAFETY: Windows' own objects, on their thread, and a number.
     unsafe {
         let open = all.GetCompartment(&GUID_COMPARTMENT_KEYBOARD_OPENCLOSE)?;
-        open.SetValue(client, &number(1))
+        let value = open.GetValue()?;
+        let inside = &value.Anonymous.Anonymous;
+        match inside.vt == VT_I4 && inside.Anonymous.lVal != 0 {
+            true => Ok(()),
+            false => open.SetValue(client, &number(1)),
+        }
     }
 }
 

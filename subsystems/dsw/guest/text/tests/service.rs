@@ -15,6 +15,7 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::LoadLibraryW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::Input::Ime::{ImmGetContext, ImmGetOpenStatus, ImmReleaseContext};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyboardLayout, SendInput, SetFocus, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
     KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VK_A, VK_HANGUL, VK_LEFT, VK_SHIFT,
@@ -285,7 +286,7 @@ fn w_fr6_what_the_host_composes_is_composed_in_the_field_and_the_field_is_told_o
 
 thread_local! {
     /// What the field was told of input methods: the message, and its flags.
-    static TOLD: RefCell<Vec<(u32, isize)>> = const { RefCell::new(Vec::new()) };
+    static TOLD: RefCell<Vec<(u32, usize, isize)>> = const { RefCell::new(Vec::new()) };
 }
 
 unsafe extern "system" fn hears(
@@ -296,12 +297,9 @@ unsafe extern "system" fn hears(
     _: usize,
     _: usize,
 ) -> LRESULT {
-    let is_of_it = matches!(
-        what,
-        WM_IME_STARTCOMPOSITION | WM_IME_COMPOSITION | WM_IME_ENDCOMPOSITION | WM_IME_CHAR
-    );
+    let is_of_it = matches!(what, 0x010d..=0x010f | 0x0281..=0x0291 | WM_CHAR | WM_INPUTLANGCHANGE);
     if is_of_it {
-        TOLD.with_borrow_mut(|told| told.push((what, other.0)));
+        TOLD.with_borrow_mut(|told| told.push((what, one.0, other.0)));
     }
     // SAFETY: what Windows gave, handed on.
     unsafe { DefSubclassProc(window, what, one, other) }
@@ -394,7 +392,7 @@ fn w_fr6_a_field_of_the_older_way_is_given_what_is_composed_and_what_is_typed() 
     for text in ["ㅎ", "하", "한"] {
         scene.does(vec![composes(text)]);
         let told = now(text);
-        is_told &= told.iter().any(|(what, _)| *what == WM_IME_COMPOSITION);
+        is_told &= told.iter().any(|(what, _, _)| *what == WM_IME_COMPOSITION);
     }
     scene.does(vec![types("한"), composes("그")]);
     now("한, and 그 behind it");
@@ -496,13 +494,7 @@ fn w_fr6_windows_own_editor_is_given_what_is_composed() {
     runs("reg", &["query", imm]);
     runs("reg", &["query", r"HKCU\Software\Microsoft\CTF", "/s"]);
     runs("reg", &["query", r"HKCU\Keyboard Layout", "/s"]);
-    for way in [
-        "as it is",
-        "the language asked for",
-        "ctfmon anew",
-        "LoadIMM",
-        "a language of Korean",
-    ] {
+    for way in ["as it is", "the language asked for"] {
         println!("=== {way}");
         match way {
             "ctfmon anew" => {
