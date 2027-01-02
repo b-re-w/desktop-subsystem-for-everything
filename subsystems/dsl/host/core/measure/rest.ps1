@@ -14,6 +14,7 @@ param(
     [int]$Rest = 90
 )
 $ErrorActionPreference = 'Stop'
+. "$PSScriptRoot/host_memory.ps1"
 $dsl = Join-Path $Programs 'dsl.exe'
 New-Item -ItemType Directory -Force $State | Out-Null
 # The kernel's process is in a container that may read what everybody and every container may, so the file is in a
@@ -75,13 +76,6 @@ public static class InMemory {
 }
 '@
 
-function Get-Hypervisor {
-    try {
-        $them = Get-Counter '\Hyper-V Hypervisor Root Partition(*)\Deposited Pages' -ErrorAction Stop
-        [math]::Round(($them.CounterSamples | Measure-Object CookedValue -Sum).Sum * 4096 / 1MB, 1)
-    } catch { '' }
-}
-
 # What the kernel's processes have in memory, by kind.
 function Show-Kernels {
     foreach ($process in Get-Process dsl-kernel) {
@@ -91,7 +85,18 @@ function Show-Kernels {
     }
 }
 
-"hypervisor before any DSL, MiB: $(Get-Hypervisor)" | Out-Host
+# How long the kernel's program takes to start, say how it is used and end: what its libraries cost.
+$kernel = Join-Path $Programs 'dsl-kernel.exe'
+$starts = foreach ($turn in 1..21) {
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    & $kernel 2>&1 | Out-Null
+    $watch.Elapsed.TotalMilliseconds
+}
+"the kernel's program starts and ends in $([math]::Round(($starts | Sort-Object)[10], 1)) ms (the median of 21)" | Out-Host
+
+Start-Sleep -Seconds 30
+$before, $null = Get-InUse
+"in use before any DSL, MiB: $before; the hypervisor's partitions: $(Get-Partitions)" | Out-Host
 # The kernel's memory is in sections, so it counts as shared though one program alone has it all: what the
 # others hold of it is there once.
 function Get-Held {
@@ -100,9 +105,9 @@ function Get-Held {
     $kernel = @($all | Where-Object Name -Like 'dsl-kernel*')
     $guests = @($all | Where-Object Name -Like 'dsl-process*')
     $rest = @($all | Where-Object { $_.Name -notlike 'dsl-kernel*' -and $_.Name -notlike 'dsl-process*' })
-    $pages = Get-Hypervisor
+    $used, $waits = Get-InUse
     (& $sum $kernel WorkingSet), $guests.Count, (& $sum $guests WorkingSetPrivate), (& $sum $rest WorkingSetPrivate),
-    (& $sum $all PoolNonpagedBytes), (& $sum $all PrivateBytes), $pages
+    (& $sum $all PoolNonpagedBytes), (& $sum $all PrivateBytes), [math]::Round($used - $before, 1), $waits, (Get-Partitions)
 }
 
 & $dsl --state $State install --image $Image $Id 2>&1 | Out-Host
@@ -113,7 +118,8 @@ $turns = '', 'kernel', ($steps -join ','), ''
 $env:DSX_REST_STEPS = "@$file"
 $table = [System.Collections.Generic.List[string]]::new()
 $table.Add(('steps', 'first shell after the rest before, ms', 'the next one, ms', "the kernel's process, MiB", 'guest processes',
-        'their own, MiB', "DSL's other programs, MiB", 'nonpaged pool, MiB', 'promised, MiB', 'hypervisor, MiB') -join "`t")
+        'their own, MiB', "DSL's other programs, MiB", 'nonpaged pool, MiB', 'promised, MiB',
+        'in use on the computer more than before, MiB', 'of all in use waits to be written, MiB', "the hypervisor's partitions, MiB") -join "`t")
 try {
     foreach ($turn in $turns) {
         [IO.File]::WriteAllText($file, $turn)
@@ -124,10 +130,11 @@ try {
         $table[-1] | Out-Host
         Show-Kernels
     }
+    Show-Partitions
 } finally {
     & $dsl --state $State stop --all 2>&1 | Out-Host
     Remove-Item Env:DSX_REST_STEPS
-    "hypervisor after DSL ended, MiB: $(Get-Hypervisor)" | Out-Host
+    "in use after DSL ended, MiB: $((Get-InUse)[0]); the hypervisor's partitions: $(Get-Partitions)" | Out-Host
     Get-ChildItem $State -Recurse -Filter '*.log*' -ErrorAction Ignore |
         Select-String -Pattern '^rest steps:', '^memory: ' | Select-Object -Last 150 | ForEach-Object { $_.Line } | Out-Host
 }

@@ -1125,6 +1125,12 @@ jobs:
           ./subsystems/dsl/host/core/measure/rest.ps1 -Programs $env:DSL_TEST_PROGRAMS -State "$env:RUNNER_TEMP/rest" `
             -Image $env:DSL_TEST_IMAGE -Id $env:DSL_TEST_DISTRIBUTION
 
+      - name: Measure what the same Ubuntu holds at rest in WSL 1 and 2
+        if: ${{ !cancelled() && runner.os == 'Windows' && inputs.only == 'rest' }}
+        timeout-minutes: 40
+        shell: pwsh
+        run: ./subsystems/dsl/host/core/measure/wsl.ps1 -Image $env:DSL_TEST_IMAGE -Folder "$env:RUNNER_TEMP/wsl"
+
       - name: Start Ubuntu twice
         working-directory: subsystems/dsl
         timeout-minutes: 35
