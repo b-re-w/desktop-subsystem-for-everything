@@ -309,7 +309,7 @@ jobs:
           - { name: "Windows, x86_64", os: windows-latest, wait: "bash .github/scripts/kernel/timed.sh 60", suffix: .exe }
           - { name: "Linux, x86_64", os: ubuntu-24.04, wait: "timeout 60", suffix: "" }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 90
     defaults:
       run:
         shell: bash
@@ -442,6 +442,37 @@ jobs:
           # The guest ended with the last shell, and what was written is there at the next start.
           is "$(dsg -- /bin/cat /var/root/kept)" kept
           logs
+
+      # The step above put an installation together. All that a user does in a shell is done in it, and then a
+      # terminal's signals again and again: the kernel's process died of them twice, and says where when it does.
+      - name: Test the guest's shell
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        run: |
+          programs=subsystems/dsg/target/debug
+          mkdir -p logs
+          if [ "$RUNNER_OS" = Windows ]; then
+            export DSG_TEST_PROGRAMS="$(cygpath -w "$PWD/$programs")" DSG_TEST_LOGS="$(cygpath -w "$PWD/logs")" TMPDIR="$TEMP"
+          else
+            export DSG_TEST_PROGRAMS="$PWD/$programs" DSG_TEST_LOGS="$PWD/logs" TMPDIR="$RUNNER_TEMP"
+          fi
+          code=0
+          shell() { cargo test --locked --manifest-path subsystems/dsg/Cargo.toml -p dsg-host-core --test shell -- --nocapture "$@"; }
+          shell 2>&1 | tee logs/shell.txt || code=1
+          DSG_TEST_TIMES=50 shell --ignored 2>&1 | tee logs/signals.txt || code=1
+          [ "$code" = 0 ] || for state in "$TMPDIR"/dsg-shell-test-*; do
+            cp "$state/kernel.log" "logs/$(basename "$state").log" || true
+          done
+          exit "$code"
+
+      - name: Upload what the shell's test said
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsg-shell-logs-${{ matrix.os }}
+          path: logs
+          if-no-files-found: warn
+          retention-days: 7
 
       # The release's program has no test in it, and starts what is beside it.
       - name: Test DSG's own code
