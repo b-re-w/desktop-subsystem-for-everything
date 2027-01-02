@@ -1132,7 +1132,7 @@ impl Takes {
 }
 
 /// Asks for the networks as the kernel of `links` does when it is told that they changed.
-#[cfg(all(test, any(windows, target_os = "linux")))]
+#[cfg(all(test, any(windows, target_os = "linux", target_os = "android")))]
 pub(crate) fn asks_for_networks(links: &Links) {
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(|held| held.into_inner());
@@ -2369,7 +2369,7 @@ pub(crate) fn touched(address: u64, stack: u64) -> io::Result<bool> {
 }
 
 /// Whether the byte at `address` is one of the kernel's memory.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) fn own_memory_holds(address: u64) -> bool {
     mapped().is_some_and(|mapped| mapped.memory.holds(address))
 }
@@ -3051,7 +3051,7 @@ fn memory_free(at: u64, len: u64) -> u64 {
     {
         u64::from(give_back_from_all(&mapped.memory, at, len))
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     u64::from(mapped.memory.discard(at, len).is_ok())
 }
 }
@@ -5025,7 +5025,7 @@ fn run_from(
     let map_range = options.map_range as u64;
     let beside = |memory: Pool| Ok((memory, Window::reserve(map_range)?));
     let memory = match &options.memory_in {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         Some(folder) => Pool::for_kernel_in(len, room, block, folder).and_then(beside),
         #[cfg(any(windows, target_os = "macos"))]
         _ if inside => {

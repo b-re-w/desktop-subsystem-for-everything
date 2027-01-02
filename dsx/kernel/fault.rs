@@ -27,7 +27,7 @@ use crate::interrupt::{FLAGS as FLAGS_AT, FRAME};
 #[cfg_attr(unix, path = "fault.posix.rs")]
 mod host;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub use host::others_go_to;
 
 /// What the kernel's code did that the processor or the host refused.

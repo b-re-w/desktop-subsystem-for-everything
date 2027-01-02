@@ -12,16 +12,16 @@ use std::sync::Arc;
 /// Has an IPv4 datagram go whole or not at all, or in pieces: Linux's `IP_MTU_DISCOVER` with its
 /// `IP_PMTUDISC_*`, and macOS's `IP_DONTFRAG`, on or off.
 /// Joining and leaving an IPv6 group, as each host names them.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 const IPV6_JOIN: libc::c_int = libc::IPV6_ADD_MEMBERSHIP;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 const IPV6_LEAVE: libc::c_int = libc::IPV6_DROP_MEMBERSHIP;
 #[cfg(target_os = "macos")]
 const IPV6_JOIN: libc::c_int = libc::IPV6_JOIN_GROUP;
 #[cfg(target_os = "macos")]
 const IPV6_LEAVE: libc::c_int = libc::IPV6_LEAVE_GROUP;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn whole_ipv4(socket: RawFd, whole: bool) {
     let how: libc::c_int = if whole { 2 } else { 0 };
     sockets::set(socket, libc::IPPROTO_IP, libc::IP_MTU_DISCOVER, &how);
@@ -39,7 +39,7 @@ pub(super) const GROUPS_APART: bool = true;
 
 /// The addresses at which what is sent to many at once is heard, beside those of the networks: each
 /// is one of its own to Linux.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub(super) fn hears(networks: &[Network], port: u16) -> Vec<SocketAddr> {
     let mut found = vec![SocketAddr::from(([255; 4], port))];
     for network in networks {

@@ -4,7 +4,7 @@
 //! Each is a network namespace of Linux, so what one sends to a group really leaves it: no
 //! program on the same computer stands in for the device. Making them takes the computer's
 //! administrator, so CI runs this test with sudo and a user's run of the tests leaves it.
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "android"))]
 
 use dsx_kernel::apart::{Done, Make};
 use dsx_kernel::datagrams::{Wanted, AGAIN as NO_DATAGRAM};

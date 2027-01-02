@@ -64,16 +64,16 @@ fn wait_readable(socket: BorrowedFd<'_>) -> io::Result<()> {
 
 /// Has the descriptor the host puts in this process be closed in a program this process starts,
 /// from the start.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 const RECEIVE: libc::c_int = libc::MSG_CMSG_CLOEXEC;
 /// This host has no such flag: it is said right after ([`closed_on_exec`]).
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 const RECEIVE: libc::c_int = 0;
 
 /// Has `file` be closed in a program this process starts, on a host where [`RECEIVE`] does not
 /// say so.
 fn closed_on_exec(file: OwnedFd) -> OwnedFd {
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     // SAFETY: a plain call on an open descriptor.
     unsafe {
         libc::fcntl(file.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC);

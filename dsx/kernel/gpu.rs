@@ -26,10 +26,10 @@ use std::fs::File;
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[path = "gpu.linux.rs"]
 mod host;
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 mod host {
     //! Where the host's kernel carries out no call of a guest process, no guest process talks
     //! to its GPU this way: there are no nodes to show. On Windows and macOS the guest's Vulkan
@@ -706,7 +706,7 @@ mod tests {
     }
 
     /// A file stands for the object, which the host's kernel maps as it maps a device's memory.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     fn fr49_the_kernels_process_reaches_an_objects_memory_for_one_copy() {
         let path = std::env::temp_dir().join(format!("dsx-gpu-window-{}", std::process::id()));

@@ -19,13 +19,18 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 #[cfg(windows)]
 #[path = "echoes.mingw.rs"]
 mod host;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[path = "echoes.linux.rs"]
 mod host;
 #[cfg(target_os = "macos")]
 #[path = "echoes.macos.rs"]
 mod host;
-#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+)))]
 mod host {
     //! No guest process runs on these hosts yet, so there is no process to send requests.
     use super::Asker;
@@ -44,7 +49,12 @@ pub use host::Serving;
 
 /// The kernel's error number for a network that cannot be reached (`ENETUNREACH`).
 #[cfg_attr(
-    any(windows, target_os = "linux", target_os = "macos"),
+    any(
+        windows,
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos"
+    ),
     expect(dead_code, reason = "the host says why itself")
 )]
 const UNREACHABLE: i32 = 101;

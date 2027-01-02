@@ -36,7 +36,10 @@ use crate::time::LONG;
 use crate::waits::{self, Wait};
 
 #[cfg_attr(windows, path = "lock_wait.mingw.rs")]
-#[cfg_attr(target_os = "linux", path = "lock_wait.linux.rs")]
+#[cfg_attr(
+    any(target_os = "linux", target_os = "android"),
+    path = "lock_wait.linux.rs"
+)]
 #[cfg_attr(target_os = "macos", path = "lock_wait.macos.rs")]
 mod host;
 
@@ -1147,7 +1150,7 @@ mod tests {
         });
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     #[test]
     fn xfr33_a_holder_the_user_suspended_runs_until_it_lets_go_and_is_suspended_again() {
         if Holder::holds() {
@@ -1172,7 +1175,7 @@ mod tests {
         }
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     #[test]
     fn xfr33_a_holder_behind_all_others_goes_before_them_until_it_lets_go() {
         if Holder::holds() {
@@ -1197,7 +1200,7 @@ mod tests {
 
     /// A lock of tasks: who waits sleeps in the kernel, and has a holder run that the host keeps back.
     /// One that nothing keeps back goes on as it is.
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     #[test]
     fn xfr33_a_holder_that_a_task_sleeps_for_runs_until_it_comes_out() {
         if Holder::holds() {

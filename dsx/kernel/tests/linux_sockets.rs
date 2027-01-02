@@ -1,6 +1,6 @@
 //! The guest's connections on a Linux host: to a program of the host over a Unix socket, and
 //! those that leave the computer over sockets that a guest process made.
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "android"))]
 
 use dsx_kernel::datagrams::{Wanted, AGAIN as NO_DATAGRAM};
 use dsx_kernel::links::{

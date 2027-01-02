@@ -8,7 +8,10 @@
 //! them itself. One it cannot learn is 0, as a register the processor does not have reads.
 
 #[cfg_attr(windows, path = "ids.mingw.rs")]
-#[cfg_attr(target_os = "linux", path = "ids.linuxArm64.rs")]
+#[cfg_attr(
+    any(target_os = "linux", target_os = "android"),
+    path = "ids.linuxArm64.rs"
+)]
 #[cfg_attr(target_os = "macos", path = "ids.macosArm64.rs")]
 mod host;
 

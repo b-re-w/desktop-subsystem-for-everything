@@ -6,7 +6,10 @@
 //! way.
 
 #[cfg_attr(windows, path = "code.mingw.rs")]
-#[cfg_attr(target_os = "linux", path = "code.linuxArm64.rs")]
+#[cfg_attr(
+    any(target_os = "linux", target_os = "android"),
+    path = "code.linuxArm64.rs"
+)]
 #[cfg_attr(target_os = "macos", path = "code.macosArm64.rs")]
 mod host;
 

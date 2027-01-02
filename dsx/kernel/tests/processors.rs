@@ -1,5 +1,10 @@
 //! How many processors the kernel has, and where each runs among the host's groups.
-#![cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#![cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 
 use dsx_kernel::processors::{count, group_of, groups, place_of, Place};
 

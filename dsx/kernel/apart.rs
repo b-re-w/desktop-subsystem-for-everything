@@ -780,7 +780,7 @@ mod tests {
     /// The host is on networks where it has these addresses, one each, to this thread. Each network
     /// keeps its number while others come and go, as on a computer: an address on a network of another
     /// number is another one, whose socket is asked for again.
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "android"))]
     fn host_is_at(addresses: &[&str]) {
         let number = |it: &str| it.parse::<Ipv4Addr>().unwrap().octets()[3];
         let networks = (addresses.iter())
@@ -1033,7 +1033,7 @@ mod tests {
     }
 
     /// The guest's sockets beside programs of the host. macOS has no address but one for itself.
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "android"))]
     mod on_the_host {
         use super::*;
         use crate::datagrams::{Wanted, AGAIN};
@@ -1070,7 +1070,7 @@ mod tests {
             socket
         }
 
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         fn socket(ipv6: bool, datagrams: bool) -> usize {
             let family = if ipv6 { libc::AF_INET6 } else { libc::AF_INET };
             let kind = if datagrams {

@@ -8,7 +8,7 @@ use std::process::ExitCode;
 
 #[cfg(all(
     any(target_arch = "x86_64", target_arch = "aarch64"),
-    any(windows, target_os = "linux")
+    any(windows, target_os = "linux", target_os = "android")
 ))]
 fn main() -> ExitCode {
     use dsx_kernel::spaces::Recorded;
@@ -82,7 +82,7 @@ fn main() -> ExitCode {
 
 #[cfg(not(all(
     any(target_arch = "x86_64", target_arch = "aarch64"),
-    any(windows, target_os = "linux")
+    any(windows, target_os = "linux", target_os = "android")
 )))]
 fn main() -> ExitCode {
     let _ = writeln!(

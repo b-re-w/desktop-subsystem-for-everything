@@ -91,70 +91,143 @@ pub mod listens;
 pub mod localhost;
 pub mod networks;
 pub mod nvidia;
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 pub mod owners;
 #[cfg(unix)]
-#[cfg_attr(target_os = "linux", path = "poll.linux.rs")]
+#[cfg_attr(
+    any(target_os = "linux", target_os = "android"),
+    path = "poll.linux.rs"
+)]
 #[cfg_attr(target_os = "macos", path = "poll.macos.rs")]
 mod poll;
 pub mod pressure;
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 pub mod processors;
 mod ruled;
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 pub mod shown;
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 pub mod spaces;
 pub mod tally;
 pub mod waits;
 
 #[cfg(all(
     any(target_arch = "x86_64", target_arch = "aarch64"),
-    any(windows, target_os = "linux", target_os = "macos")
+    any(
+        windows,
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos"
+    )
 ))]
 mod aside;
 #[cfg(all(
     any(target_arch = "x86_64", target_arch = "aarch64"),
-    any(windows, target_os = "linux", target_os = "macos")
+    any(
+        windows,
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos"
+    )
 ))]
 mod asks;
 #[cfg(all(
     target_arch = "aarch64",
-    any(windows, target_os = "linux", target_os = "macos")
+    any(
+        windows,
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos"
+    )
 ))]
 mod code;
 #[cfg(all(
     any(target_arch = "x86_64", target_arch = "aarch64"),
-    any(windows, target_os = "linux", target_os = "macos")
+    any(
+        windows,
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos"
+    )
 ))]
 mod counter;
 #[cfg(all(
     any(target_arch = "x86_64", target_arch = "aarch64"),
-    any(windows, target_os = "linux", target_os = "macos")
+    any(
+        windows,
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos"
+    )
 ))]
 pub mod fault;
 #[cfg(all(
     target_arch = "aarch64",
-    any(windows, target_os = "linux", target_os = "macos")
+    any(
+        windows,
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos"
+    )
 ))]
 mod ids;
 #[cfg(all(
     any(target_arch = "x86_64", target_arch = "aarch64"),
-    any(windows, target_os = "linux", target_os = "macos")
+    any(
+        windows,
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos"
+    )
 ))]
 mod interrupt;
 #[cfg(all(
     any(target_arch = "x86_64", target_arch = "aarch64"),
-    any(windows, target_os = "linux", target_os = "macos")
+    any(
+        windows,
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos"
+    )
 ))]
 pub mod lock_wait;
 #[cfg(all(
     any(target_arch = "x86_64", target_arch = "aarch64"),
-    any(windows, target_os = "linux", target_os = "macos")
+    any(
+        windows,
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos"
+    )
 ))]
 pub mod start;
 #[cfg(all(
     any(target_arch = "x86_64", target_arch = "aarch64"),
-    any(windows, target_os = "linux", target_os = "macos")
+    any(
+        windows,
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos"
+    )
 ))]
 mod time;

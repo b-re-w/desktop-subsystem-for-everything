@@ -73,6 +73,10 @@ fn netlink(protocol: libc::c_int, groups: u32, at_once: bool) -> io::Result<Owne
     }
     // SAFETY: made just now, and this function's own.
     let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+    if groups == 0 {
+        // The host's kernel gives it an address as it sends. To ask for one is refused to an app of Android's.
+        return Ok(fd);
+    }
     // SAFETY: zeros are an address of this process's, which joins `groups`.
     let mut at: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
     at.nl_family = libc::AF_NETLINK as libc::sa_family_t;

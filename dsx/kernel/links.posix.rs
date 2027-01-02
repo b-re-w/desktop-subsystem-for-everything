@@ -282,7 +282,7 @@ impl Watch {
         locked(&self.looped.watches).remove(&self.token);
     }
 
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    #[cfg_attr(not(any(target_os = "linux", target_os = "android")), allow(dead_code))]
     pub(crate) fn handle(&self) -> Option<RawFd> {
         locked(&self.state).fd.as_ref().map(AsRawFd::as_raw_fd)
     }
@@ -501,7 +501,7 @@ fn wait_for_room(fd: &OwnedFd) {
 /// it, where the namespace maps root. `None` where it does not: there Linux shows root and every
 /// other user the namespace does not map as one user, the overflow user, so who connected cannot
 /// tell the service apart ([`kept_by`]).
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn root_here() -> Option<u32> {
     root_in(&std::fs::read_to_string("/proc/self/uid_map").ok()?)
 }
@@ -603,7 +603,7 @@ fn is_service(pid: Option<libc::pid_t>, user: u32, parent: libc::pid_t, own: u32
 
 /// Who root is inside a namespace of the user map `map` (`/proc/<pid>/uid_map`), where it maps
 /// root.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn root_in(map: &str) -> Option<u32> {
     map.lines().find_map(|line| {
         let mut words = line.split_whitespace().map(|word| word.parse::<u32>().ok());
@@ -628,7 +628,7 @@ fn kept_by(fd: RawFd, keeper: Keeper) -> bool {
     match keeper {
         // SAFETY: the call only answers.
         Keeper::User => user == unsafe { libc::geteuid() },
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         Keeper::Service => match root_here() {
             Some(root) => user == root,
             None => crate::pressure::service_at(fd) == Some(true),
@@ -1402,7 +1402,7 @@ mod tests {
     use super::*;
 
     #[test]
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn fr49_root_is_told_by_its_user_only_where_the_namespace_maps_it() {
         // The host's own namespace, and one that maps root to itself.
         assert_eq!(root_in("         0          0 4294967295\n"), Some(0));
@@ -1415,7 +1415,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn fr49_in_a_container_nobody_is_the_service_unless_its_starter_says_so() {
         // No starter gave this test a socket to ask over: whoever is at the other end, the
         // starter's word is missing, and no user's word stands in for it.

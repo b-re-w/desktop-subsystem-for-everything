@@ -14,15 +14,20 @@ use std::sync::{Arc, Mutex, PoisonError};
 #[cfg(windows)]
 #[path = "networks.mingw.rs"]
 mod host;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[path = "networks.linux.rs"]
 mod host;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub use host::wireless;
 #[cfg(target_os = "macos")]
 #[path = "networks.macos.rs"]
 mod host;
-#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+)))]
 mod host {
     //! No guest process runs on these hosts yet, so nobody asks.
     use super::{IpAddr, Network};
@@ -188,7 +193,12 @@ impl Networks {
 mod tests {
     use super::*;
 
-    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[cfg(any(
+        windows,
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos"
+    ))]
     #[test]
     fn fr28_every_address_of_a_network_is_the_hosts_own() {
         let own = own_addresses().unwrap();

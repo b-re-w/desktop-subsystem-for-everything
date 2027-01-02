@@ -61,12 +61,12 @@ pub const DEBUG: u8 = 3;
 /// start above it.
 pub const SHORT: u64 = 0;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[path = "pressure.linux.rs"]
 mod host;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub use host::ask_starter;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) use host::service_at;
 #[cfg(windows)]
 #[path = "pressure.mingw.rs"]
@@ -78,7 +78,12 @@ pub use host::trial::pieces_are_told;
 #[cfg(target_os = "macos")]
 #[path = "pressure.macos.rs"]
 mod host;
-#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    windows,
+    target_os = "macos"
+)))]
 mod host {
     //! This host tells no figures of its own yet: the kernel's own stand.
     use super::{Figures, Stall};
@@ -494,12 +499,12 @@ impl Tracker {
 /// The shortages of a host that tells of stall each time there was some, and never that there is no
 /// more.
 #[derive(Debug, Default)]
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", target_os = "android")), allow(dead_code))]
 pub(crate) struct Shortage {
     last: Option<Instant>,
 }
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", target_os = "android")), allow(dead_code))]
 impl Shortage {
     /// The host told of stall at `now`. Whether a shortage began with it: none does while the last
     /// time is no longer ago than the longest window stall is counted over.

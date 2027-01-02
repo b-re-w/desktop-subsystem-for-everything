@@ -1,5 +1,10 @@
 //! Pages of host files among the kernel's own, and the files meanwhile.
-#![cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#![cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 
 use dsx_files::folder::{Folders, FILE, READ, WRITE};
 use dsx_kernel::shown::Shown;

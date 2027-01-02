@@ -39,7 +39,7 @@ pub fn named<T>(path: &Path, call: impl FnOnce(&Path) -> io::Result<T>) -> io::R
     from_folder(folder, name, call)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn from_folder<T>(
     folder: &Path,
     name: &OsStr,

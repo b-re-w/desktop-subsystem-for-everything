@@ -23,12 +23,12 @@ const STACK_SIZE: usize = 64 * 1024;
 
 /// What hears of a signal that is not the kernel's fault, before it does what it does to any
 /// process.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 static OTHERS: std::sync::OnceLock<fn(c_int)> = std::sync::OnceLock::new();
 
 /// Has `hear` called with a signal of a fault that is not in the kernel's code, in the signal's
 /// handler. Only the first `hear` counts.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub fn others_go_to(hear: fn(c_int)) {
     let _ = OTHERS.set(hear);
 }
@@ -124,7 +124,7 @@ extern "C" fn taken(signal: c_int, info: *mut libc::siginfo_t, context: *mut c_v
     let (kind, address) = match signal {
         // The kernel's memory is a file of the host's memory, as long as all of it from the start:
         // a page the host has none for is refused as one past a file's end is.
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         libc::SIGBUS if cut && touched().is_some_and(crate::start::own_memory_holds) => {
             (FaultKind::HostMemory, touched())
         }
@@ -173,7 +173,7 @@ extern "C" fn taken(signal: c_int, info: *mut libc::siginfo_t, context: *mut c_v
             let address = matches!(kind, FaultKind::Access).then(touched).flatten();
             tell(signal, code, instruction, address, context);
             // After those words: who hears may wait there until somebody ends the process.
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "android"))]
             if let Some(hear) = OTHERS.get() {
                 hear(signal);
             }
@@ -209,7 +209,10 @@ fn ask(signal: c_int, context: &mut libc::ucontext_t, entry: u64, address: u64) 
 
 /// Whether the instruction that made the fault wrote (`true`) or read. `None` when it was fetched from
 /// there, or the host does not say.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    target_arch = "x86_64"
+))]
 fn written(context: &libc::ucontext_t) -> Option<bool> {
     // The processor's error of a page fault.
     const WRITE: i64 = 1 << 1;
@@ -218,7 +221,10 @@ fn written(context: &libc::ucontext_t) -> Option<bool> {
     (error & FETCH == 0).then_some(error & WRITE != 0)
 }
 
-#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    target_arch = "aarch64"
+))]
 fn written(context: &libc::ucontext_t) -> Option<bool> {
     // The records behind the registers (the host kernel's `asm/sigcontext.h`): each begins with what it
     // is and how long, and one of nothing ends them. They begin at a multiple of 16 bytes.
@@ -263,7 +269,10 @@ fn wrote(syndrome: u64) -> Option<bool> {
 }
 
 /// Gives the thread the registers of `state`.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    target_arch = "x86_64"
+))]
 fn restore(context: &mut libc::ucontext_t, state: &crate::interrupt::Frame) {
     use crate::interrupt::*;
     for (register, index) in [
@@ -290,7 +299,10 @@ fn restore(context: &mut libc::ucontext_t, state: &crate::interrupt::Frame) {
     set_flags(context, state[FLAGS]);
 }
 
-#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    target_arch = "aarch64"
+))]
 fn restore(context: &mut libc::ucontext_t, state: &crate::interrupt::Frame) {
     use crate::interrupt::{PC, SP};
     let registers = &mut context.uc_mcontext;
@@ -345,7 +357,10 @@ fn tell(signal: c_int, code: c_int, at: u64, address: Option<u64>, context: &lib
 /// after each instruction, and the number of the exception and its error what it stopped for.
 fn state(last: &mut Last, context: &libc::ucontext_t) {
     let _ = last.write_str("its registers:");
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        target_arch = "x86_64"
+    ))]
     for (name, register) in [
         ("flags", libc::REG_EFL),
         ("exception", libc::REG_TRAPNO),
@@ -370,7 +385,10 @@ fn state(last: &mut Last, context: &libc::ucontext_t) {
         let value = context.uc_mcontext.gregs[register as usize];
         let _ = write!(last, " {name} {value:#x}");
     }
-    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        target_arch = "aarch64"
+    ))]
     {
         let registers = &context.uc_mcontext;
         let _ = write!(
@@ -426,7 +444,7 @@ pub(super) fn try_copy(_to: u64, _from: u64, _length: u64) -> bool {
 /// Whether the page `page` can be read. That something is there does not say so: right above a
 /// thread's stack may be the page that keeps the next one apart, which nobody can read. The host's
 /// kernel reads it here, for which such a page is an error and no signal.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub(super) fn is_there(page: u64) -> bool {
     let mut byte = 0u8;
     let to = libc::iovec {
@@ -469,15 +487,19 @@ pub(super) fn write(line: &[u8]) {
     unsafe { libc::write(libc::STDERR_FILENO, line.as_ptr().cast(), line.len()) };
 }
 
+/// What a part of a program that holds code says of itself (`PF_X` of `elf.h`).
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const EXECUTABLE: u32 = 1;
+
 /// The file with code at an address, as the host's loader knows it.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 struct Found {
     at: u64,
     base: u64,
     name: *const std::ffi::c_char,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 unsafe extern "C" fn each(info: *mut libc::dl_phdr_info, _: usize, found: *mut c_void) -> c_int {
     // SAFETY: the loader's description of one file, and what `found` passed.
     let (info, found) = unsafe { (&*info, &mut *found.cast::<Found>()) };
@@ -489,7 +511,7 @@ unsafe extern "C" fn each(info: *mut libc::dl_phdr_info, _: usize, found: *mut c
     let within = found.at.wrapping_sub(info.dlpi_addr);
     let holds = parts.iter().any(|part| {
         part.p_type == libc::PT_LOAD
-            && part.p_flags & libc::PF_X != 0
+            && part.p_flags & EXECUTABLE != 0
             && within.wrapping_sub(part.p_vaddr) < part.p_memsz
     });
     if holds {
@@ -499,7 +521,7 @@ unsafe extern "C" fn each(info: *mut libc::dl_phdr_info, _: usize, found: *mut c
     holds.into()
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn found(at: u64) -> Option<Found> {
     let mut found = Found {
         at,
@@ -511,13 +533,13 @@ fn found(at: u64) -> Option<Found> {
     (holds != 0).then_some(found)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub(super) fn is_code(at: u64) -> bool {
     found(at).is_some()
 }
 
 /// Writes which file has the code at `at`, and how far into it. Whether one has.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub(super) fn name(last: &mut Last, at: u64) -> bool {
     let Some(found) = found(at) else { return false };
     let path = match found.name.is_null() {
@@ -576,7 +598,7 @@ fn nothing_there(context: &libc::ucontext_t) -> bool {
 ///
 /// info is what the system passed with a fault's signal.
 unsafe fn address(info: *const libc::siginfo_t) -> u64 {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     return unsafe { (*info).si_addr() } as u64;
     #[cfg(target_os = "macos")]
     unsafe {
@@ -584,12 +606,18 @@ unsafe fn address(info: *const libc::siginfo_t) -> u64 {
     }
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    target_arch = "x86_64"
+))]
 fn pc(context: &libc::ucontext_t) -> u64 {
     context.uc_mcontext.gregs[libc::REG_RIP as usize] as u64
 }
 
-#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    target_arch = "aarch64"
+))]
 fn pc(context: &libc::ucontext_t) -> u64 {
     context.uc_mcontext.pc
 }
@@ -604,19 +632,31 @@ fn sp(context: &libc::ucontext_t) -> u64 {
     #[cfg(target_os = "macos")]
     // SAFETY: as in pc.
     return unsafe { (*context.uc_mcontext).__ss.__sp };
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        target_arch = "x86_64"
+    ))]
     return context.uc_mcontext.gregs[libc::REG_RSP as usize] as u64;
-    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        target_arch = "aarch64"
+    ))]
     return context.uc_mcontext.sp;
 }
 
 /// The processor's flags of the thread.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    target_arch = "x86_64"
+))]
 fn flags(context: &libc::ucontext_t) -> u64 {
     context.uc_mcontext.gregs[libc::REG_EFL as usize] as u64
 }
 
-#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    target_arch = "aarch64"
+))]
 fn flags(context: &libc::ucontext_t) -> u64 {
     context.uc_mcontext.pstate
 }
@@ -627,7 +667,10 @@ fn flags(context: &libc::ucontext_t) -> u64 {
     unsafe { (*context.uc_mcontext).__ss.__cpsr }.into()
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    target_arch = "x86_64"
+))]
 fn set_flags(context: &mut libc::ucontext_t, flags: u64) {
     const NESTED: i32 = 0x4000;
     context.uc_mcontext.gregs[libc::REG_EFL as usize] = flags as i64;
@@ -644,7 +687,10 @@ fn set_flags(context: &mut libc::ucontext_t, flags: u64) {
     }
 }
 
-#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    target_arch = "aarch64"
+))]
 fn set_flags(context: &mut libc::ucontext_t, flags: u64) {
     context.uc_mcontext.pstate = flags;
 }
@@ -662,11 +708,17 @@ fn set_second(context: &mut libc::ucontext_t, value: u64) {
     unsafe {
         (*context.uc_mcontext).__ss.__x[1] = value;
     }
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        target_arch = "x86_64"
+    ))]
     {
         context.uc_mcontext.gregs[libc::REG_RSI as usize] = value as i64;
     }
-    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        target_arch = "aarch64"
+    ))]
     {
         context.uc_mcontext.regs[1] = value;
     }
@@ -684,14 +736,20 @@ fn go_on(context: &mut libc::ucontext_t, to: u64) {
         registers.__sp = sp;
         registers.__x[crate::interrupt::X15] = to;
     }
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        target_arch = "x86_64"
+    ))]
     {
         let registers = &mut context.uc_mcontext.gregs;
         let (at, sp) = going_on(to, registers[libc::REG_RSP as usize] as u64);
         registers[libc::REG_RIP as usize] = at as i64;
         registers[libc::REG_RSP as usize] = sp as i64;
     }
-    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        target_arch = "aarch64"
+    ))]
     {
         let registers = &mut context.uc_mcontext;
         let (at, sp) = going_on(to, registers.sp);

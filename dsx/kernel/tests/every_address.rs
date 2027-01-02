@@ -2,7 +2,12 @@
 //! of IPv4, of IPv6, or of both with one socket for IPv6. The guest gets what Linux gives a program
 //! beside another there. Only one for IPv4 and one for IPv6 alone have nothing in common, so those two
 //! may have one port, and each other pair may not.
-#![cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#![cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 
 use dsx_kernel::apart::{Done, Make};
 use dsx_kernel::datagrams::Wanted;

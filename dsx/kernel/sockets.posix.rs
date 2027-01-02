@@ -14,7 +14,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::sync::Arc;
 
 /// How long a connection is quiet before the host asks whether the other side is there.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 const KEEP_QUIET: libc::c_int = libc::TCP_KEEPIDLE;
 #[cfg(target_os = "macos")]
 const KEEP_QUIET: libc::c_int = libc::TCP_KEEPALIVE;
@@ -182,7 +182,7 @@ fn beside(socket: RawFd) {
 ///
 /// A port for connections is had again while connections of who had it before still end. Linux still
 /// refuses it when somebody else has it.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) fn own(socket: RawFd, at: SocketAddr, how: How) -> Result<bool, i32> {
     if how.shared || !how.datagrams {
         beside(socket);
@@ -269,7 +269,7 @@ pub(crate) fn question(ipv6: bool, how: How) -> io::Result<OwnedFd> {
         true => libc::SOCK_DGRAM,
         false => libc::SOCK_STREAM,
     };
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     let kind = kind | libc::SOCK_CLOEXEC;
     // SAFETY: plain values.
     let socket = unsafe { libc::socket(family, kind, 0) };
@@ -300,7 +300,7 @@ pub(crate) fn is_taken(at: SocketAddr, how: How) -> bool {
     refused_there(socket, at, how) == Err(IN_USE)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn refused_there(socket: RawFd, at: SocketAddr, how: How) -> Result<(), i32> {
     own(socket, at, how).map(drop)
 }
@@ -337,7 +337,7 @@ pub(crate) fn nobody_has(socket: usize, port: u16, every: Every, how: How) -> Re
 
 /// Linux says so at any address that nobody has by itself, such as one of those that are kept for
 /// examples. It has to be asked for as one that the computer does not have.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn ask_for_all(socket: RawFd, port: u16, ipv6: bool, how: How) -> Result<(), i32> {
     let away: libc::c_int = 1;
     set(socket, libc::IPPROTO_IP, libc::IP_FREEBIND, &away);

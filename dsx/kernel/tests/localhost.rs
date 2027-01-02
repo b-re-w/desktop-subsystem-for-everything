@@ -1,7 +1,12 @@
 //! Which of the guest's servers the host's programs reach at localhost, and what becomes of them when
 //! the rule changes while they listen. `reach_handed.rs` of `dsx-process` has the way that Windows
 //! needs for it out of a container.
-#![cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#![cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 
 use dsx_kernel::apart::{Done, Make};
 use dsx_kernel::datagrams::{Wanted, AGAIN};

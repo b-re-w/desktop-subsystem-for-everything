@@ -17,7 +17,7 @@
 #[cfg(windows)]
 #[path = "processors.mingw.rs"]
 mod host;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[path = "processors.linux.rs"]
 mod host;
 #[cfg(target_os = "macos")]

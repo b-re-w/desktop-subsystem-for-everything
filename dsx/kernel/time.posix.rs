@@ -13,7 +13,10 @@ use std::io;
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-#[cfg_attr(target_os = "linux", path = "ring.linux.rs")]
+#[cfg_attr(
+    any(target_os = "linux", target_os = "android"),
+    path = "ring.linux.rs"
+)]
 #[cfg_attr(target_os = "macos", path = "ring.macos.rs")]
 mod ring;
 pub(super) use ring::Ring;
@@ -70,7 +73,7 @@ impl Alarm {
 }
 
 /// The host's monotonic clock.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 const CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC;
 #[cfg(target_os = "macos")]
 const CLOCK: libc::clockid_t = libc::CLOCK_UPTIME_RAW;

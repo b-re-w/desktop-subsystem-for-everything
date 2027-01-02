@@ -1,7 +1,7 @@
 //! A port of the guest's at every address of the computer's, beside programs of a Linux or macOS
 //! host, and what the host itself says of such ports. `sockets.rs` has the same for Windows, and
 //! `lan.rs` has addresses that come and go.
-#![cfg(any(target_os = "linux", target_os = "macos"))]
+#![cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
 
 use dsx_kernel::apart::{Done, Make};
 use dsx_kernel::datagrams::{Wanted, AGAIN};

@@ -1,6 +1,9 @@
 //! A kernel is placed in the host's memory, entered with the host's table, and left when it
 //! halts.
-#![cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+#![cfg(all(
+    target_arch = "x86_64",
+    any(windows, target_os = "linux", target_os = "android")
+))]
 
 use dsx_kernel::fault::FaultKind;
 use dsx_kernel::image::ImageError;
@@ -502,7 +505,7 @@ fn nfr5_a_fault_with_flags_the_host_never_has_is_told_once_and_leaves_them_in_th
 
 /// A host's code that stops the program itself, as a library does that cannot go on, raises no
 /// fault of memory. What it was, where, and who called it is told all the same.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
 fn nfr5_a_trap_of_the_hosts_code_in_the_kernels_process_is_told_before_it_ends() {
     use std::os::unix::process::ExitStatusExt;
@@ -612,7 +615,7 @@ fn nfr5_an_exception_of_the_hosts_code_in_the_kernels_process_is_told_before_it_
 
 /// Who follows the end of the program hears of it while a kernel runs too, after the words on
 /// where it was: it may wait there for somebody to look at the process.
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "android"))]
 #[test]
 fn nfr5_who_follows_the_programs_end_hears_of_it_after_the_kernels_process_told_where() {
     const CHILD: &str = "DSX_TEST_HOST_END_HEARD";
@@ -625,7 +628,7 @@ fn nfr5_who_follows_the_programs_end_hears_of_it_after_the_kernels_process_told_
     }
     let _alone = alone();
     if let Ok(whose) = std::env::var(CHILD) {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         dsx_kernel::fault::others_go_to(|_| eprintln!("{HEARD}"));
         #[cfg(windows)]
         {
@@ -660,7 +663,7 @@ fn nfr5_who_follows_the_programs_end_hears_of_it_after_the_kernels_process_told_
 /// The words on what a thread's stack holds end with the stack, also where a page that nobody can
 /// read is right above it, as one is between the stacks of two threads. Who follows the program's
 /// end hears of it then too.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
 fn nfr5_the_words_on_a_stack_end_at_a_page_nobody_can_read() {
     const CHILD: &str = "DSX_TEST_STACK_END";
@@ -1160,7 +1163,7 @@ fn nfr5_a_touch_that_no_entry_is_for_ends_the_kernel_as_before() {
 }
 
 /// The record goes on the stack the touch was made on, or nowhere.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
 fn nfr5_a_touch_goes_on_down_to_where_the_record_just_fits() {
     let _alone = alone();

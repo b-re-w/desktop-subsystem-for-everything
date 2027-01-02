@@ -15,7 +15,7 @@ use super::{bring, Frame};
 /// taken on them.
 const STACK_SIZE: usize = 64 * 1024;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn signal() -> c_int {
     libc::SIGRTMIN() + 1
 }
@@ -123,7 +123,10 @@ extern "C" fn taken(_signal: c_int, _info: *mut libc::siginfo_t, context: *mut c
 }
 
 /// The registers of the thread the signal stopped, in the order of the kernel's `struct pt_regs`.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    target_arch = "x86_64"
+))]
 pub(crate) fn frame(context: &libc::ucontext_t) -> Frame {
     let registers = &context.uc_mcontext.gregs;
     let at = |register: c_int| registers[register as usize] as u64;
@@ -166,7 +169,10 @@ pub(crate) fn frame(context: &libc::ucontext_t) -> Frame {
     frame
 }
 
-#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    target_arch = "aarch64"
+))]
 pub(crate) fn frame(context: &libc::ucontext_t) -> Frame {
     let registers = &context.uc_mcontext;
     let mut frame = [0; super::FRAME];
@@ -185,13 +191,19 @@ fn go_on(context: &mut libc::ucontext_t, at: u64, sp: u64) {
         (*context.uc_mcontext).__ss.__pc = at;
         (*context.uc_mcontext).__ss.__sp = sp;
     }
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        target_arch = "x86_64"
+    ))]
     {
         let registers = &mut context.uc_mcontext.gregs;
         registers[libc::REG_RIP as usize] = at as i64;
         registers[libc::REG_RSP as usize] = sp as i64;
     }
-    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        target_arch = "aarch64"
+    ))]
     {
         context.uc_mcontext.pc = at;
         context.uc_mcontext.sp = sp;
