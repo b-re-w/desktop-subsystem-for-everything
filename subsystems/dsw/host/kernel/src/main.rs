@@ -34,6 +34,8 @@
 //!                          such as `csrss.exe:3` for the third one, and `--until-end <program>` just before
 //!                          the first one of that name ends. It then says of each program that comes and of whoever
 //!                          ends one, and with `--inside <program>`, as with `--for`, where that one's threads are
+//!                          `--faults` has it keep the faults that the code makes, which takes far longer, for when the
+//!                          kernel stops and nobody knows why.
 //!                          `--logs <folder>` copies there what the guest wrote down of its start: how its first one
 //!                          ended, and Windows' own records of what began, what did not, and who was not logged on.
 //!                          `--picture <file>` leaves the last picture that the guest showed in that file (PNG), at the end
@@ -128,7 +130,7 @@ const MEMORY: u64 = 2048;
 
 const USAGE: &str = "usage: dsw-kernel [--system <folder> | --settings <image>] [--symbols <file>] [--memory <MiB>] \
     [--options <words>] [--for <seconds>] [--show <place>[:<structure>]]... [--trace <depth> [--from <function>[#<time>]]] \
-    [--account <name>] [--serve] [--no-disk] [--again] [--picture <file>] [--logs <folder>] [--windows <folder>] [--do <seconds>:<what>]... [--threads] [--until <program>[:<time>]] [--until-end <program>] [--inside <program>]... [--names <folder>] [--touches <function>+<begin>~<end>[#<time>]] [--add <place>:<structure>.<field>]... [--word <place>=<value>]... [--mark <place>:<structure>[-<field>,...]]... [--reads <place>:<structure>]... | dsw-kernel [--system <folder>] --call <library> <function> [<number>]... | \
+    [--account <name>] [--serve] [--no-disk] [--again] [--faults] [--picture <file>] [--logs <folder>] [--windows <folder>] [--do <seconds>:<what>]... [--threads] [--until <program>[:<time>]] [--until-end <program>] [--inside <program>]... [--names <folder>] [--touches <function>+<begin>~<end>[#<time>]] [--add <place>:<structure>.<field>]... [--word <place>=<value>]... [--mark <place>:<structure>[-<field>,...]]... [--reads <place>:<structure>]... | dsw-kernel [--system <folder>] --call <library> <function> [<number>]... | \
     dsw-kernel [--system <folder>] --about | dsw-kernel --holds";
 
 /// What the words ask for.
@@ -151,6 +153,7 @@ struct Asked {
     touches: Option<(String, u64, u64)>,
     no_disk: bool,
     again: bool,
+    faults: bool,
     picture: Option<PathBuf>,
     logs: Option<PathBuf>,
     windows: Option<PathBuf>,
@@ -199,6 +202,7 @@ fn read(words: &[String]) -> Option<Asked> {
             "--serve" => asked.serve = true,
             "--no-disk" => asked.no_disk = true,
             "--again" => asked.again = true,
+            "--faults" => asked.faults = true,
             "--picture" => asked.picture = Some(words.next()?.into()),
             "--logs" => asked.logs = Some(words.next()?.into()),
             "--windows" => asked.windows = Some(words.next()?.into()),
@@ -686,6 +690,7 @@ fn run(
     // Only whoever has the symbols looks into a run.
     let watch = (!symbols.is_empty()).then_some(Watch {
         begins: &mut begins,
+        faults: asked.faults,
         stands: &mut stands,
         steps: depth.is_some().then_some(&mut step),
         from,
