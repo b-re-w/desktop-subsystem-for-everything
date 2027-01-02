@@ -383,8 +383,6 @@ pub struct Compartment<H: Hypervisor> {
     paused: AtomicU64,
     /// The memory that is attached, by where it is in the compartment.
     regions: Mutex<BTreeMap<u64, Region>>,
-    /// How many regions were attached so far.
-    attached: AtomicU64,
     /// How many processors the partition had that another one with fewer took the place of
     /// ([`Compartment::sheds_processors`]). 0 for none since the compartment rested.
     shed_from: AtomicUsize,
@@ -463,8 +461,6 @@ struct Region {
     memory: *mut u8,
     len: u64,
     write: bool,
-    /// No other one has it, also not one that comes to the same place later.
-    number: u64,
     /// Whether the partition has it already.
     there: bool,
     /// Whether it is addresses, of which some have no memory ([`Compartment::attach_addresses`]).
@@ -584,7 +580,6 @@ impl<H: Hypervisor> Compartment<H> {
             used: Mutex::default(),
             paused: AtomicU64::new(u64::MAX),
             regions: Mutex::default(),
-            attached: AtomicU64::new(0),
             shed_from: AtomicUsize::new(0),
             ways: Mutex::new(ways),
             on_the_way: Mutex::default(),
@@ -823,10 +818,10 @@ impl<H: Hypervisor> Compartment<H> {
     /// processors were not used within the last `long`: the hypervisor gives back what it keeps for a processor only
     /// with the whole partition. Whether it did.
     ///
-    /// The other one is made while this one works: it has the memory that is attached and the processors that are
-    /// needed before any thread comes to it. The threads find their registers beside it, as after
-    /// [`Compartment::rest`], and wait only while those are taken off the processors. Where one runs its code just
-    /// then all stays as it is.
+    /// The other one is made while this one works, with the processors that are needed. The threads find their registers
+    /// beside it, as after [`Compartment::rest`], and the memory comes to it as their code gets there. They wait while
+    /// the registers are taken off the processors and this one goes. Where one runs its code just then all stays as
+    /// it is.
     ///
     /// A process that came to have more again needs them now and then, and who waits for it is not to wait for
     /// them each time. So that many stay from then on, until the compartment rests.
@@ -853,7 +848,6 @@ impl<H: Hypervisor> Compartment<H> {
         if let Some(asking) = self.asking.get() {
             next.hypervisor.asks_by(*asking, true);
         }
-        let mut known = self.shown_to(&next);
         next.processors.ready(&next.hypervisor, keeps)?;
 
         let Ok(ways) = self.ways.try_lock() else {
@@ -865,18 +859,6 @@ impl<H: Hypervisor> Compartment<H> {
         let Some(partition) = held.as_ref() else {
             return Ok(false);
         };
-        let mut regions = self.regions();
-        // What went since it was shown, or has another in its place. This one is as it was if that fails.
-        let went: Vec<(u64, u64)> = (known.iter())
-            .filter(|&(at, &(number, _))| {
-                (regions.get(at)).is_none_or(|region| region.number != number)
-            })
-            .map(|(&at, &(_, len))| (at, len))
-            .collect();
-        for (at, len) in went {
-            next.hypervisor.unmap(at, len)?;
-            known.remove(&at);
-        }
         partition
             .processors
             .clear(&partition.hypervisor, &self.seats)?;
@@ -885,37 +867,16 @@ impl<H: Hypervisor> Compartment<H> {
         if self.asking.get().is_some() {
             next.hypervisor.asks_alone(next.processors.made() as u32);
         }
-        for (at, region) in regions.iter_mut() {
-            region.there = known.contains_key(at);
+        // It goes before the next one is given any memory: Windows refuses a second partition of a process all of it.
+        // Whoever comes to run its code meanwhile waits for that, some milliseconds.
+        drop(held.take());
+        for region in self.regions().values_mut() {
+            region.there = false;
         }
-        drop(regions);
         self.take_up_way(&next, &self.on_the_way());
         self.shed_from.store(made, Ordering::Relaxed);
-        let last = held.replace(next);
-        // It takes the hypervisor some milliseconds to have it go, and nobody waits for that.
-        drop((held, ways));
-        drop(last);
+        *held = Some(next);
         Ok(true)
-    }
-
-    /// Shows `next` each region that the partition has, and says which, with the number of each and how long it is. One
-    /// that cannot be shown is attached as the code gets there.
-    fn shown_to(&self, next: &Partition<H>) -> BTreeMap<u64, (u64, u64)> {
-        let there: Vec<u64> = (self.regions().iter())
-            .filter(|(_, region)| region.there)
-            .map(|(&at, _)| at)
-            .collect();
-        let shows = |at: u64| {
-            // Held for each alone: others attach and detach meanwhile. The memory is valid for as long.
-            let regions = self.regions();
-            let region = regions.get(&at).filter(|region| region.there)?;
-            // SAFETY: whoever attached the memory keeps it valid until it is detached, and `next` runs nothing
-            // before what went since is taken from it.
-            let shown =
-                unsafe { (next.hypervisor).map(at, region.memory, region.len, region.write) };
-            shown.ok().map(|()| (at, (region.number, region.len)))
-        };
-        there.into_iter().filter_map(shows).collect()
     }
 
     /// Folds the page tables again that a change had unfolded, if the compartment still rests.
@@ -995,7 +956,6 @@ impl<H: Hypervisor> Compartment<H> {
             memory,
             len: len as u64,
             write,
-            number: self.attached.fetch_add(1, Ordering::Relaxed),
             there: false,
             sparse,
         };
@@ -2006,6 +1966,9 @@ mod tests {
         /// What partitions were told of how their processors ask, and when registers were taken from one.
         #[cfg(target_arch = "x86_64")]
         static ASKS: RefCell<Vec<Asks>> = const { RefCell::new(Vec::new()) };
+        /// Which partition has memory, and whether this test has one take the place of another.
+        static OWNER: Cell<u32> = const { Cell::new(0) };
+        static TAKES_PLACE: Cell<bool> = const { Cell::new(false) };
         /// What another thread does as it makes the next processor.
         static ASIDE: RefCell<Option<Makes>> = const { RefCell::new(None) };
         /// The most processors of a partition, and whether the host refuses to make one.
@@ -2030,7 +1993,15 @@ mod tests {
     }
 
     /// A hypervisor that runs nothing, whose processors are bound to a host thread or not.
-    struct Fake<const BOUND: bool>;
+    struct Fake<const BOUND: bool>(u32);
+
+    impl<const BOUND: bool> Drop for Fake<BOUND> {
+        fn drop(&mut self) {
+            if OWNER.get() == self.0 {
+                OWNER.set(0);
+            }
+        }
+    }
 
     // SAFETY: it runs no code.
     unsafe impl<const BOUND: bool> Hypervisor for Fake<BOUND> {
@@ -2057,9 +2028,17 @@ mod tests {
             if let Some(meanwhile) = MEANWHILE.take() {
                 meanwhile();
             }
-            Ok(Fake)
+            Ok(Fake(MADE.get()))
         }
         unsafe fn map(&self, at: u64, _: *mut u8, _: u64, _: bool) -> Result<(), Error> {
+            // As on Windows, where two of a process's may be there, and only the one that had memory first has any.
+            if OWNER.get() == 0 {
+                OWNER.set(self.0);
+            }
+            assert!(
+                !TAKES_PLACE.get() || OWNER.get() == self.0,
+                "the one before has memory still"
+            );
             SHOWN.with_borrow_mut(|shown| shown.push(at));
             Ok(())
         }
@@ -2570,6 +2549,7 @@ mod tests {
     #[cfg(target_arch = "x86_64")]
     fn x_nfr5_the_partition_that_takes_the_place_asks_as_the_one_before() {
         MOST.set(8);
+        TAKES_PLACE.set(true);
         let (compartment, _page) = with_a_page::<false>();
         let mut words = Pages::new(4);
         let words = words.bytes_mut().as_mut_ptr();
@@ -2649,6 +2629,7 @@ mod tests {
     #[test]
     fn nfr1_the_next_partition_has_the_memory_that_is_attached_as_it_takes_the_place() {
         MOST.set(8);
+        TAKES_PLACE.set(true);
         let (compartment, _page) = with_a_page::<false>();
         let threads = [(); 3].map(|()| compartment.thread().unwrap());
         drop(threads.each_ref().map(|thread| thread.sit().unwrap()));
@@ -2675,12 +2656,17 @@ mod tests {
         })));
         assert_eq!(compartment.sheds_processors(Duration::ZERO), Ok(true));
         assert!(MAKING.take().is_none());
-        assert!(SHOWN.take().contains(&stays));
-        assert_eq!(TAKEN.take(), [goes, changes]);
+        // All of it is attached as the code gets there, and the one before is gone by then.
         let there = |at| compartment.regions().get(&at).map(|region| region.there);
-        // What came meanwhile is attached as the code gets there.
-        let wanted = [Some(true), None, Some(false), Some(false)];
+        let wanted = [Some(false), None, Some(false), Some(false)];
         assert_eq!([stays, goes, changes, comes].map(there), wanted);
+        SHOWN.take();
+        let partition = compartment.partition();
+        for at in [stays, changes, comes] {
+            let given = compartment.attach_late(partition.as_ref().unwrap(), at);
+            assert_eq!(given, Ok(Some(true)));
+        }
+        assert_eq!(SHOWN.take(), [stays, changes, comes]);
     }
 
     /// A thread that begins to run need not wait for one that runs already. Whoever took something
