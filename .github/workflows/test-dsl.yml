@@ -124,7 +124,7 @@ jobs:
       DSX_KERNEL_HOST: ${{ matrix.host }}
       DSX_KERNEL_OUT: ${{ github.workspace }}/.scratch/kernel-core/out
       DSX_KERNEL_KEEP_GOING: ${{ inputs.keep_going && '1' || '' }}
-      DSL_KERNEL_LOOKS: ${{ inputs.only_windows && '1' || '' }}
+      DSL_KERNEL_LOOKS: ${{ inputs.only_windows && inputs.only != 'rest' && '1' || '' }}
       CCACHE_DIR: ${{ github.workspace }}/.scratch/kernel-core/ccache
       CCACHE_BASEDIR: ${{ github.workspace }}
       CCACHE_NOHASHDIR: "1"
@@ -988,7 +988,7 @@ jobs:
           if [ "$RUNNER_OS" = Linux ]; then (cd dsx && cargo build --release -p dsx-process --bin dsx-process-guard); fi
           if [ "$RUNNER_OS" = Linux ] && [ -n "$ONLY" ]; then says=(--features dsx-process/settle-dump); fi
           # Where the kernel's code called the host from is kept for each processor in such a build of the core.
-          if [ "$ONLY_WINDOWS" = true ]; then says=(--features dsx-process/callers); fi
+          if [ "$ONLY_WINDOWS" = true ] && [ "$ONLY" != rest ]; then says=(--features dsx-process/callers); fi
           (cd subsystems/dsl
            cargo build --release -p dsl-host-core -p dsl-host-cuda --bins
            cargo build --release -p dsl-host-kernel --bin dsl-kernel "${says[@]}"
@@ -1116,6 +1116,14 @@ jobs:
           fi
           exit "$code"
           END
+
+      - name: Measure what Ubuntu holds at rest
+        if: runner.os == 'Windows' && inputs.only == 'rest'
+        timeout-minutes: 40
+        shell: pwsh
+        run: |
+          ./subsystems/dsl/host/core/measure/rest.ps1 -Programs $env:DSL_TEST_PROGRAMS -State "$env:RUNNER_TEMP/rest" `
+            -Image $env:DSL_TEST_IMAGE -Id $env:DSL_TEST_DISTRIBUTION
 
       - name: Start Ubuntu twice
         working-directory: subsystems/dsl
