@@ -838,9 +838,15 @@ jobs:
       # The emulator's own processor may lack what each real one has (XSAVE), which the guest's threads need.
       - name: Start Android
         run: |
+          # One of the two looks for it below XDG_CONFIG_HOME and the other below HOME.
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
           echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --force --name dsl --package "$IMAGE"
           nohup "$ANDROID_HOME/emulator/emulator" -avd dsl -no-window -no-audio -no-boot-anim -no-snapshot \
             -memory 4096 -gpu swiftshader_indirect -qemu -cpu host > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          emulator=$!
+          sleep 10
+          kill -0 "$emulator" || { echo "::error::the emulator did not start"; exit 1; }
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
           timeout 600 "$ANDROID_HOME/platform-tools/adb" wait-for-device shell \
             'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 1; done; uname -r; getconf PAGE_SIZE; getenforce; grep -m1 -ow xsave /proc/cpuinfo'
