@@ -98,8 +98,8 @@ numbers="$src/osfmk/hosted/host_numbers.h"
     echo '#ifndef _HOSTED_HOST_NUMBERS_H_'
     echo '#define _HOSTED_HOST_NUMBERS_H_'
     names='IRQ|ACCESS|READY|COUNTER|QUEUE|PAGE|OWNERS|LEFT|RUN|REGISTERS|WAIT|ASKS|DOOR|INSIDE|LINK'
-    grep -hE "^#define HOSTED_((${names})_[A-Z_]+|REGISTERS|DEBUG_WORDS|STACK_NOTE)[[:space:]]+[(0-9]" \
-        "$here"/../linux/arch/hosted/include/asm/{host,change_queue,mmu,door,inside,stack,lock_wait,processor_x86_64,vdso/gettimeofday}.h
+    grep -hE "^#define HOSTED_((${names})_[A-Z_]+|BRANCHES_[A-Z_0-9]+|REGISTERS|DEBUG_WORDS|STACK_NOTE)[[:space:]]+[(0-9]" \
+        "$here"/../linux/arch/hosted/include/asm/{host,change_queue,mmu,door,branches,inside,stack,lock_wait,processor_x86_64,vdso/gettimeofday}.h
     echo '#endif'
 } > "$numbers.new"
 if cmp -s "$numbers.new" "$numbers"; then rm "$numbers.new"; else mv "$numbers.new" "$numbers"; fi
@@ -181,6 +181,11 @@ target=(
     # A kernel has no atexit(): its destructors stay in the sections it runs itself.
     -fno-use-cxa-atexit -fno-register-global-dtors-with-atexit
     -mllvm -disable-atexit-based-global-dtor-lowering
+    # Every indirect branch and every return is a jump to a function of tools/branches.s, which the host
+    # picks for its processor. tests/branches.py looks for others in what was linked.
+    -mretpoline-external-thunk -mfunction-return=thunk-extern
+    # Also in the functions that clang writes by itself: what copies a block, and the constructors.
+    -mllvm -force-attribute=fn_ret_thunk_extern
     -fblocks -fno-asynchronous-unwind-tables -fno-unwind-tables
     -isystem "$resources/include" -idirafter "$sdk/usr/include"
     -include "$here/tools/builtins.h" "${types[@]}"
@@ -320,7 +325,7 @@ KERNEL_BUILD_DATE="$(git -C "$src" show -s --format=%cd --date='format-local:%a 
 export KERNEL_BUILD_DATE
 export KERNEL_BUILD_OBJROOT="xnu-$xnu_version/RELEASE_X86_64"
 export DSX_XNU_LLVM="$llvm" DSX_XNU_MACOS="$macos_version"
-export DSX_XNU_OBJECTS="$obj/firehose_buffer.o"
+export DSX_XNU_SOURCE="$src/osfmk" DSX_XNU_OBJECTS="$obj/firehose_buffer.o"
 crypto=("$here"/crypto/*.c "$work/monocypher/src/monocypher.c")
 while IFS= read -r file; do crypto+=("$work/bearssl/src/$file"); done < "$here/crypto/bearssl.files"
 for file in "${crypto[@]}"; do
@@ -464,6 +469,7 @@ if ((${#failed[@]})); then
 fi
 [[ "$built" == 0 ]] || exit "$built"
 
+"$python" "$here/tests/branches.py" "$llvm/llvm-objdump" "$linked"
 "$python" "$here/tools/macho_to_elf.py" "$linked" "$out/kernel"
 # Whoever is given the kernel is given these.
 mkdir -p "$out/licences"

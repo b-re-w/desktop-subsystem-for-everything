@@ -14,3 +14,12 @@
 #define __builtin_xnu_type_summary(...)         ((1u << 0) | (1u << 2))
 #define __builtin_xnu_types_compatible(...)     1
 #endif
+
+/*
+ * The kernel's assembly returns as its compiler has a function return, through tools/branches.s. What runs
+ * in a program, and what has to end in an instruction of its own, takes this back with #undef.
+ */
+#if defined(__ASSEMBLER__)
+#define ret     jmp ___x86_return_thunk
+#define retq    jmp ___x86_return_thunk
+#endif

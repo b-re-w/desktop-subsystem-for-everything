@@ -10,6 +10,10 @@
 #include <assym.s>
 #include <config_dtrace.h>
 
+/* The return to where the host stopped the kernel's code, in the host's process, is the processor's. */
+#undef ret
+#define RETURN	jmp ___x86_return_thunk
+
 /*
  * The stack the kernel starts on, which is processor 0's interrupt stack until
  * cpu_data_realloc() makes another. It is laid out as every kernel stack (CPU_DATA() in
@@ -108,10 +112,10 @@ EXT(hosted_on_interrupt_stack):
 	andq	$-16, %rsp
 	movq	%rdi, %rax
 	movq	%rsi, %rdi
-	call	*%rax
+	call	___x86_indirect_thunk_rax
 	movq	%rbp, %rsp
 	popq	%rbp
-	ret
+	RETURN
 
 /*
  * Where a processor that runs the kernel's own code takes an interrupt. The host has stopped its
@@ -198,7 +202,7 @@ EXT(hosted_try_copy_from):
 	movsb
 EXT(hosted_try_copy_to):
 	movq	%rcx, %rax
-	ret
+	RETURN
 
 /*
  * A thread goes to its program, for the first time and after a call or a fault. What the kernel did

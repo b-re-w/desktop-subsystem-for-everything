@@ -63,6 +63,8 @@ extern vm_size_t hosted_window_copy(void *to, const void *from, vm_size_t length
 extern bool hosted_window_word(void *to, const void *from, vm_size_t length, bool guarded);
 extern bool hosted_ring(unsigned long cpu);
 extern const char hosted_door_entered[], hosted_door_back_end[];
+/* tools/branches.s */
+extern const char hosted_branches_tail[], hosted_branches_tail_end[];
 extern const char hosted_window_copy_from[], hosted_window_copy_to[];
 extern const char hosted_window_word_from[], hosted_window_word_done[], hosted_window_word_to[];
 extern const char hosted_window_long_from[], hosted_window_long_done[], hosted_window_long_to[];
@@ -611,7 +613,8 @@ hosted_went_outside(thread_t thread, bool interrupts_on)
 	struct hosted_registers *record;
 
 	hosted->fs_base = words[HOSTED_DOOR_FSBASE];
-	if (ip >= (uint64_t)hosted_door_back && ip < (uint64_t)hosted_door_back_end) {
+	if ((ip >= (uint64_t)hosted_door_back && ip < (uint64_t)hosted_door_back_end) ||
+	    (ip >= (uint64_t)hosted_branches_tail && ip < (uint64_t)hosted_branches_tail_end)) {
 		return true;
 	}
 	hosted->went++;

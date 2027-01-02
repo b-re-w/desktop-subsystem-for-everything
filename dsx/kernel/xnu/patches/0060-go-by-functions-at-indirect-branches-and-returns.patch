@@ -1,0 +1,120 @@
+Go by functions at indirect branches and returns
+A program can have some processors guess where the kernel's next indirect branch or
+return goes. The compiler makes each of them a jump to a function that the host picks
+for its processor (tools/branches.s), and the kernel's own assembly that runs here does
+the same. What is copied into programs has none of those functions and returns by itself.
+diff --git a/osfmk/i386/commpage/commpage_asm.s b/osfmk/i386/commpage/commpage_asm.s
+index 47c81d1..78ff4e8 100644
+--- a/osfmk/i386/commpage/commpage_asm.s
++++ b/osfmk/i386/commpage/commpage_asm.s
+@@ -26,6 +26,12 @@
+  * @APPLE_OSREFERENCE_LICENSE_HEADER_END@
+  */
+ 
++#if CONFIG_HOSTED
++/* This runs in programs, where the functions that the kernel returns by are not. */
++#undef ret
++#undef retq
++#endif
++
+ #include <machine/cpu_capabilities.h>
+ #include <machine/commpage.h>
+ #include <machine/asm.h>
+diff --git a/osfmk/i386/commpage/fifo_queues.s b/osfmk/i386/commpage/fifo_queues.s
+index 8163e2c..01a7cab 100644
+--- a/osfmk/i386/commpage/fifo_queues.s
++++ b/osfmk/i386/commpage/fifo_queues.s
+@@ -26,6 +26,12 @@
+  * @APPLE_OSREFERENCE_LICENSE_HEADER_END@
+  */
+ 
++#if CONFIG_HOSTED
++/* This runs in programs, where the functions that the kernel returns by are not. */
++#undef ret
++#undef retq
++#endif
++
+ #include <sys/appleapiopts.h>
+ #include <machine/cpu_capabilities.h>
+ #include <machine/commpage.h>
+diff --git a/osfmk/x86_64/cswitch.s b/osfmk/x86_64/cswitch.s
+index 34f11c2..7fbe4bb 100644
+--- a/osfmk/x86_64/cswitch.s
++++ b/osfmk/x86_64/cswitch.s
+@@ -95,7 +95,12 @@ Entry(Load_context)
+ 
+ 	xorl    %eax, %eax                      /* set return value to zero (no old thread) */
+ 
++#if CONFIG_HOSTED
++	movq	KSS_RIP(%rcx),%r11
++	jmp	___x86_indirect_thunk_r11	/* return old thread */
++#else
+ 	jmp    *KSS_RIP(%rcx)                   /* return old thread */
++#endif
+ 
+ /*
+  * thread_t Switch_context(
+@@ -141,7 +146,12 @@ Entry(Switch_context)
+ 	movq	KSS_R13(%rcx),%r13
+ 	movq	KSS_R14(%rcx),%r14
+ 	movq	KSS_R15(%rcx),%r15
++#if CONFIG_HOSTED
++	movq	KSS_RIP(%rcx),%r11
++	jmp	___x86_indirect_thunk_r11	/* return old thread in %rax */
++#else
+ 	jmp	*KSS_RIP(%rcx)			/* return old thread in %rax */
++#endif
+ 
+ /*
+  * machine_stack_attach sets this as the RIP of newly-attached stacks
+@@ -154,7 +164,11 @@ Entry(Switch_context)
+  */
+ Entry(Thread_continue)
+ 	movq	%rax, %rdi			/* this is the old thread from Switch_context */
++#if CONFIG_HOSTED
++	call	___x86_indirect_thunk_rbx	/* call real continuation */
++#else
+ 	call	*%rbx				/* call real continuation */
++#endif
+ 	int3					/* (should never return) */
+ 
+ /*
+@@ -197,6 +211,10 @@ Entry(Shutdown_context)
+ 	movq    %rsp, %rbp
+ 
+ 	movq	%rdx,%rdi			/* processor arg to routine */
++#if CONFIG_HOSTED
++	call	___x86_indirect_thunk_rsi	/* call routine to run */
++#else
+ 	call	*%rsi				/* call routine to run */
++#endif
+ 	int3					/* (should never return) */
+ 
+diff --git a/osfmk/x86_64/machine_routines_asm.s b/osfmk/x86_64/machine_routines_asm.s
+index fe7a4a5..89df90b 100644
+--- a/osfmk/x86_64/machine_routines_asm.s
++++ b/osfmk/x86_64/machine_routines_asm.s
+@@ -219,7 +219,11 @@ Entry(call_continuation)
+ 	movq	%r13,%rdi			/* continuation param */
+ 	movq	%r14,%rsi			/* wait result */
+ 
++#if CONFIG_HOSTED
++	call	___x86_indirect_thunk_rcx	/* call continuation */
++#else
+ 	call	*%rcx				/* call continuation */
++#endif
+ #if CONFIG_HOSTED
+ 	LOAD_STACK(%r11)
+ 	movq	STACK_FIELD(KSS_THREAD, %r11),%rdi
+@@ -232,7 +236,11 @@ Entry(call_continuation)
+ Entry(x86_init_wrapper)
+ 	xor	%rbp, %rbp
+ 	movq	%rsi, %rsp
++#if CONFIG_HOSTED
++	callq	___x86_indirect_thunk_rdi
++#else
+ 	callq	*%rdi
++#endif
+ 
+ #if CONFIG_VMX
+ 

@@ -21,9 +21,11 @@ import sys
 from dataclasses import dataclass, field
 
 PAGE = 4096
-# What the start of the kernel's memory is a multiple of: the piece in which Windows gives and
-# shows memory, and more than any section asks for.
-BLOCK = 64 * 1024
+# The piece in which Windows gives and shows memory.
+PIECE = 64 * 1024
+# What the start of the kernel's memory is a multiple of: two functions of tools/branches.s lie in a way that
+# only addresses after such a multiple keep.
+BLOCK = 2 * 1024 * 1024
 # Where the kernel's stacks are (cpu_data.h): how long each is, how far it begins after a multiple of
 # that, how far below its end the words for interrupts and for the processor are, and that the
 # stacks are among the kernel's mappings.
@@ -31,6 +33,10 @@ STACKS = (16384, 4096, 16, 24, 1)
 
 MH_MAGIC_64 = 0xFEEDFACF
 CPU_X86_64 = 0x01000007
+# The sets of functions that the kernel's branches go by: how long each is, and how many there are
+# (dsx/kernel/linux/arch/hosted/include/asm/branches.h).
+BRANCHES = (0x700, 4)
+
 LC_SEGMENT_64 = 0x19
 LC_DYLD_INFO = 0x22
 LC_DYLD_INFO_ONLY = 0x80000022
@@ -131,6 +137,7 @@ def read_kernel(data):
     header_size = 32 + commands_size
 
     segments, header_addresses, entry, moved = [], [], None, b""
+    branches = {}
     linkedit_at = None
     at = 32
     for _ in range(commands):
@@ -153,9 +160,13 @@ def read_kernel(data):
                 section_address, length = struct.unpack_from("<2Q", data, section + 32)
                 section_offset, _, _, _, flags = struct.unpack_from("<5I", data, section + 48)
                 header_addresses.append(section + 32)
+                if name_at(data, section) in ("__branches", "__branch_sets"):
+                    branches[name_at(data, section)] = (section_address, length)
                 if length:
                     segment.begins = min(section_address, segment.begins or section_address)
-                if flags & INSTRUCTIONS and not protection & EXECUTE:
+                # The sets of functions that the one that runs is copied from are data where they are.
+                is_code = flags & INSTRUCTIONS and name_at(data, section) != "__branch_sets"
+                if is_code and not protection & EXECUTE:
                     raise NotAKernel(
                         f"{segment.name},{name_at(data, section)} is code, and its segment cannot be run"
                     )
@@ -191,7 +202,23 @@ def read_kernel(data):
         struct.pack_into("<2I", text.contents, linkedit_at + 56, READ | WRITE, READ | WRITE)
     places = rebases(moved, segments)
     places += [text.address + offset for offset in header_addresses]
-    return segments, places, text.address + entry
+    return segments, places, text.address + entry, branch_sets(branches, segments, places)
+
+
+def branch_sets(sections, segments, places):
+    """What the image's note says of the sets: where the one that runs is, where all are, and their size."""
+    length, count = BRANCHES
+    if (at := sections.get("__branches")) is None or (sets := sections.get("__branch_sets")) is None:
+        raise NotAKernel("it has no functions for its branches (branches.s)")
+    if at[1] != length or sets[1] != length * count:
+        raise NotAKernel("the functions for its branches are of another size than the host is told")
+    for begins, size in (at, sets):
+        if any(begins <= place < begins + size for place in places):
+            raise NotAKernel("a function for its branches has an address in it, and is copied elsewhere")
+    for kind in range(count):
+        if word_at(segments, sets[0] + kind * length) & 0xFFFFFFFF != kind:
+            raise NotAKernel(f"the functions of the kind {kind} are not where they have to be")
+    return at[0], sets[0], length, count
 
 
 def up(value, to):
@@ -240,17 +267,17 @@ def check_pieces(segments):
     for constant in segments:
         if constant.protection & WRITE or not constant.size:
             continue
-        first = constant.address // BLOCK
-        last = (constant.address + constant.size - 1) // BLOCK
+        first = constant.address // PIECE
+        last = (constant.address + constant.size - 1) // PIECE
         for written in segments:
             if not written.protection & WRITE or not written.size:
                 continue
             begins = written.address if written.begins is None else written.begins
-            if begins // BLOCK <= last and first <= (written.address + written.size - 1) // BLOCK:
-                raise NotAKernel(f"{constant.name} and {written.name} share a piece of {BLOCK} bytes")
+            if begins // PIECE <= last and first <= (written.address + written.size - 1) // PIECE:
+                raise NotAKernel(f"{constant.name} and {written.name} share a piece of {PIECE} bytes")
 
 
-def write_image(segments, places, entry):
+def write_image(segments, places, entry, branches):
     segments = [segment for segment in segments if segment.size]
     end = up(max(segment.address + segment.size for segment in segments), PAGE)
 
@@ -275,6 +302,7 @@ def write_image(segments, places, entry):
 
     note = struct.pack("<3I4sQ", 4, 8, 1, b"DSX\0", BLOCK)
     note += struct.pack("<3I4s5Q", 4, 40, 2, b"DSX\0", *STACKS)
+    note += struct.pack("<3I4s4Q", 4, 32, 3, b"DSX\0", *branches)
     count = len(segments) + 2
     headers_end = 64 + 56 * count
     out = bytearray(headers_end)
@@ -284,7 +312,7 @@ def write_image(segments, places, entry):
     headers = []
     for segment in segments:
         kept = len(segment.contents.rstrip(b"\0"))
-        at = up(len(out), BLOCK)
+        at = up(len(out), PIECE)
         out += bytes(at - len(out)) + segment.contents[:kept]
         flags = (
             (4 if segment.protection & READ else 0)
@@ -334,9 +362,9 @@ def main():
     with open(given.kernel, "rb") as file:
         data = file.read()
     try:
-        segments, places, entry = read_kernel(data)
+        segments, places, entry, branches = read_kernel(data)
         check_pieces(segments)
-        image, moved = write_image(segments, places, entry)
+        image, moved = write_image(segments, places, entry, branches)
     except NotAKernel as why:
         sys.exit(f"{given.kernel}: {why}")
     with open(given.image, "wb") as file:

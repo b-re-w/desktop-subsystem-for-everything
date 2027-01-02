@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Checks tools/macho_to_elf.py on a small kernel made by hand.
+"""Checks tools/macho_to_elf.py on a small kernel made by hand, and what is said of its branches.
 
     uv run --no-project python dsx/kernel/xnu/tests/macho_to_elf_test.py
 """
@@ -10,11 +10,20 @@ import struct
 import sys
 import unittest
 
-TOOL = pathlib.Path(__file__).resolve().parent.parent / "tools" / "macho_to_elf.py"
-spec = importlib.util.spec_from_file_location("macho_to_elf", TOOL)
-macho_to_elf = importlib.util.module_from_spec(spec)
-sys.modules["macho_to_elf"] = macho_to_elf
-spec.loader.exec_module(macho_to_elf)
+HERE = pathlib.Path(__file__).resolve().parent
+
+
+def module(path):
+    spec = importlib.util.spec_from_file_location(path.stem, path)
+    made = importlib.util.module_from_spec(spec)
+    sys.modules[path.stem] = made
+    spec.loader.exec_module(made)
+    return made
+
+
+macho_to_elf = module(HERE.parent / "tools" / "macho_to_elf.py")
+link = module(HERE.parent / "tools" / "link.py")
+branches = module(HERE / "branches.py")
 
 
 def segment(name, address, size, offset, in_file, protection, sections=()):
@@ -37,10 +46,14 @@ def segment(name, address, size, offset, in_file, protection, sections=()):
     return out
 
 
-def kernel(rebase, bind=0, more=()):
+SETS = b"".join(struct.pack("<I", kind) + bytes(0x6FC) for kind in range(4))
+BRANCHES = ((b"__branches", 0x1200, 0x700, 0x3000, 0x80000400), (b"__branch_sets", 0x2400, 0x1C00, 0x3000, 0))
+
+
+def kernel(rebase, bind=0, more=(), branches=BRANCHES):
     """__TEXT with code at 0x1000, __DATA with two pointers and a zero filled part."""
     commands = [
-        segment(b"__TEXT", 0, 0x2000, 0, 0x2000, 5, [(b"__text", 0x1000, 4, 0x1000, 0x80000400)]),
+        segment(b"__TEXT", 0, 0x4000, 0, 0x2000, 5, [(b"__text", 0x1000, 4, 0x1000, 0x80000400), *branches]),
         segment(
             b"__DATA",
             0x4000,
@@ -51,8 +64,8 @@ def kernel(rebase, bind=0, more=()):
             3,
             [(b"__data", 0x5000, 24, 0x2000, 0), (b"__bss", 0x6000, 0x800, 0, 1)],
         ),
-        segment(b"__LINKEDIT", 0x7000, 0x1000, 0x3000, len(rebase), 1),
-        struct.pack("<12I", 0x80000022, 48, 0x3000, len(rebase), 0, bind, 0, 0, 0, 0, 0, 0),
+        segment(b"__LINKEDIT", 0x7000, 0x1000, 0x4C00, len(rebase), 1),
+        struct.pack("<12I", 0x80000022, 48, 0x4C00, len(rebase), 0, bind, 0, 0, 0, 0, 0, 0),
         struct.pack("<2I2Q", 0x80000028, 24, 0x1000, 0),
         *(
             segment(name, address, 0x1000, 0, 0, protection, sections)
@@ -60,12 +73,13 @@ def kernel(rebase, bind=0, more=()):
         ),
     ]
     body = b"".join(commands)
-    out = bytearray(0x3000 + len(rebase))
+    out = bytearray(0x4C00 + len(rebase))
     struct.pack_into("<8I", out, 0, 0xFEEDFACF, 0x01000007, 3, 2, len(commands), len(body), 0, 0)
     out[32 : 32 + len(body)] = body
     out[0x1000:0x1004] = b"\x0f\x0b\x0f\x0b"
     struct.pack_into("<3Q", out, 0x2000, 0x1000, 7, 0x6000)
-    out[0x3000:] = rebase
+    out[0x3000:0x4C00] = SETS
+    out[0x4C00:] = rebase
     return bytes(out)
 
 
@@ -112,15 +126,28 @@ class Image(unittest.TestCase):
         self.assertEqual(
             struct.unpack_from("<3Q", memory, 0x5000), (0x10001000, 7, 0x10006000)
         )
-        block = struct.pack("<3I4sQ", 4, 8, 1, b"DSX\0", 65536)
+        block = struct.pack("<3I4sQ", 4, 8, 1, b"DSX\0", 2 << 20)
         stacks = struct.pack("<3I4s5Q", 4, 40, 2, b"DSX\0", 16384, 4096, 16, 24, 1)
-        self.assertEqual(note, block + stacks)
+        branches = struct.pack("<3I4s4Q", 4, 32, 3, b"DSX\0", 0x1200, 0x2400, 0x700, 4)
+        self.assertEqual(note, block + stacks + branches)
+        self.assertEqual(memory[0x2400:0x4000], SETS)
+
+    def test_a_kernel_without_the_functions_for_its_branches_is_refused(self):
+        at, sets = BRANCHES
+        for wrong, why in (
+            ((), "no functions for its branches"),
+            ((at,), "no functions for its branches"),
+            ((at, (*sets[:2], 0x1500, *sets[3:])), "of another size"),
+            ((at, (*sets[:3], 0x3700 - 0x1C00, 0)), "of the kind"),
+        ):
+            with self.assertRaisesRegex(macho_to_elf.NotAKernel, why):
+                self.convert(kernel(REBASE, branches=wrong))
 
     def test_the_header_in_memory_names_the_addresses_it_is_at(self):
         image, _ = self.convert(kernel(REBASE))
         memory, _, _ = load(image, 0x10000000)
         text = 32
-        data = text + 72 + 80
+        data = text + 72 + 3 * 80
         self.assertEqual(struct.unpack_from("<Q", memory, text + 24)[0], 0x10000000)
         self.assertEqual(struct.unpack_from("<Q", memory, text + 72 + 32)[0], 0x10001000)
         self.assertEqual(struct.unpack_from("<Q", memory, data + 24)[0], 0x10004000)
@@ -146,8 +173,8 @@ class Image(unittest.TestCase):
             for at in range(64, 64 + 56 * struct.unpack_from("<H", image, 56)[0], 56)
         }
         self.assertEqual(flags[0x7000], 6)
-        # The kernel reads its own header: the third segment, behind one section and two.
-        linkedit = 32 + (72 + 80) + (72 + 2 * 80)
+        # The kernel reads its own header: the third segment, behind three sections and two.
+        linkedit = 32 + (72 + 3 * 80) + (72 + 2 * 80)
         self.assertEqual(memory[linkedit + 8 : linkedit + 18], b"__LINKEDIT")
         self.assertEqual(struct.unpack_from("<2I", memory, linkedit + 56), (3, 3))
 
@@ -198,6 +225,43 @@ class Image(unittest.TestCase):
         self.assertEqual(
             macho_to_elf.rebases(opcodes, segments),
             [0x1000, 0x1008, 0x1018, 0x1020, 0x1030, 0x1040, 0x1050],
+        )
+
+
+class Branches(unittest.TestCase):
+    def test_the_two_functions_differ_in_four_bits_wherever_the_code_ends(self):
+        for ends in (0x828000, 0x8FF9C0, 0x900000, 0x9FFFC0, 0x7FC040):
+            for between in (0x40, 0xEDA00, 0x104000):
+
+                def lies(begins, gap):
+                    forget = ends + begins
+                    return forget, forget + between + gap
+
+                begins, gap = link.branch_room(*lies(0, 0), 0, 0)
+                forget, sets = lies(begins, gap)
+                self.assertEqual(forget ^ (sets + 0x104), 0x104104)
+                # With the room that it has it needs no other.
+                self.assertEqual(link.branch_room(forget, sets, begins, gap), (begins, gap))
+        self.assertIsNone(link.branch_room(0x828000, 0x828000 + 0x104040, 0, 0))
+
+    def test_a_branch_of_its_own_is_found_and_one_that_may_be_is_not(self):
+        code = """
+0000000000001000 <_vnode_get>:
+    1000:      \tcallq\t*%rax
+    1002:      \tcallq\t0x2000 <___x86_indirect_thunk_r11>
+    1007:      \tretq
+0000000000002000 <___x86_indirect_thunk_r11>:
+    2000:      \tjmpq\t*%r11
+0000000000003000 <_hosted_go_on>:
+    3000:      \tretq
+0000000000004000 <_hosted_going>:
+    4000:      \tjmpq\t*0x8(%rcx)
+    4003:      \tiretq
+"""
+        found, functions = branches.unguarded(code.splitlines(keepends=True))
+        self.assertEqual(functions, 4)
+        self.assertEqual(
+            [name for name, _ in found], ["_vnode_get", "_vnode_get", "_hosted_going"]
         )
 
 

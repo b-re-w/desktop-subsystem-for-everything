@@ -12,6 +12,9 @@
 #include <hosted/hosted_asm.h>
 #include <assym.s>
 
+/* To where the kernel's code was, in the host's process: the processor's own instruction. */
+#define OWN_RETURN	.byte 0xc3
+
 	.section __TEXT, __text
 	.code64
 
@@ -37,6 +40,8 @@ EXT(hosted_door_enter):
 	movl	$1, CPU_HOSTED_INSIDE(%rax)
 	FORGET
 	movq	(HT_STACK - HT_REGISTERS)(%rdi), %rsp
+	/* Before anything returns here: the processor forgets what the program taught it of returns. */
+	call	EXT(hosted_branches_guard)
 	xorl	%ebp, %ebp
 EXT(hosted_door_entered):
 	call	EXT(hosted_door_work)
@@ -46,7 +51,8 @@ EXT(hosted_door_entered):
  * hosted_door_back(struct hosted_registers *registers)
  *
  * To the program, with these. The host's address for that is still below them. It returns when the
- * code is in the host's process.
+ * code is in the host's process. The last of it is in tools/branches.s, as it differs from processor to
+ * processor.
  */
 	.globl	EXT(hosted_door_back)
 	.globl	EXT(hosted_door_back_end)
@@ -56,7 +62,7 @@ EXT(hosted_door_back):
 	testb	$3, %al
 	jnz	EXT(hosted_door_back_end)
 	leaq	-8(%rdi), %rsp
-	ret
+	jmp	EXT(hosted_branches_tail)
 EXT(hosted_door_back_end):
 	ret
 
@@ -91,7 +97,7 @@ EXT(hosted_go_on):
 	movq	152(%rsp), %rsp
 	leaq	-16(%rsp), %rsp
 	popfq
-	ret
+	OWN_RETURN
 
 /*
  * vm_size_t hosted_window_copy(void *to, const void *from, vm_size_t length, bool guarded)

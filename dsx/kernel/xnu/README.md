@@ -51,9 +51,9 @@ program with its answer, each page it touches, and every ten seconds where each 
   brings it as an extension.
 - `filesystems/`: HFS Plus, which Apple publishes as an extension (hfs, APSL 2.0), is fetched as the
   kernel is and linked into it. Here is what its extension asks IOKit for, and what registers it.
-- `tools/`: the linker's front (`link.py`), the step from Mach-O to the image the host loads
+- `tools/`: the linker's front (`link.py`), what branches go by (`branches.s`), the step from Mach-O to the image the host loads
   (`macho_to_elf.py`), what makes a folder the volume of the root (`hfs_image.py`), and small stand-ins for macOS's tools.
-- `tests/`: tests of `macho_to_elf.py` and `hfs_image.py`, one of `crypto/` against other implementations, and a first
+- `tests/`: tests of `macho_to_elf.py` and `hfs_image.py`, a look at the kernel's branches (`branches.py`), one of `crypto/` against other implementations, and a first
   program for the kernel (`first_program.py`).
 
 ## How the machine layer differs from a PC's
@@ -114,6 +114,17 @@ its name. NFS with Kerberos needs ciphertext stealing, which neither library has
 server is left out. The licences of the kernel, of both libraries and of the headers of minidarwin
 (MIT) are put beside the kernel
 (`out/licences`), and go wherever it goes.
+
+## Branches
+
+Beside a program that nobody trusts, some processors need other instructions than their own for the kernel's
+indirect branches and returns. The compiler makes each of them a jump to a function (`-mretpoline-external-thunk`,
+`-mfunction-return=thunk-extern`), as the kernel's own assembly does (`tools/builtins.h`, the patch `0060`).
+`tools/branches.s` has those functions once for each kind of processor, as Linux's image does
+(`dsx/kernel/linux/arch/hosted/lib/branches_x86_64.S`, which its licence keeps out of this kernel). The image says
+in a note where they are, and the host puts those for its processor in place before it enters the kernel. An image
+without them starts on no AMD processor, and on Intel's only where the processor keeps a program from choosing where
+the kernel branches to. `tests/branches.py` looks through the linked kernel for any other such branch.
 
 ## A compiler that knows types
 
