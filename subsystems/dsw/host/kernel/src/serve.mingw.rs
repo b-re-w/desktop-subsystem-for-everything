@@ -415,6 +415,8 @@ struct Shown<'a> {
     out: Arc<Mutex<Out>>,
     /// The window manager did not begin, and is not tried again with this connection.
     has_failed: bool,
+    /// The size and the scale that each window was told with last.
+    sizes: HashMap<i32, (i32, i32, u32)>,
 }
 
 impl Drop for Shown<'_> {
@@ -473,6 +475,7 @@ impl<'a> Shown<'a> {
             seat,
             out,
             has_failed: false,
+            sizes: HashMap::new(),
         }
     }
 
@@ -539,6 +542,7 @@ impl<'a> Shown<'a> {
             }
             body => {
                 checked::news(&body)?;
+                self.tell_size(&body);
                 {
                     let mut seat = locked(&self.seat);
                     for event in seat.hear(&body) {
@@ -575,6 +579,33 @@ impl<'a> Shown<'a> {
         Ok(())
     }
 
+    /// Writes down what a window's size and scale are where they are new. The user sees each of these, and only the two sides
+    /// together say who began it.
+    fn tell_size(&mut self, body: &Body) {
+        match body {
+            Body::WindowUpdated(said) => {
+                let Some(window) = &said.window else { return };
+                let at = window.bounds.unwrap_or_default();
+                let now = (at.right - at.left, at.bottom - at.top, window.density_dpi);
+                if self.sizes.insert(window.task_id, now) != Some(now) {
+                    let (width, height, dpi) = now;
+                    println!(
+                        "the guest: the window {} is {width} by {height}, drawn for {dpi} dots an inch{}",
+                        window.task_id,
+                        match said.maximize_button {
+                            Some(_) => "",
+                            None => ", without buttons that Windows knows of",
+                        }
+                    );
+                }
+            }
+            Body::WindowRemoved(gone) => {
+                self.sizes.remove(&gone.task_id);
+            }
+            _ => {}
+        }
+    }
+
     fn begin_manager(&self) -> Result<Manager, String> {
         let process = std::process::id();
         let place = format!("{}-windows-{process}", programs::place()?);
@@ -596,7 +627,16 @@ impl<'a> Shown<'a> {
         let out = Arc::clone(&self.out);
         let thread = std::thread::Builder::new().name("dsw-window-manager".to_owned());
         let waits = thread.spawn(move || {
+            let mut wanted = HashMap::new();
             while let Ok(heard) = hear(&mut *manager) {
+                if let FromManager::Said(Body::WindowConfigure(now)) = &heard {
+                    let size = (now.width, now.height);
+                    let has_size = !now.keeps_size && size != (0, 0);
+                    if has_size && wanted.insert(now.window_id, size) != Some(size) {
+                        let id = now.window_id;
+                        println!("the window {id} is to be {} by {}", size.0, size.1);
+                    }
+                }
                 match heard {
                     FromManager::Said(Body::MemoryFrameTaken(taken)) => {
                         locked(&out).taken(&taken, &link, with);
