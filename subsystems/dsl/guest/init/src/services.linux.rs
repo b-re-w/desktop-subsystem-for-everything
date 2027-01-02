@@ -167,35 +167,41 @@ struct Input {
     /// How the words begin that it knows of those that the kernel or systemd was started with. `rd.` may
     /// come before each.
     words: &'static [&'static str],
+    /// Whether the distribution has something else for it.
+    more: fn(Layers) -> bool,
 }
 
 /// Generators that systemd passes over in a start while the distribution has nothing for them. What each reads
 /// is looked at anew at every start, and from the time that the distribution is up they are there for
 /// `systemctl daemon-reload` as on any computer ([`generators_again`]).
-const GENERATORS_WITH_INPUT: [Input; 6] = [
+const GENERATORS_WITH_INPUT: [Input; 13] = [
     Input {
         generator: "systemd-cryptsetup-generator",
         tables: &["etc/crypttab"],
         files: &[],
         words: &["luks"],
+        more: nothing_else,
     },
     Input {
         generator: "systemd-integritysetup-generator",
         tables: &["etc/integritytab"],
         files: &[],
         words: &[],
+        more: nothing_else,
     },
     Input {
         generator: "systemd-veritysetup-generator",
         tables: &["etc/veritytab"],
         files: &[],
         words: &["systemd.verity", "veritytab", "roothash", "usrhash"],
+        more: nothing_else,
     },
     Input {
         generator: "systemd-rc-local-generator",
         tables: &[],
         files: &["etc/rc.local", "etc/rc.d/rc.local"],
         words: &[],
+        more: nothing_else,
     },
     Input {
         generator: "systemd-debug-generator",
@@ -211,14 +217,120 @@ const GENERATORS_WITH_INPUT: [Input; 6] = [
             "systemd.set_credential",
             "systemd.import_credentials",
         ],
+        more: nothing_else,
     },
     Input {
         generator: "systemd-run-generator",
         tables: &[],
         files: &[],
         words: &["systemd.run"],
+        more: nothing_else,
+    },
+    Input {
+        generator: "systemd-fstab-generator",
+        tables: &[],
+        files: &[],
+        words: &[
+            "systemd.volatile",
+            "systemd.mount_extra",
+            "systemd.swap_extra",
+            "systemd.set_credential",
+            "systemd.import_credentials",
+        ],
+        more: has_own_file_systems,
+    },
+    Input {
+        generator: "systemd-sysv-generator",
+        tables: &[],
+        files: &[],
+        words: &[],
+        more: has_script_alone,
+    },
+    Input {
+        generator: "netplan",
+        tables: &[],
+        // With Open vSwitch it makes a unit that tidies up, also without a file of netplan's.
+        files: &["usr/bin/ovs-vsctl"],
+        words: &[],
+        more: has_network_file,
+    },
+    Input {
+        generator: "snapd-generator",
+        tables: &[],
+        files: &[],
+        words: &[],
+        more: has_snap,
+    },
+    Input {
+        generator: "sshd-socket-generator",
+        tables: &[],
+        files: &[],
+        words: &[],
+        more: has_ssh_port,
+    },
+    // Without these words it makes sockets for `sockets.target` alone, which DSL does not start.
+    Input {
+        generator: "systemd-ssh-generator",
+        tables: &[],
+        files: &[],
+        words: &["systemd.ssh_auto", "systemd.ssh_listen"],
+        more: nothing_else,
+    },
+    // It looks for a security chip that a computer's firmware tells of.
+    Input {
+        generator: "systemd-tpm2-generator",
+        tables: &[],
+        files: &[],
+        words: &["systemd.tpm2_wait"],
+        more: nothing_else,
     },
 ];
+
+fn nothing_else(_: Layers) -> bool {
+    false
+}
+
+/// Whether the user has file systems in their table. Until they write one, DSL's is there, which has none.
+fn has_own_file_systems(layers: Layers) -> bool {
+    fs::symlink_metadata(layers.user.join("etc/fstab")).is_ok() && layers.has_entry("etc/fstab")
+}
+
+/// Whether a service has a script of the old way and no unit, for which systemd makes one.
+fn has_script_alone(layers: Layers) -> bool {
+    let scripts = layers.names("etc/init.d").into_iter();
+    let mut scripts = scripts.filter(|name| layers.has(&format!("etc/init.d/{name}")));
+    scripts.any(|name| {
+        let name = name.strip_suffix(".sh").unwrap_or(&name);
+        let mut places = FOLDERS.iter();
+        !places.any(|folder| layers.has(&format!("{folder}/{name}.service")))
+    })
+}
+
+/// Whether netplan has a file to make something of.
+fn has_network_file(layers: Layers) -> bool {
+    ["etc/netplan", "usr/lib/netplan"].iter().any(|folder| {
+        let names = layers.names(folder);
+        names.iter().any(|name| name.ends_with(".yaml"))
+    })
+}
+
+/// Whether a snap is mounted at a start: in a container that is done in another way. All else that snapd's
+/// generator looks at is as it wants it, for DSL shares the mounts below `/` before systemd starts.
+fn has_snap(layers: Layers) -> bool {
+    layers.names(FOLDERS[0]).iter().any(|name| {
+        name.ends_with(".mount")
+            && (name.starts_with("snap-") || name.starts_with("var-lib-snapd-snap-"))
+    })
+}
+
+/// Whether the server for SSH may listen elsewhere than the unit of its socket says: that is made of the
+/// server's settings, which the user writes.
+fn has_ssh_port(layers: Layers) -> bool {
+    layers.asked_for(Scope::System, "ssh.socket")
+        || ["etc/ssh/sshd_config", "etc/ssh/sshd_config.d"]
+            .iter()
+            .any(|own| fs::symlink_metadata(layers.user.join(own)).is_ok())
+}
 
 /// Records of the computer's starts, which `last` and `who -b` show. systemd starts this before anything else and
 /// waits for it, though nothing else needs it. The time it writes is that of the start, whenever it runs.
@@ -551,7 +663,8 @@ pub fn generators_without_input(layers: Layers, words: &str) -> Vec<Entry> {
     let idle = GENERATORS_WITH_INPUT.iter().filter(|input| {
         !(input.tables.iter().any(|table| layers.has_entry(table))
             || input.files.iter().any(|file| layers.has(file))
-            || input.words.iter().any(is_said))
+            || input.words.iter().any(is_said)
+            || (input.more)(layers))
     });
     generators(layers, idle.map(|input| input.generator)).collect()
 }
@@ -1171,6 +1284,62 @@ mod tests {
         let named = "[Manager]\nManagerEnvironment=SYSTEMD_CRYPTTAB=/srv/crypttab\n";
         fs::write(settings.join("mine.conf"), named).unwrap();
         assert!(without_input(&disks, "").is_empty());
+    }
+
+    #[test]
+    fn l_fr3_a_generator_runs_for_what_its_own_program_looks_for() {
+        let folder = "usr/lib/systemd/system-generators";
+        let names = [
+            "systemd-fstab-generator",
+            "systemd-sysv-generator",
+            "netplan",
+            "snapd-generator",
+            "sshd-socket-generator",
+            "systemd-ssh-generator",
+            "systemd-tpm2-generator",
+        ];
+        let files = names.map(|name| format!("{folder}/{name}"));
+        let mut files: Vec<&str> = files.iter().map(String::as_str).collect();
+        files.extend([
+            "etc/fstab",
+            "etc/init.d/console-setup.sh",
+            "usr/lib/systemd/system/console-setup.service",
+            "etc/ssh/sshd_config",
+        ]);
+        let run = |own: &[&str], words: &str| -> Vec<&str> {
+            let disks = Disks::new("more", &files, own);
+            let entries = disks.with(|layers| generators_without_input(layers, words));
+            let is_passed = |name: &str| {
+                let path = format!("/run/systemd/system-generators/{name}");
+                entries.contains(&Entry::Mask { path })
+            };
+            names.into_iter().filter(|name| !is_passed(name)).collect()
+        };
+        assert!(run(&[], "").is_empty());
+        for (own, name) in [
+            ("etc/fstab", "systemd-fstab-generator"),
+            ("etc/init.d/old", "systemd-sysv-generator"),
+            ("etc/netplan/90-mine.yaml", "netplan"),
+            ("usr/bin/ovs-vsctl", "netplan"),
+            ("etc/systemd/system/snap-hello-1.mount", "snapd-generator"),
+            ("etc/ssh/sshd_config.d/mine.conf", "sshd-socket-generator"),
+            (
+                "etc/systemd/system/sockets.target.wants/ssh.socket",
+                "sshd-socket-generator",
+            ),
+        ] {
+            assert_eq!(run(&[own], ""), [name], "{own}");
+        }
+        for (words, name) in [
+            ("systemd.mount-extra=a:/b", "systemd-fstab-generator"),
+            ("systemd.ssh_listen=2222", "systemd-ssh-generator"),
+            ("rd.systemd.tpm2_wait=1", "systemd-tpm2-generator"),
+        ] {
+            assert_eq!(run(&[], words), [name], "{words}");
+        }
+        // A unit for the script is enough, wherever the user has it.
+        let own = ["etc/init.d/old", "etc/systemd/system/old.service"];
+        assert!(run(&own, "").is_empty());
     }
 
     #[test]
