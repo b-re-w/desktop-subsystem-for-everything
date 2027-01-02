@@ -17,6 +17,9 @@ CODE = (".c", ".h", ".s", ".S", ".cpp", ".mm", ".m", ".x", ".inc", ".hpp", ".mod
 BLOCK = re.compile(r"/\*.*?\*/|(?:^[ \t]*//[^\n]*\n)+", re.S | re.M)
 # A comment that only says whose the file is, and refers to the repository's text for the rest.
 APPLE = "@APPLE_LICENSE_HEADER_START@"
+# What takes back a notice beside it, and is a comment of its own: Bison's for the parsers that it writes, and
+# the one of the file that vim has of screen. Without it the file would seem to be under the GPL.
+INSTEAD = ("special exception", "distributed under the vim license")
 
 
 def plain(comment):
@@ -36,7 +39,8 @@ def notices(folder):
         text = path.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n")
         for comment in BLOCK.findall(text):
             low = comment.lower()
-            if "copyright" in low and ("permi" in low or "licen" in low) and APPLE not in comment:
+            if APPLE not in comment and ("copyright" in low and ("permi" in low or "licen" in low)
+                                         or any(words in low for words in INSTEAD)):
                 found.setdefault(plain(comment), []).append(str(inside).replace("\\", "/"))
     return found
 

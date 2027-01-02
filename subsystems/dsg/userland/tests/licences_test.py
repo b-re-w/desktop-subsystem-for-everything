@@ -50,6 +50,12 @@ class Licences(unittest.TestCase):
         self.assertIn("Copyright (c) Ann\nPermission is granted.",
                       (self.into / "libutil.txt").read_text(encoding="utf-8"))
 
+    def test_x_nfr6_what_takes_back_a_notice_beside_it_is_written_too(self):
+        self.file("awk/gram.c", "/* Copyright (c) Ann\n under the GNU General Public License */\n\n"
+                                "/* As a special exception, you may distribute it under terms of your choice. */\n")
+        self.assertEqual(licences.write(self.src, {}, self.into), [])
+        self.assertIn("As a special exception", (self.into / "awk.txt").read_text(encoding="utf-8"))
+
     def test_x_nfr6_a_source_that_names_no_licence_is_told(self):
         self.file("nothing/x.c", "int x; /* a comment */\n")
         self.assertEqual(licences.write(self.src, {}, self.into), ["nothing"])
