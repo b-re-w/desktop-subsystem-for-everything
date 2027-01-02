@@ -354,8 +354,8 @@ exec "${{command[@]}}" -ffile-prefix-map={self.b.work}= "$@"
             # A program of this system finds each name in the library that it says.
             "ax_cv_check_ldflags___Wl__force_flat_namespace": "no",
             "ax_cv_check_ldflags___Wl__flat_namespace": "no",
-        }, [["-C", "lib/util"], ["-C", "lib/eventlog"], ["-C", "lib/iolog"], ["-C", "plugins/sudoers"],
-            ["-C", "src"]])
+        }, [["-C", part] for part in (
+            "lib/util", "lib/protobuf-c", "lib/eventlog", "lib/iolog", "plugins/sudoers", "src")])
         if folder is None:
             return
         for made, where in (("src/sudo", "usr/bin/sudo"), ("plugins/sudoers/visudo", "usr/sbin/visudo")):
