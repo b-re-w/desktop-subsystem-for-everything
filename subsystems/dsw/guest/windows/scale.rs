@@ -24,6 +24,26 @@ pub fn said(words: &str) -> Option<u32> {
     digits.parse().ok().filter(|dpi| is_scale(*dpi))
 }
 
+/// The word of the start that has the part of the main monitor behind it that is for windows: left, top, right and bottom from
+/// the monitor's corner. A window that its app gives no size is made by it, so the first one has to find it there.
+pub const WORK: &str = "DSWWORK=";
+
+pub fn work([left, top, right, bottom]: [i32; 4]) -> Option<String> {
+    let is_part = 0 <= left && left < right && 0 <= top && top < bottom;
+    is_part.then(|| format!("{WORK}{left},{top},{right},{bottom}"))
+}
+
+/// The part that the words of a start say.
+pub fn said_work(words: &str) -> Option<[i32; 4]> {
+    let sides = words.split_ascii_whitespace().find_map(|one| {
+        let (head, rest) = one.split_at_checked(WORK.len())?;
+        head.eq_ignore_ascii_case(WORK).then_some(rest)
+    })?;
+    let sides: Option<Vec<i32>> = sides.split(',').map(|side| side.parse().ok()).collect();
+    let sides: [i32; 4] = sides?.try_into().ok()?;
+    work(sides).map(|_| sides)
+}
+
 /// How large the screen is where everything is drawn at `dpi`, so that a window that fills any of `monitors` fits on it: each
 /// has its size and its own scale.
 pub fn screen(monitors: &[((u32, u32), u32)], dpi: u32) -> Option<(u32, u32)> {
@@ -49,6 +69,24 @@ mod tests {
         assert_eq!((word(95), word(481)), (None, None));
         for wrong in ["", "DSWSCALE=", "DSWSCALE=x", "DSWSCALE=0", "DSWSCALE=9600"] {
             assert_eq!(said(wrong), None, "{wrong}");
+        }
+    }
+
+    #[test]
+    fn w_fr5_a_start_says_how_much_of_the_main_monitor_is_for_windows() {
+        let part = [0, 0, 2880, 1704];
+        let words = format!("OTHER {} DSWSCALE=192", work(part).unwrap());
+        assert_eq!(said_work(&words), Some(part));
+        assert_eq!(said_work(&words.to_lowercase()), Some(part));
+        assert_eq!(work([0, 0, 0, 5]), None);
+        for wrong in [
+            "",
+            "DSWWORK=",
+            "DSWWORK=1,2,3",
+            "DSWWORK=0,0,5,5,5",
+            "DSWWORK=5,0,1,9",
+        ] {
+            assert_eq!(said_work(wrong), None, "{wrong}");
         }
     }
 

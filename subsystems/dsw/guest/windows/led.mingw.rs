@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::ptr::null_mut;
 
 use dsw_guest_windows::arrange::{changes, for_windows, Do, Is, Screen};
-use dsw_guest_windows::printed::places;
+use dsw_guest_windows::placed::places;
 use dsw_guest_windows::seen::{Handle, Kind};
 use dsx_guest_windows::types::window_call::Call;
 use dsx_guest_windows::types::{CursorShape, Edge, Monitors, WindowConfigure};
@@ -79,6 +79,18 @@ fn is(window: HWND) -> Is {
     }
 }
 
+/// Has windows that fill the screen fill this part of it, so that they are as large as on the host. Nothing is written down.
+pub fn windows_fill([left, top, right, bottom]: [i32; 4]) {
+    let mut at = RECT {
+        left,
+        top,
+        right,
+        bottom,
+    };
+    // SAFETY: a place on the screen, which is read during the call.
+    unsafe { SystemParametersInfoW(SPI_SETWORKAREA, 0, (&raw mut at).cast(), SPIF_SENDCHANGE) };
+}
+
 impl Led {
     pub fn new() -> Led {
         // The host says which window the user is in, and Windows lets no program change that while the user is in another
@@ -96,18 +108,8 @@ impl Led {
 
     /// The host's monitors are these now.
     pub fn monitors(&mut self, monitors: Monitors) {
-        if let Some([left, top, right, bottom]) = for_windows(&monitors, &screen()) {
-            let mut at = RECT {
-                left,
-                top,
-                right,
-                bottom,
-            };
-            // So that a window that fills the screen is as large as on the host. Nothing is written down.
-            // SAFETY: a place on the screen, which is read during the call.
-            unsafe {
-                SystemParametersInfoW(SPI_SETWORKAREA, 0, (&raw mut at).cast(), SPIF_SENDCHANGE)
-            };
+        if let Some(work) = for_windows(&monitors, &screen()) {
+            windows_fill(work);
         }
         self.monitors = monitors;
     }

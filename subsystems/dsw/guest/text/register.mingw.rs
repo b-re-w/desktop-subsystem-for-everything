@@ -1,10 +1,11 @@
 //! Tells Windows of the text service, by Windows' own calls for that, and has the apps of a session use it.
 
-use windows::core::{Result, GUID};
+use windows::core::{s, w, Error, Result, GUID, PCWSTR};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayout, HKL};
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows::Win32::UI::Input::KeyboardAndMouse::HKL;
 use windows::Win32::UI::TextServices::{
     CLSID_TF_CategoryMgr, CLSID_TF_InputProcessorProfiles, ITfCategoryMgr,
     ITfInputProcessorProfileMgr, GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
@@ -61,26 +62,57 @@ pub fn add(languages: &[u16]) -> Result<()> {
     Ok(())
 }
 
-/// The language that this thread's keyboard is of.
-pub fn language() -> u16 {
-    // SAFETY: a question about this thread.
-    unsafe { GetKeyboardLayout(0).0 as usize as u16 }
+/// Puts the service among what this user types with in `language`, and first there. Windows uses no other one in a session,
+/// even where the system knows it. The two calls are documented, and are in a library that no import names.
+fn is_this_users(language: u16) -> Result<()> {
+    type Call = unsafe extern "system" fn(PCWSTR, u32) -> i32;
+    let text = format!("{language:04x}:{{{SERVICE:?}}}{{{PROFILE:?}}}\0");
+    let text: Vec<u16> = text.encode_utf16().collect();
+    // SAFETY: both functions have that form, and the text ends with a zero. The library stays.
+    unsafe {
+        let library = LoadLibraryW(w!("input.dll"))?;
+        for name in [s!("InstallLayoutOrTip"), s!("SetDefaultLayoutOrTip")] {
+            let call = GetProcAddress(library, name).ok_or_else(Error::from_thread)?;
+            let call = std::mem::transmute::<unsafe extern "system" fn() -> isize, Call>(call);
+            if call(PCWSTR(text.as_ptr()), 0) == 0 {
+                return Err(Error::from_thread());
+            }
+        }
+    }
+    Ok(())
 }
 
-/// Has every app of this session use the service from now on, for its user alone.
-pub fn use_it(language: u16) -> Result<()> {
+/// Has every app of this session use the service from now on, for its user alone, in the first of `languages` that it can be
+/// used in. They are those that [`add`] was told of.
+pub fn use_it(languages: &[u16]) -> std::result::Result<(), String> {
     joins();
-    // SAFETY: as above.
-    unsafe {
-        let profiles: ITfInputProcessorProfileMgr =
-            CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER)?;
-        profiles.ActivateProfile(
-            TF_PROFILETYPE_INPUTPROCESSOR,
-            language,
-            &SERVICE,
-            &PROFILE,
-            HKL::default(),
-            TF_IPPMF_FORSESSION | TF_IPPMF_ENABLEPROFILE | TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE,
-        )
+    let mut whys = Vec::new();
+    for language in languages {
+        // Where Windows says no to this one, it may still take the next.
+        if let Err(why) = is_this_users(*language) {
+            whys.push(format!("{language:04x} is not this user's: {why}"));
+        }
+        // SAFETY: as above.
+        let done = unsafe {
+            let profiles: Result<ITfInputProcessorProfileMgr> =
+                CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER);
+            profiles.and_then(|profiles| {
+                profiles.ActivateProfile(
+                    TF_PROFILETYPE_INPUTPROCESSOR,
+                    *language,
+                    &SERVICE,
+                    &PROFILE,
+                    HKL::default(),
+                    TF_IPPMF_FORSESSION
+                        | TF_IPPMF_ENABLEPROFILE
+                        | TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE,
+                )
+            })
+        };
+        match done {
+            Ok(()) => return Ok(()),
+            Err(why) => whys.push(format!("{language:04x} is not used: {why}")),
+        }
     }
+    Err(whys.join("; "))
 }
