@@ -3080,8 +3080,9 @@ impl<H: Host> Guests<H> {
             eprintln!("memory: {}, in {took} us", cold.tally);
         }
         // Last: all of the above is done with it. Also for a guest that says nothing of its processes: somebody who looks
-        // at it again, as with a script's next command, ends this at once ([`Guests::looked_at`]), and what went is read
-        // from nowhere but memory as it is touched.
+        // at it again, as with a script's next command, ends this at once ([`Guests::looked_at`]). What went is in the
+        // host's memory still, and a touch has it back from there, until the host needs that memory for something else and
+        // writes it to its disk.
         let began = std::time::Instant::now();
         match H::put_own_away(&goes_on) {
             Ok((0, _)) => {}
