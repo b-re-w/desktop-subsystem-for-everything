@@ -7,6 +7,7 @@ use crate::above::Above;
 use crate::kernel::{Asked, Ends, Guest, Waiting};
 use crate::kernel_place::Place;
 use crate::named::{Program, Running};
+use crate::rest_steps::{self, Step};
 use crate::start::KERNEL;
 use dsx_base::heap;
 use dsx_kernel::spaces::{KernelMaps, KernelPlace, Ring};
@@ -226,6 +227,16 @@ impl Host for ThisHost {
         if let Err(why) = pool.rest_code() {
             eprintln!("the kernel's process keeps the pages of its image: {why}");
         }
+        let began = std::time::Instant::now();
+        let files = match rest_steps::is_done(Step::Files) {
+            true => pool.rest_shown(),
+            false => 0,
+        };
+        eprintln!(
+            "memory: the kernel's process let go of {} KiB of files' pages that it had read, in {} us",
+            files >> 10,
+            began.elapsed().as_micros()
+        );
         let before = heap::committed();
         heap::give_back();
         eprintln!(

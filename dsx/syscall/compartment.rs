@@ -421,6 +421,13 @@ impl Compartment {
         }
     }
 
+    /// Does `work` while the compartment rests, and nothing where it does not: no thread runs its code until that is
+    /// done.
+    #[cfg(windows)]
+    pub fn as_it_rests<T>(&self, work: impl FnOnce() -> T) -> Option<T> {
+        self.host.as_it_rests(work)
+    }
+
     /// Counts at `visits` ([`dsx_memory::Changes::visits`]) who is in the compartment, for the kernel's code there.
     ///
     /// # Safety
@@ -576,18 +583,14 @@ impl Compartment {
         self.host.rest(quiet)
     }
 
-    /// Rests although a thread used the compartment within the last `long`, when a handful of its virtual
-    /// processors were not used for that long and none was within the last `still`. The hypervisor gives
-    /// back their memory only with the partition, and the next one gets as many as are needed then. The
-    /// thread that needs it first has it made, as after [`Compartment::rest`]. Returns whether the compartment
-    /// rests now and did not before. Never where a processor answers only the host thread that made it: there
-    /// each goes by itself.
-    pub fn rest_with_many(
-        &self,
-        long: std::time::Duration,
-        still: std::time::Duration,
-    ) -> Result<bool, Error> {
-        self.host.rest_with_many(long, still)
+    /// Gives the host back what the hypervisor keeps for virtual processors that were not used within the last
+    /// `long`, while threads work. The hypervisor does so only with the whole partition, so another one
+    /// is made beside it, ready to run, and takes its place. Threads wait only for that last step. It takes
+    /// whoever calls this some 20 ms. Whether it was done: not where it would give nothing back, or while a
+    /// thread runs its code. Never where a processor answers only the host thread that made it: there each
+    /// goes by itself.
+    pub fn sheds_processors(&self, long: std::time::Duration) -> Result<bool, Error> {
+        self.host.sheds_processors(long)
     }
 
     /// Gives the host back what the page tables have room for beside their entries, if the
@@ -605,6 +608,11 @@ impl Compartment {
     /// What the compartment takes of this process's memory.
     pub fn takes(&self) -> Takes {
         self.host.takes()
+    }
+
+    /// How long its code had not run when the partition was made again the last time. As long as any before that.
+    pub fn last_pause(&self) -> std::time::Duration {
+        self.host.last_pause()
     }
 
     /// Whether the compartment rests ([`Compartment::rest`]).
