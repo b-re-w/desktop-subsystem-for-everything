@@ -7,6 +7,7 @@
 //! ([`told`]), how the two talk ([`pipe`]), and when it is enough of starting again ([`falls`]). So is which app the text goes to that the
 //! host's input method makes ([`typed`]), where a window is as the
 //! user sees it ([`frame`]), what a window becomes by the host's ([`arrange`]), and which account the apps run in ([`account`]).
+//! How an app's own pointer looks is in [`pointer`].
 
 pub mod account;
 pub mod arrange;
@@ -16,6 +17,7 @@ pub mod pipe;
 #[cfg(windows)]
 #[path = "placed.mingw.rs"]
 pub mod placed;
+pub mod pointer;
 pub mod queue;
 pub mod scale;
 pub mod seen;

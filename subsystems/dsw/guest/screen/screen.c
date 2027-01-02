@@ -71,6 +71,8 @@ Told(_In_ ULONG Step, _In_ NTSTATUS Status)
 #define SOURCE 0
 #define TARGET 0
 #define BYTES 4
+/* The longest side of a pointer: the largest that a user can have Windows make them. */
+#define LARGEST_POINTER 256
 /* How many parts are told of at once. More of them are told of in turn. */
 #define PARTS 16
 
@@ -310,11 +312,19 @@ ScreenAbout(IN_CONST_HANDLE Adapter, IN_CONST_PDXGKARG_QUERYADAPTERINFO Asked)
     if (Asked->OutputDataSize < sizeof(*caps)) {
         return STATUS_BUFFER_TOO_SMALL;
     }
-    /* No pointer of its own, so that Windows draws it into the picture. */
     caps = Asked->pOutputData;
     RtlZeroMemory(caps, sizeof(*caps));
     caps->WDDMVersion = DXGKDDI_WDDMv1_2;
     caps->HighestAcceptableAddress.QuadPart = -1;
+    /*
+     * The host shows its own pointer over the window, with the look that the agent tells of. Were there none here, Windows
+     * would draw the guest's into the picture, and the user would see two. So every kind of it is taken, and none is shown.
+     */
+    caps->MaxPointerWidth = LARGEST_POINTER;
+    caps->MaxPointerHeight = LARGEST_POINTER;
+    caps->PointerCaps.Monochrome = 1;
+    caps->PointerCaps.Color = 1;
+    caps->PointerCaps.MaskedColor = 1;
     /* There is nothing of the oldest displays here. */
     caps->SupportNonVGA = TRUE;
     return STATUS_SUCCESS;
@@ -325,8 +335,9 @@ APIENTRY
 ScreenPointer(IN_CONST_HANDLE Adapter, IN_CONST_PDXGKARG_SETPOINTERPOSITION Position)
 {
     UNREFERENCED_PARAMETER(Adapter);
-    /* Windows says also that there is none to show. */
-    return Position->Flags.Visible ? STATUS_UNSUCCESSFUL : STATUS_SUCCESS;
+    UNREFERENCED_PARAMETER(Position);
+    /* Wherever it is, the host's is there already. */
+    return STATUS_SUCCESS;
 }
 
 NTSTATUS
@@ -335,7 +346,8 @@ ScreenPointerShape(IN_CONST_HANDLE Adapter, IN_CONST_PDXGKARG_SETPOINTERSHAPE Sh
 {
     UNREFERENCED_PARAMETER(Adapter);
     UNREFERENCED_PARAMETER(Shape);
-    return STATUS_NOT_IMPLEMENTED;
+    /* An error would have Windows draw it into the picture again. */
+    return STATUS_SUCCESS;
 }
 
 NTSTATUS

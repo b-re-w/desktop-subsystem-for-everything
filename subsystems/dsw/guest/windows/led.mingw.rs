@@ -7,10 +7,16 @@ use std::ptr::null_mut;
 
 use dsw_guest_windows::arrange::{changes, for_windows, Do, Is, Screen};
 use dsw_guest_windows::placed::places;
+use dsw_guest_windows::pointer::picture;
 use dsw_guest_windows::seen::{Handle, Kind};
+use dsx_guest_windows::checked::LARGEST_POINTER;
 use dsx_guest_windows::types::window_call::Call;
-use dsx_guest_windows::types::{CursorShape, Edge, Monitors, WindowConfigure};
+use dsx_guest_windows::types::{CursorImage, CursorShape, Edge, Monitors, WindowConfigure};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
+use windows_sys::Win32::Graphics::Gdi::{
+    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiFlush, GetObjectW,
+    SelectObject, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+};
 use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -230,8 +236,88 @@ pub fn dragged(window: HWND) -> Option<Call> {
     Some(call)
 }
 
-/// What the pointer looks like now, and the window that it is over.
-pub fn pointer() -> Option<(HWND, CursorShape)> {
+/// The pointer `of` as Windows draws it on points that are all `behind`.
+fn drawn(of: HCURSOR, (width, height): (i32, i32), behind: u8) -> Option<Vec<u8>> {
+    let about = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width,
+            // The first line is the uppermost.
+            biHeight: -height,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let len = width as usize * height as usize * 4;
+    let mut points = null_mut();
+    // SAFETY: a picture of this function's own with as many points as said, which are read before it is given back. The
+    // pointer may be gone, and then nothing is drawn.
+    unsafe {
+        let into = CreateCompatibleDC(null_mut());
+        if into.is_null() {
+            return None;
+        }
+        let made = CreateDIBSection(into, &about, DIB_RGB_COLORS, &mut points, null_mut(), 0);
+        let mut all = None;
+        if !made.is_null() && !points.is_null() {
+            let before = SelectObject(into, made);
+            points.cast::<u8>().write_bytes(behind, len);
+            let is_drawn = DrawIconEx(into, 0, 0, of, width, height, 0, null_mut(), DI_NORMAL);
+            GdiFlush();
+            if is_drawn != 0 {
+                all = Some(std::slice::from_raw_parts(points.cast::<u8>(), len).to_vec());
+            }
+            SelectObject(into, before);
+        }
+        if !made.is_null() {
+            DeleteObject(made);
+        }
+        DeleteDC(into);
+        all
+    }
+}
+
+/// The picture of a pointer that is none of Windows' own. `None` for one that is gone or larger than any may be.
+fn own_picture(of: HCURSOR) -> Option<CursorImage> {
+    let (mut about, mut mask) = (ICONINFO::default(), BITMAP::default());
+    // SAFETY: a pointer that may be gone, room of the sizes said, and the two pictures are this function's to give back.
+    unsafe {
+        if GetIconInfo(of, &mut about) == 0 {
+            return None;
+        }
+        let len = size_of::<BITMAP>() as i32;
+        let is_told = GetObjectW(about.hbmMask, len, (&raw mut mask).cast());
+        DeleteObject(about.hbmMask);
+        if !about.hbmColor.is_null() {
+            DeleteObject(about.hbmColor);
+        } else {
+            // One without colours has its two masks in one picture, one above the other.
+            mask.bmHeight /= 2;
+        }
+        if is_told == 0 {
+            return None;
+        }
+    }
+    let size = (mask.bmWidth, mask.bmHeight);
+    let side = |side: i32| {
+        let side = u32::try_from(side).ok();
+        side.filter(|side| (1..=LARGEST_POINTER).contains(side))
+    };
+    let (width, height) = (side(size.0)?, side(size.1)?);
+    Some(CursorImage {
+        width,
+        height,
+        hot_x: about.xHotspot as i32,
+        hot_y: about.yHotspot as i32,
+        rgba: picture(&drawn(of, size, 0)?, &drawn(of, size, 255)?).into(),
+    })
+}
+
+/// What the pointer looks like now, and the window that it is over. With the picture, where it is an app's own.
+pub fn pointer() -> Option<(HWND, CursorShape, Option<CursorImage>)> {
     let mut now = CURSORINFO {
         cbSize: size_of::<CURSORINFO>() as u32,
         ..Default::default()
@@ -244,7 +330,7 @@ pub fn pointer() -> Option<(HWND, CursorShape)> {
         GetAncestor(WindowFromPoint(now.ptScreenPos), GA_ROOT)
     };
     if now.flags & CURSOR_SHOWING == 0 {
-        return Some((window, CursorShape::Hidden));
+        return Some((window, CursorShape::Hidden, None));
     }
     let known = [
         (IDC_ARROW, CursorShape::Default),
@@ -264,11 +350,14 @@ pub fn pointer() -> Option<(HWND, CursorShape)> {
     let mut known = known.into_iter();
     // SAFETY: names of Windows' own pointers, which every program has in common.
     let shape = known.find(|(name, _)| unsafe { LoadCursorW(null_mut(), *name) } == now.hCursor);
-    // An app's own picture is shown as the arrow.
-    Some((
-        window,
-        shape.map_or(CursorShape::Default, |(_, shape)| shape),
-    ))
+    if let Some((_, shape)) = shape {
+        return Some((window, shape, None));
+    }
+    // One whose picture there is none of is shown as the arrow.
+    Some(match own_picture(now.hCursor) {
+        Some(image) => (window, CursorShape::Image, Some(image)),
+        None => (window, CursorShape::Default, None),
+    })
 }
 
 /// The window that `window`, of the kind `kind`, belongs to, though Windows does not say so: the list of a box that opens

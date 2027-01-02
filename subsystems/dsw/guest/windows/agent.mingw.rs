@@ -134,7 +134,7 @@ struct Agent {
     /// The apps that were described.
     described: HashSet<String>,
     /// How the pointer looked last, and over which window.
-    pointer: Option<(i32, i32)>,
+    pointer: Option<WindowCursor>,
 }
 
 thread_local! {
@@ -422,16 +422,16 @@ impl Agent {
             }
         }
         let now = is_new.then(led::pointer).flatten();
-        let now = now.and_then(|(window, shape)| Some((self.seen.id(window as Handle)?, shape)));
-        if let Some((window_id, shape)) = now {
-            let shape = shape as i32;
-            if self.pointer.replace((window_id, shape)) != Some((window_id, shape)) {
-                news.push(Body::WindowCursor(WindowCursor {
-                    window_id,
-                    shape,
-                    image: None,
-                }));
-            }
+        let now = now.and_then(|(window, shape, image)| {
+            Some(WindowCursor {
+                window_id: self.seen.id(window as Handle)?,
+                shape: shape as i32,
+                image,
+            })
+        });
+        if let Some(now) = now.filter(|now| self.pointer.as_ref() != Some(now)) {
+            self.pointer = Some(now.clone());
+            news.push(Body::WindowCursor(now));
         }
         news
     }
