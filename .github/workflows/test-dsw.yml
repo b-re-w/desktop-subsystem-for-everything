@@ -8,6 +8,11 @@ name: DSW test
 
 on:
   workflow_dispatch:
+    inputs:
+      only_text:
+        description: Only type into the apps of Windows by the host's input method
+        type: boolean
+        default: false
 
 concurrency:
   # A run in progress always finishes, and only the newest waiting run stays.
@@ -26,6 +31,7 @@ jobs:
   # Only this image of the runners has Windows' whole driver kit.
   driver:
     name: Build the guest's drivers
+    if: ${{ !inputs.only_text }}
     runs-on: windows-2022
     timeout-minutes: 15
     steps:
@@ -63,6 +69,7 @@ jobs:
 
   host:
     name: Test the host's side (${{ matrix.os }})
+    if: ${{ !inputs.only_text }}
     strategy:
       fail-fast: false
       matrix:
@@ -190,22 +197,10 @@ jobs:
           --include-ignored --nocapture --test-threads=1 bare:: shown_file::
           > .scratch\logs\core.txt 2>&1
 
-      # It changes what this computer types with, so it is behind the others.
-      - name: Type into Windows' own editor by the host's input method
-        if: ${{ !cancelled() && matrix.os == 'windows-latest' }}
-        timeout-minutes: 5
-        shell: cmd
-        env:
-          DSW_TEST_MAY_CHANGE_THE_INPUT: "1"
-        run: >-
-          cargo test --locked --target ${{ matrix.target }} --manifest-path %MANIFEST% -p dsw-guest-text --
-          --ignored --nocapture w_fr6_windows_own_editor_is_given_what_is_composed
-          > .scratch\logs\editor.txt 2>&1
-
       - name: Show what the tests said
         if: always()
         run: |
-          foreach ($log in 'tests', 'settings', 'ntfs', 'core', 'editor') {
+          foreach ($log in 'tests', 'settings', 'ntfs', 'core') {
             "=== $log"
             Get-Content ".scratch/logs/$log.txt" -ErrorAction SilentlyContinue
           }
@@ -220,3 +215,33 @@ jobs:
             .scratch/dsw
           include-hidden-files: true
           retention-days: 7
+
+  # It changes what its computer types with, so no other test runs there.
+  text:
+    name: Type into the apps of Windows
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: cmd
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the service
+        run: cargo build --locked --manifest-path %MANIFEST% -p dsw-guest-text
+
+      - name: Type into fields of both ways
+        timeout-minutes: 5
+        run: >-
+          cargo test --locked --no-fail-fast --manifest-path %MANIFEST% -p dsw-guest-text --
+          --include-ignored --skip w_fr6_windows_own_editor_is_given_what_is_composed
+          --nocapture --test-threads=1
+
+      - name: Type into Windows' own editor
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        env:
+          DSW_TEST_MAY_CHANGE_THE_INPUT: "1"
+        run: >-
+          cargo test --locked --manifest-path %MANIFEST% -p dsw-guest-text --
+          --ignored --nocapture w_fr6_windows_own_editor_is_given_what_is_composed

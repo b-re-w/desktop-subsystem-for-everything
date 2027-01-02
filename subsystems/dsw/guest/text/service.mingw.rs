@@ -72,6 +72,8 @@ struct Thread {
     reads: Cell<bool>,
     /// There was more for it while it waited for the one that changes.
     more: Cell<bool>,
+    /// Why the last change that could not be done was not.
+    why: RefCell<String>,
     told: RefCell<Editor>,
 }
 
@@ -387,7 +389,11 @@ impl Thread {
             for change in &all {
                 let mut composed = own.composed.borrow_mut();
                 // An app that takes no text now has none put into it, and the rest may be of another kind.
-                let _ = composed.change(ec, &of, &sink, own.look.get(), change);
+                let done = composed.change(ec, &of, &sink, own.look.get(), change);
+                drop(composed);
+                if let Err(why) = done {
+                    own.cannot(&format!("the app does not take it: {:#010x}", why.code().0));
+                }
             }
             own.changes.set(false);
             own.is_done(count);
@@ -397,9 +403,17 @@ impl Thread {
         });
         if !self.session(&context, TF_ES_READWRITE, work) {
             self.changes.set(false);
+            self.cannot("the app grants no session for a change");
             self.is_done(count);
         }
         self.look_at_it();
+    }
+
+    /// Says why a change cannot be done, and the same only once. What it was is not said.
+    fn cannot(&self, why: &str) {
+        if self.why.replace(why.to_owned()) != why {
+            self.say(words::WHY, why.as_bytes());
+        }
     }
 
     /// So many changes were done, or cannot be.

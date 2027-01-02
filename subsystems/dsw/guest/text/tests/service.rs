@@ -86,6 +86,7 @@ unsafe extern "system" fn agent(window: HWND, what: u32, one: WPARAM, other: LPA
                 words::EDITOR => {
                     (agent.editor, agent.service) = (Editor::read(bytes).unwrap(), from);
                 }
+                words::WHY => println!("it says why: {}", String::from_utf8_lossy(bytes)),
                 words::DONE => agent.done += u32::from_le_bytes(bytes.try_into().unwrap()),
                 _ => panic!("the service says {kind:#x}"),
             });
@@ -377,17 +378,19 @@ fn w_fr6_a_field_of_the_older_way_is_given_what_is_composed_and_what_is_typed() 
     };
     now("the field");
     // One by one, as the host gives them.
+    let mut is_told = true;
     for text in ["ㅎ", "하", "한"] {
         scene.does(vec![composes(text)]);
         let told = now(text);
-        let is_told = told.iter().any(|(what, _)| *what == WM_IME_COMPOSITION);
-        assert!(is_told, "the field hears nothing of {text}");
+        is_told &= told.iter().any(|(what, _)| *what == WM_IME_COMPOSITION);
     }
     scene.does(vec![types("한"), composes("그")]);
     now("한, and 그 behind it");
     scene.does(vec![types("글")]);
-    until("the text", |_| text_of(scene.field) == "한글");
+    let has_come = comes(|_| text_of(scene.field) == "한글");
     now("한글");
+    assert!(has_come, "the text does not come");
+    assert!(is_told, "the field does not hear of all that is composed");
     scene.ends();
 }
 
@@ -444,8 +447,10 @@ fn w_fr6_windows_own_editor_is_given_what_is_composed() {
         done.status.success()
     };
     let own = std::env::current_exe().unwrap();
-    let library = own.ancestors().nth(2).unwrap().join("dswtext.dll");
-    assert!(library.is_file(), "{} is not there", library.display());
+    let mut all = own.ancestors().map(|folder| folder.join("dswtext.dll"));
+    let library = all
+        .find(|file| file.is_file())
+        .expect("the library is not built");
     let id = format!("{{{:?}}}", dswtext::register::SERVICE);
     let key = format!(r"HKLM\SOFTWARE\Classes\CLSID\{id}\InprocServer32");
     let library = library.to_string_lossy();

@@ -16,6 +16,8 @@ pub const ASKS: u32 = 0x8002;
 pub const TEXT: usize = 0x4453_5401;
 pub const EDITOR: usize = 0x4453_5402;
 pub const DONE: usize = 0x4453_5403;
+/// Why a change could not be done (UTF-8), for whoever reads the log.
+pub const WHY: usize = 0x4453_5404;
 
 /// The most text of one of these, in units of UTF-16.
 pub const LONGEST: usize = 4096;

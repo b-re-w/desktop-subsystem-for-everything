@@ -7,6 +7,7 @@ use dsw_guest_windows::seen::Handle;
 use dsw_guest_windows::typed::{Service, Typed};
 use dswtext::words::{self, Change, Editor};
 use dsx_guest_windows::types::envelope::Body;
+use dsx_guest_windows::types::GuestSays;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -16,9 +17,24 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 /// How long an app has for what it comes for itself.
 const APP_TAKES: u32 = 1000;
+/// How much an agent says of text that could not be put into an app, and how long each of it may be.
+const MOST_SAID: usize = 32;
+const LONGEST_SAID: usize = 160;
 
 thread_local! {
     static TYPED: RefCell<Typed> = RefCell::default();
+    /// What the host's log is to have of it, and how much there was.
+    static SAID: RefCell<(Vec<String>, usize)> = const { RefCell::new((Vec::new(), 0)) };
+}
+
+/// Notes `what` for the host's log. An app is not believed to say little.
+fn note(what: String) {
+    SAID.with_borrow_mut(|(all, count)| {
+        if *count < MOST_SAID {
+            *count += 1;
+            all.push(what);
+        }
+    });
 }
 
 fn wide(text: &str) -> Vec<u16> {
@@ -30,6 +46,15 @@ fn process(window: HWND) -> u32 {
     // SAFETY: a window that may be gone, and a place for the number.
     unsafe { GetWindowThreadProcessId(window, &mut process) };
     process
+}
+
+/// The class of `window`, which says what kind of app it is and nothing of what is in it.
+fn called(window: HWND) -> String {
+    let mut class = [0; 64];
+    // SAFETY: a window that may be gone, and as much room as said.
+    let len = unsafe { GetClassNameW(window, class.as_mut_ptr(), class.len() as i32) };
+    let class = String::from_utf16_lossy(&class[..len.max(0) as usize]);
+    class.replace(char::is_control, " ")
 }
 
 pub struct Text {
@@ -92,8 +117,12 @@ impl Text {
             None => {
                 // An app without a place for text of an input method reads keys. What is typed comes to it as these, and
                 // what is only composed is nothing for it.
-                if let Change::Types { text } = change {
-                    types(&text);
+                match change {
+                    Change::Types { text } => types(&text),
+                    _ => note(format!(
+                        "what is composed is lost: {} did not say where it types",
+                        called(window as HWND)
+                    )),
                 }
                 TYPED.with_borrow_mut(|typed| typed.is_settled(window));
             }
@@ -122,7 +151,11 @@ impl Text {
         TYPED.with_borrow_mut(|typed| {
             // SAFETY: only a question.
             typed.keep(has, |window| unsafe { IsWindow(window as HWND) } != 0);
-            typed.news(of)
+            let mut news = typed.news(of);
+            let said = SAID.with_borrow_mut(|(all, _)| std::mem::take(all));
+            let said = said.into_iter().map(|what| GuestSays { what });
+            news.extend(said.map(Body::GuestSays));
+            news
         })
     }
 }
@@ -232,6 +265,14 @@ unsafe extern "system" fn says(window: HWND, what: u32, one: WPARAM, other: LPAR
                     };
                     let count = u32::from_le_bytes(count);
                     TYPED.with_borrow_mut(|typed| typed.is_done(one, count));
+                }
+                words::WHY => {
+                    let why = String::from_utf8_lossy(&bytes[..bytes.len().min(LONGEST_SAID)]);
+                    let why = why.replace(char::is_control, " ");
+                    note(format!(
+                        "text is lost in the process {}: {why}",
+                        process(one as HWND)
+                    ));
                 }
                 _ => return 0,
             }
