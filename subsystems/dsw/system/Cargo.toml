@@ -23,12 +23,21 @@ sha2 = "0.11"
 # What the parts of a system say of themselves is XML.
 roxmltree = "0.20"
 
-[target.'cfg(windows)'.dependencies]
-dsx-base = { path = "../../../dsx/base" }
 # The table of the disk, as memory that the host may take back.
 dsx-memory = { path = "../../../dsx/memory" }
 # Whoever reads the disk reads it as any other bytes.
 dsx-files = { path = "../../../dsx/files" }
+
+[dev-dependencies]
+# A kernel of our own, for the test that has one read the disk that is made of an image.
+dsw-nt = { path = "../kernel/nt", features = ["testing"] }
+
+[target.'cfg(unix)'.dependencies]
+# How much room a disk has, and a file for one program alone.
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+dsx-base = { path = "../../../dsx/base" }
 windows-sys = { version = "0.61", features = [
     "Wdk_Storage_FileSystem",
     "Wdk_System_SystemInformation",

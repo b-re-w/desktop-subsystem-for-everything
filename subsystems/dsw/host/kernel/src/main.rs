@@ -304,40 +304,14 @@ fn first_disk(
     dsw_system::first_disk(settings, |line| println!("the disk: {line}"))
 }
 
-/// Only a Windows host has files that a disk is made of yet.
+/// The disk of the guest: of the image that has its system. It gets ready while the kernel does.
 #[cfg(not(windows))]
-fn first_disk(_: Option<&std::path::Path>) -> Result<Option<impl Disk>, String> {
-    Ok(None::<NoDisk>)
-}
-
-#[cfg(not(windows))]
-struct NoDisk;
-
-#[cfg(not(windows))]
-impl Disk for NoDisk {
-    fn len(&self) -> u64 {
-        0
+fn first_disk(image: Option<&std::path::Path>) -> Result<Option<impl Disk>, String> {
+    if DRIVER.is_empty() {
+        println!("this program was built without a driver for the guest's disk, so there is none");
+        return Ok(None);
     }
-
-    fn id(&self) -> [u8; 16] {
-        [0; 16]
-    }
-
-    fn read(&self, _: u64, _: &mut [u8]) -> std::io::Result<()> {
-        Err(std::io::ErrorKind::NotFound.into())
-    }
-
-    fn write(&self, _: u64, _: &[u8]) -> std::io::Result<()> {
-        Err(std::io::ErrorKind::NotFound.into())
-    }
-
-    fn keep(&self) -> std::io::Result<()> {
-        Err(std::io::ErrorKind::NotFound.into())
-    }
-
-    fn forget(&self, _: u64, _: u64) -> std::io::Result<()> {
-        Err(std::io::ErrorKind::NotFound.into())
-    }
+    dsw_system::first_disk(image, |line| println!("the disk: {line}"))
 }
 
 #[cfg(all(target_arch = "x86_64", windows))]
@@ -402,8 +376,11 @@ fn start(asked: &mut Asked) -> Result<(), String> {
     let asked = &*asked;
     let serving = serving(asked)?;
     let begun = std::time::Instant::now();
-    let disk = match asked.symbols.is_some() && asked.system.is_none() && !asked.no_disk {
-        true => first_disk(asked.settings.as_deref())?,
+    // A folder with a system is for its kernel alone. An image has all that a disk is made of.
+    let image = (asked.system.as_deref()).filter(|path| cfg!(not(windows)) && path.is_file());
+    let has_disk = asked.system.is_none() || image.is_some();
+    let disk = match asked.symbols.is_some() && has_disk && !asked.no_disk {
+        true => first_disk(image.or(asked.settings.as_deref()))?,
         false => None,
     };
     let ended = starts(asked, &*files, disk.as_ref(), begun, &serving);

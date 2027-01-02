@@ -27,7 +27,7 @@ const LONGEST: u64 = 1 << 30;
 const EACH: usize = 16;
 
 /// What a file is known by.
-type Sum = [u8; 20];
+pub type Sum = [u8; 20];
 
 /// A stretch of the file: where it is, how long it is there and unpacked.
 #[derive(Debug, Clone, Copy)]
@@ -198,6 +198,81 @@ impl<B: Bytes> Installed<B> {
     }
 }
 
+impl<B: Bytes> Installed<B> {
+    /// How long the file is that is known by `sum`.
+    pub fn len(&self, sum: &Sum) -> io::Result<u64> {
+        if *sum == [0; 20] {
+            return Ok(0);
+        }
+        self.files
+            .get(sum)
+            .map(|stored| stored.whole)
+            .ok_or_else(cut)
+    }
+
+    /// Fills `into` with what that file has at `at`. Only the parts of it that have these bytes are read and unpacked, so
+    /// nothing compares them with the sum, which is one of the whole file: that is for whoever looked at the whole image.
+    pub fn read_at(&self, sum: &Sum, at: u64, into: &mut [u8]) -> io::Result<()> {
+        if into.is_empty() {
+            return Ok(());
+        }
+        let stored = self.files.get(sum).ok_or_else(cut)?;
+        let end = at.checked_add(into.len() as u64);
+        let end = end.filter(|end| *end <= stored.whole);
+        let end = end.ok_or(io::ErrorKind::UnexpectedEof)?;
+        if stored.marks & IS_OTHERWISE != 0 || stored.whole > LONGEST {
+            return Err(wrong(
+                "a file in it is packed in a way that is not read here",
+            ));
+        }
+        if stored.marks & IS_PACKED == 0 {
+            return self.bytes.read(stored.at + at, into);
+        }
+        const CHUNK: u64 = lzx::CHUNK as u64;
+        let parts = stored.whole.div_ceil(CHUNK);
+        let list = (parts - 1) * 4;
+        let (first, last) = (at / CHUNK, (end - 1) / CHUNK);
+        // Where the first of them begins and where each ends, behind the list. The first part of all and the end of the
+        // last are not in it.
+        let (from, to) = (first.saturating_sub(1), (last + 1).min(parts - 1));
+        let places = self
+            .bytes
+            .take(stored.at + from * 4, ((to - from) * 4) as usize)?;
+        let whole = stored.len.checked_sub(list).ok_or_else(cut)?;
+        let begins = |part: u64| match part {
+            0 => Some(0),
+            part if part == parts => Some(whole),
+            part => place(&places, ((part - 1 - from) * 4) as usize).map(|at| at as u64),
+        };
+        let (begin, behind) = (begins(first), begins(last + 1));
+        let (begin, behind) = begin.zip(behind).ok_or_else(cut)?;
+        let len = behind.checked_sub(begin).filter(|_| behind <= whole);
+        let len = len.filter(|len| *len <= (last - first + 1) * CHUNK);
+        let packed = (self.bytes).take(stored.at + list + begin, len.ok_or_else(cut)? as usize)?;
+        for index in first..=last {
+            let (one, next) = begins(index).zip(begins(index + 1)).ok_or_else(cut)?;
+            let count = next.checked_sub(one).ok_or_else(cut)? as usize;
+            let from = one.checked_sub(begin).ok_or_else(cut)? as usize;
+            let from = part(&packed, from, count).ok_or_else(cut)?;
+            let starts = index * CHUNK;
+            let len = (stored.whole - starts).min(CHUNK) as usize;
+            let unpacked;
+            let bytes = match from.len() == len {
+                // It could not be made shorter.
+                true => from,
+                false => {
+                    unpacked = lzx::unpack(from, len).ok_or_else(cut)?;
+                    &unpacked
+                }
+            };
+            let (low, high) = (at.max(starts), end.min(starts + len as u64));
+            into[(low - at) as usize..(high - at) as usize]
+                .copy_from_slice(&bytes[(low - starts) as usize..(high - starts) as usize]);
+        }
+        Ok(())
+    }
+}
+
 /// The editions of the list `xml`, whose form is always the same.
 fn editions(xml: &str) -> Vec<Edition> {
     let between = |text: &str, first: &str, last: &str| {
@@ -228,7 +303,95 @@ struct Entry<'a> {
     next: usize,
 }
 
+/// A file or a folder of a system, as the tree tells of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Told {
+    /// The folder that it is in, by its place among all that are told of.
+    pub folder: usize,
+    pub name: String,
+    pub is_folder: bool,
+    /// What Windows calls its attributes.
+    pub attributes: u32,
+    /// Which one of [`Tree::rights`] it has.
+    pub rights: Option<u32>,
+    /// When it was made, last read and last written.
+    pub times: [u64; 3],
+    pub sum: Sum,
+    /// What the other names of the same file have as well. 0 for one with a single name.
+    pub link: u64,
+}
+
 impl Tree {
+    /// Who may do what: the descriptors of Windows, each in one piece.
+    pub fn rights(&self) -> io::Result<Vec<Vec<u8>>> {
+        let all = || {
+            let (len, count) = (place(&self.0, 0)?, place(&self.0, 4)?);
+            let lens = part(&self.0, 8, count.checked_mul(8)?)?;
+            let mut at = 8 + lens.len();
+            let mut all = Vec::with_capacity(count);
+            for one in lens.chunks_exact(8) {
+                let one = usize::try_from(u64_at(one, 0)?).ok()?;
+                all.push(part(&self.0, at, one)?.to_vec());
+                at += one;
+            }
+            (at <= len.max(8)).then_some(all)
+        };
+        all().ok_or_else(cut)
+    }
+
+    /// Everything that the system has, each folder before what is in it. The first is the top folder, which has no name.
+    pub fn all(&self) -> io::Result<Vec<Told>> {
+        /// The shortest entry there is. No tree has more of them than it has room for.
+        const SHORTEST: usize = 104;
+        let all = || {
+            let root = place(&self.0, 0)?.max(8).next_multiple_of(8);
+            let (top, below) = self.told(root, 0)??;
+            let mut all = vec![top];
+            let mut waiting = vec![(0, below)];
+            while let Some((folder, mut at)) = waiting.pop() {
+                // An empty folder has no list.
+                while at != 0 {
+                    let Some((told, below)) = self.told(at, folder)? else {
+                        break;
+                    };
+                    at = self.entry(at)??.next;
+                    if told.is_folder {
+                        waiting.push((all.len(), below));
+                    }
+                    all.push(told);
+                    if all.len() > self.0.len() / SHORTEST {
+                        // A list that leads back to itself.
+                        return None;
+                    }
+                }
+            }
+            Some(all)
+        };
+        all().ok_or_else(cut)
+    }
+
+    /// The entry at `at`, and where the list of what is in it begins. `None` inside is the end of a folder.
+    fn told(&self, at: usize, folder: usize) -> Option<Option<(Told, usize)>> {
+        let Some(entry) = self.entry(at)? else {
+            return Some(None);
+        };
+        let own = &self.0[at..];
+        let times = [40, 48, 56].map(|at| u64_at(own, at).unwrap_or(0));
+        // All ones is none.
+        let rights = u32_at(own, 12)?;
+        let told = Told {
+            folder,
+            name: wide(entry.name),
+            is_folder: entry.is_folder,
+            attributes: u32_at(own, 8)?,
+            rights: (rights != u32::MAX).then_some(rights),
+            times,
+            sum: entry.sum,
+            link: u64_at(own, 88)?,
+        };
+        Some(Some((told, entry.below)))
+    }
+
     /// The entry at `at`. `None` inside is the end of a folder.
     fn entry(&self, at: usize) -> Option<Option<Entry<'_>>> {
         const FOLDER: u32 = 0x10;

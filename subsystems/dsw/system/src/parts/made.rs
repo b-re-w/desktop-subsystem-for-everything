@@ -398,10 +398,20 @@ pub(crate) fn alone(path: &Path, says: &(dyn Fn(&str) + Sync)) -> io::Result<fs:
     Ok(file)
 }
 
-/// Only a Windows computer has parts to make them of.
-#[cfg(not(windows))]
-fn alone(path: &Path, _: &(dyn Fn(&str) + Sync)) -> io::Result<fs::File> {
-    fs::File::create(path)
+#[cfg(unix)]
+pub(crate) fn alone(path: &Path, says: &(dyn Fn(&str) + Sync)) -> io::Result<fs::File> {
+    use std::os::fd::AsRawFd;
+    let file = fs::File::create(path)?;
+    // SAFETY: the file is open.
+    let lock = |how| match unsafe { libc::flock(file.as_raw_fd(), how) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    };
+    if lock(libc::LOCK_EX | libc::LOCK_NB).is_err() {
+        says("another program is making what a new system begins with: waiting for it");
+        lock(libc::LOCK_EX)?;
+    }
+    Ok(file)
 }
 
 /// Writes beside `path` first, so that nobody ever reads a half.

@@ -148,6 +148,23 @@ impl<B: Bytes> System<B> {
     }
 }
 
+impl<B: Bytes> System<B> {
+    /// Everything that it has, and who may do what with it ([`wim::Told::rights`]).
+    pub fn all(&self) -> io::Result<(Vec<wim::Told>, Vec<Vec<u8>>)> {
+        Ok((self.tree.all()?, self.tree.rights()?))
+    }
+
+    /// How long the file is that is known by `sum`.
+    pub fn len_of(&self, sum: &wim::Sum) -> io::Result<u64> {
+        self.image.0.len(sum)
+    }
+
+    /// Fills `into` with what that file has at `at` ([`wim::Installed::read_at`]).
+    pub fn read_at(&self, sum: &wim::Sum, at: u64, into: &mut [u8]) -> io::Result<()> {
+        self.image.0.read_at(sum, at, into)
+    }
+}
+
 #[cfg(test)]
 impl<B: Bytes> System<B> {
     /// The names of what is in the folder at `path`.
@@ -276,6 +293,46 @@ mod tests {
     }
 
     #[test]
+    fn w_fr4_any_stretch_of_a_file_is_read_out_of_an_image() {
+        let mut long = made::long().repeat(5);
+        // A part that cannot be made shorter: numbers of no order.
+        let mut word = 1u32;
+        for byte in &mut long[lzx::CHUNK..2 * lzx::CHUNK] {
+            word = word.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            *byte = (word >> 24) as u8;
+        }
+        let files = vec![
+            ("Windows/long", long.clone()),
+            ("Windows/one", b"one".to_vec()),
+        ];
+        let image = Image::of(made::image(&[("Core", files)])).unwrap();
+        let system = image.system("Core").unwrap();
+        let (all, _) = system.all().unwrap();
+        let sum = |name: &str| all.iter().find(|one| one.name == name).unwrap().sum;
+        let (one, sum) = (sum("one"), sum("long"));
+        assert_eq!(system.len_of(&sum).unwrap(), long.len() as u64);
+        let part = lzx::CHUNK;
+        for (at, len) in [
+            (0, 1),
+            (0, long.len()),
+            (part - 1, 2),
+            (part, part),
+            (part + 7, 2 * part),
+            (long.len() - 3, 3),
+            (5, 0),
+        ] {
+            let mut into = vec![0; len];
+            system.read_at(&sum, at as u64, &mut into).unwrap();
+            assert!(into == long[at..at + len], "{len} bytes at {at}");
+        }
+        let mut into = [0; 2];
+        system.read_at(&one, 1, &mut into).unwrap();
+        assert_eq!(&into, b"ne");
+        assert!(system.read_at(&one, 2, &mut into).is_err());
+        assert!(system.read_at(&sum, u64::MAX, &mut into).is_err());
+    }
+
+    #[test]
     fn w_fr4_a_file_is_read_out_of_an_image_by_its_own_stretch_alone() {
         use std::cell::RefCell;
         use std::rc::Rc;
@@ -300,6 +357,10 @@ mod tests {
         let whole = image();
         let read = |image: Vec<u8>| -> io::Result<()> {
             let system = Image::of(image)?.system("Professional")?;
+            for one in system.all()?.0.iter().filter(|one| !one.is_folder) {
+                let len = system.len_of(&one.sum)?.min(100_000);
+                system.read_at(&one.sum, 0, &mut vec![0; len as usize])?;
+            }
             system.read("ntoskrnl.exe").map(drop)
         };
         assert!(read(whole.clone()).is_ok());

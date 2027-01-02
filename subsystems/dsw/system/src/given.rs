@@ -93,26 +93,7 @@ impl Source for New {
             let file = fs::File::open(image).map_err(failed)?;
             state += &crate::identity::of(&file).map_err(failed)?;
         }
-        // Another driver is another file on the disk.
-        for (name, driver) in [("screen", SCREEN), ("input", INPUT)] {
-            let sum = Sha256::digest(driver);
-            let sum = sum.iter().take(8).map(|byte| format!("{byte:02x}"));
-            state += &format!("-{name}-{}", sum.collect::<String>());
-        }
-        if has_service() {
-            let both = Sha256::new()
-                .chain_update(SERVICE)
-                .chain_update(AGENT)
-                .chain_update(TEXT)
-                .chain_update(TEXT_32)
-                .chain_update(PROBE);
-            let sum = both.finalize();
-            let sum = sum.iter().take(8).map(|byte| format!("{byte:02x}"));
-            state += &format!("-windows-{}", sum.collect::<String>());
-        }
-        for (word, _) in traces() {
-            state += &format!("-{word}");
-        }
+        state += &own_state();
         Ok(state.replace(char::is_whitespace, "-"))
     }
 
@@ -125,34 +106,96 @@ impl Source for New {
             }
             None => settings(&self.made, says)?,
         };
-        for (path, driver) in [(dsw_nt::screen::PATH, SCREEN), (dsw_nt::input::PATH, INPUT)] {
-            if !driver.is_empty() {
-                files.push((format!(r"Windows\{path}"), driver.to_vec()));
-            }
-        }
-        if has_service() {
-            for (path, program) in [(news::PATH, SERVICE), (news::AGENT_PATH, AGENT)] {
-                files.push((format!(r"Windows\{path}"), program.to_vec()));
-            }
-            for (path, library) in [(news::TEXT_PATH, TEXT), (news::TEXT_32_PATH, TEXT_32)] {
-                if !library.is_empty() {
-                    files.push((format!(r"Windows\{path}"), library.to_vec()));
-                }
-            }
-            if !PROBE.is_empty() {
-                let path = format!(r"Windows\{}", news::PROBE_PATH);
-                files.push((path, PROBE.to_vec()));
-            }
-        }
-        let first = (dsw_nt::disk::FIRST_FILE, dsw_nt::disk::first_file());
-        files.push((first.0.to_owned(), first.1));
-        let system = files.iter_mut().find(|(path, _)| path == SYSTEM);
-        if let Some((_, system)) = system {
-            for (_, trace) in traces() {
-                *system = traced(system, &trace)?;
-            }
-        }
+        add_own(&mut files)?;
         Ok(Given { places, files })
+    }
+}
+
+/// What tells the files of this project's own from those of another version of it.
+fn own_state() -> String {
+    let mut state = String::new();
+    // Another driver is another file on the disk.
+    for (name, driver) in [("screen", SCREEN), ("input", INPUT)] {
+        let sum = Sha256::digest(driver);
+        let sum = sum.iter().take(8).map(|byte| format!("{byte:02x}"));
+        state += &format!("-{name}-{}", sum.collect::<String>());
+    }
+    if has_service() {
+        let both = Sha256::new()
+            .chain_update(SERVICE)
+            .chain_update(AGENT)
+            .chain_update(TEXT)
+            .chain_update(TEXT_32)
+            .chain_update(PROBE);
+        let sum = both.finalize();
+        let sum = sum.iter().take(8).map(|byte| format!("{byte:02x}"));
+        state += &format!("-windows-{}", sum.collect::<String>());
+    }
+    for (word, _) in traces() {
+        state += &format!("-{word}");
+    }
+    state
+}
+
+/// Adds the files of this project's own: its drivers, its service, and what the first start does.
+fn add_own(files: &mut Vec<(String, Vec<u8>)>) -> Result<(), String> {
+    for (path, driver) in [(dsw_nt::screen::PATH, SCREEN), (dsw_nt::input::PATH, INPUT)] {
+        if !driver.is_empty() {
+            files.push((format!(r"Windows\{path}"), driver.to_vec()));
+        }
+    }
+    if has_service() {
+        for (path, program) in [(news::PATH, SERVICE), (news::AGENT_PATH, AGENT)] {
+            files.push((format!(r"Windows\{path}"), program.to_vec()));
+        }
+        for (path, library) in [(news::TEXT_PATH, TEXT), (news::TEXT_32_PATH, TEXT_32)] {
+            if !library.is_empty() {
+                files.push((format!(r"Windows\{path}"), library.to_vec()));
+            }
+        }
+        if !PROBE.is_empty() {
+            let path = format!(r"Windows\{}", news::PROBE_PATH);
+            files.push((path, PROBE.to_vec()));
+        }
+    }
+    let first = (dsw_nt::disk::FIRST_FILE, dsw_nt::disk::first_file());
+    files.push((first.0.to_owned(), first.1));
+    let system = files.iter_mut().find(|(path, _)| path == SYSTEM);
+    if let Some((_, system)) = system {
+        for (_, trace) in traces() {
+            *system = traced(system, &trace)?;
+        }
+    }
+    Ok(())
+}
+
+/// What a guest whose system is in an image begins with beside the files of that.
+pub struct OfImage;
+
+impl OfImage {
+    pub fn state() -> String {
+        own_state()
+    }
+
+    /// The files, for the system `files` of the image.
+    pub fn files(files: &dyn Files, says: Says<'_>) -> Result<Vec<(String, Vec<u8>)>, String> {
+        let mut files = settings(&OnTheGuestsDisk(files), says)?;
+        add_own(&mut files)?;
+        Ok(files)
+    }
+}
+
+/// The settings of an image, which name files on a disk of its maker's.
+struct OnTheGuestsDisk<'a>(&'a dyn Files);
+
+impl Files for OnTheGuestsDisk<'_> {
+    fn file(&self, name: &str) -> Option<Vec<u8>> {
+        let mut file = self.0.file(name)?;
+        if let Err(why) = dsw_nt::disk::on_the_guests_disk(&mut file) {
+            eprintln!("the settings {name} of the image: {why}");
+            return None;
+        }
+        Some(file)
     }
 }
 
@@ -164,11 +207,7 @@ struct WithOwnParts<'a>(&'a dyn Files, &'a dyn Files);
 
 impl Files for WithOwnParts<'_> {
     fn file(&self, name: &str) -> Option<Vec<u8>> {
-        let mut file = self.0.file(name)?;
-        if let Err(why) = dsw_nt::disk::on_the_guests_disk(&mut file) {
-            eprintln!("the settings {name} of the image: {why}");
-            return None;
-        }
+        let file = OnTheGuestsDisk(self.0).file(name)?;
         let done = match name {
             "system" => dsw_nt::disk::with_drivers_of(&file, &self.1.file(name)?),
             "software" => dsw_nt::disk::with_versions_of(&file, &self.1.file(name)?, WINNERS),
@@ -209,10 +248,16 @@ fn settings(files: &dyn Files, says: Says<'_>) -> Result<Vec<(String, Vec<u8>)>,
     Ok(all)
 }
 
+/// Where the guest's `path` is below `folder` on this computer.
+pub(crate) fn below(folder: &Path, path: &str) -> PathBuf {
+    path.split('\\')
+        .fold(folder.to_owned(), |folder, name| folder.join(name))
+}
+
 /// Writes the files below `folder`, each where the guest has it.
 pub fn put(files: &[(String, Vec<u8>)], folder: &Path) -> io::Result<()> {
     for (path, bytes) in files {
-        let path = folder.join(path);
+        let path = below(folder, path);
         path.parent().map_or(Ok(()), fs::create_dir_all)?;
         fs::write(path, bytes)?;
     }
@@ -385,8 +430,8 @@ pub fn add(tree: &mut Tree, given: &Given, folder: &Path) -> Result<(), String> 
             "" => TOP,
             above => adds.folder(above, 0, None)?,
         };
-        let failed = |why: io::Error| format!("{}: {why}", folder.join(path).display());
-        let written = fs::metadata(folder.join(path)).and_then(|it| it.modified());
+        let failed = |why: io::Error| format!("{}: {why}", below(folder, path).display());
+        let written = fs::metadata(below(folder, path)).and_then(|it| it.modified());
         let times = time(written.map_err(failed)?);
         let rights = adds.rights(above, None, false)?;
         let which = adds.tree.nodes.len() as Which;
@@ -418,8 +463,11 @@ fn time(it: std::time::SystemTime) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
     use crate::parts::places::Own;
 
+    /// Only Windows reads what rights are in words.
+    #[cfg(windows)]
     #[test]
     fn w_fr8_a_disk_gets_the_folders_and_the_settings_of_a_new_system() {
         let own = rights("O:SYG:SYD:P(A;OICI;FA;;;SY)").unwrap().unwrap();

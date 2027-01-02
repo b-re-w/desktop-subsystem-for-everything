@@ -544,6 +544,7 @@ dependencies = [
  "dsx-base",
  "dsx-files",
  "dsx-memory",
+ "libc",
  "roxmltree",
  "sha1",
  "sha2 0.11.3",

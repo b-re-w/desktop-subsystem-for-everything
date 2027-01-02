@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use sha1::{Digest, Sha1};
 
-use super::lzx::{tests::pack, CHUNK};
+use super::lzx::{tests::pack, unpack, CHUNK};
 use super::wim::TEST_MARKS;
 
 const SECTOR: usize = 2048;
@@ -12,6 +12,16 @@ const SECTOR: usize = 2048;
 const FIRST: usize = 300;
 
 type Files = Vec<(&'static str, Vec<u8>)>;
+
+/// A file of large letters that has each letter be its own (`l_intl.nls`).
+pub fn letters() -> Vec<u8> {
+    // Three steps that all lead on to the same place, and nothing that is added there.
+    let mut table = vec![256u16; 256];
+    table.extend([272; 16]);
+    table.extend([0; 16]);
+    let file = [1, table.len() as u16 + 1].into_iter().chain(table);
+    file.flat_map(u16::to_le_bytes).collect()
+}
 
 /// A file of more than one part, of which each can be packed.
 pub fn long() -> Vec<u8> {
@@ -108,7 +118,9 @@ fn packed(bytes: &[u8]) -> Vec<u8> {
             places.extend((parts.len() as u32).to_le_bytes());
         }
         let packed = pack(part);
-        parts.extend_from_slice(if packed.len() < part.len() {
+        // What looks like a call in a program is packed otherwise, which the packer of the tests does not do.
+        let is_whole = unpack(&packed, part.len()).as_deref() == Some(part);
+        parts.extend_from_slice(if packed.len() < part.len() && is_whole {
             &packed
         } else {
             part

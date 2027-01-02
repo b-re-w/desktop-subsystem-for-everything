@@ -13,7 +13,9 @@
 //! - [`kept`]: which image the user gave.
 //! - `signed` (Windows): whether the system's maker signed a program of this computer's system.
 //! - `disk` (Windows): the guest's disk, which is made of this computer's system once and looked after since.
-//! - `given` (Windows): what that disk has beside this computer's files: the folders and the settings of a new system.
+//! - [`from_image`]: the guest's disk, made of the files of an image, which stay in there.
+//! - [`first`]: either of these while a guest has it, with what the guest wrote.
+//! - [`given`]: what a disk has beside the files of its system: the folders and the settings of a new system.
 //! - `journal` (Windows): what changed on a disk of the host.
 //! - `listed` (Windows): the files of this computer's system for the guest's disk, where they are.
 //! - [`checked`]: which of them were found to be the maker's before.
@@ -24,9 +26,9 @@ pub mod checked;
 #[cfg(windows)]
 #[path = "disk.mingw.rs"]
 pub mod disk;
+pub mod first;
 pub mod folder;
-#[cfg(windows)]
-#[path = "given.mingw.rs"]
+pub mod from_image;
 pub mod given;
 #[cfg(windows)]
 #[path = "here.mingw.rs"]
@@ -51,6 +53,9 @@ pub mod source;
 pub mod sums;
 #[cfg(windows)]
 #[path = "zone.mingw.rs"]
+pub mod zone;
+#[cfg(unix)]
+#[path = "zone.posix.rs"]
 pub mod zone;
 
 use std::path::{Path, PathBuf};
@@ -172,7 +177,6 @@ fn disk(
 }
 
 /// The settings of a new system, out of the image at `image`.
-#[cfg(windows)]
 fn settings_of(image: &Path) -> Result<Box<dyn Files>, String> {
     in_image(image::Image::open(image), image, kept::EDITION, false).map(|(files, _)| files)
 }
@@ -207,6 +211,25 @@ pub fn first_disk(
         } => disk(folder, release, edition, image)?.first(says).map(Some),
         source::Source::Image { .. } => Ok(None),
     }
+}
+
+/// The disk that a guest starts from on a computer without a Windows of its own, which gets ready meanwhile: that of the image
+/// at `image`, or of the one that the user gave.
+#[cfg(not(windows))]
+pub fn first_disk(
+    image: Option<&Path>,
+    says: impl Fn(&str) + Send + Sync + 'static,
+) -> Result<Option<first::First<from_image::Held>>, String> {
+    let folder = kept::folder()?;
+    let (image, edition) = match image {
+        Some(image) => (image.to_owned(), kept::EDITION.to_owned()),
+        None => match kept::Kept::read(&folder)? {
+            Some(kept) => (kept.image, kept.edition),
+            None => return Ok(None),
+        },
+    };
+    let disk = from_image::Disk::new(image, edition, folder.join("disk-of-image"));
+    disk.first(says).map(Some)
 }
 
 /// Makes ahead what a guest's first start would wait for. `says` is told what goes on, a line at a time. Whether there
