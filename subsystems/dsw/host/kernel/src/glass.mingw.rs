@@ -74,6 +74,11 @@ impl Glass {
         Ok(())
     }
 
+    /// Whether the screen is looked at now.
+    pub fn is_there(&self) -> bool {
+        self.state().memory.is_some()
+    }
+
     /// New points, from `left` on in the line `line`.
     pub fn points(&self, left: u32, line: u32, points: &[u8]) {
         let (width, height) = self.size;
@@ -155,7 +160,9 @@ mod tests {
         glass.points(3, 4, &[1; 8]);
         glass.whole();
         assert!(glass.lent().is_none() && glass.state().new.is_none());
+        assert!(!glass.is_there());
         glass.is_wanted(true).unwrap();
+        assert!(glass.is_there());
         glass.points(3, 4, &[1; 8]);
         glass.points(1, 9, &[2; 4]);
         // Behind the end of a line, and below the last.

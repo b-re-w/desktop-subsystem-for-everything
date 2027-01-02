@@ -18,7 +18,7 @@ struct Shown {
     /// Blue, green, red and nothing, line after line.
     points: Vec<u8>,
     is_shown: bool,
-    /// How many whole pictures came, and how many bytes in all.
+    /// How many whole pictures came, and how many bytes of them while somebody looked.
     pictures: u64,
     bytes: u64,
     /// What the driver told of itself, and how often each.
@@ -59,6 +59,14 @@ impl Screen for Picture {
 
     fn shown(&self, is_shown: bool) {
         self.shown.borrow_mut().is_shown = is_shown;
+    }
+
+    fn is_looked_at(&self) -> bool {
+        #[cfg(windows)]
+        if self.glass.as_ref().is_some_and(|glass| glass.is_there()) {
+            return true;
+        }
+        self.is_wanted
     }
 
     fn points(&self, left: u32, line: u32, points: &[u8]) {
@@ -133,7 +141,7 @@ impl Picture {
         {
             let shown = self.shown.borrow();
             println!(
-                "{} pictures of {} by {} points came, {} KiB in all{}",
+                "{} pictures of {} by {} points came, {} KiB of them looked at{}",
                 shown.pictures,
                 shown.width,
                 shown.height,
@@ -189,5 +197,8 @@ mod tests {
         // When it shows nothing any more, the last one is still there.
         picture.mode(0, 0);
         assert_eq!(picture.image().unwrap(), image);
+        // Nobody reads what nobody wants to see.
+        assert!(picture.is_looked_at());
+        assert!(!Picture::new(SIZE, false).is_looked_at());
     }
 }

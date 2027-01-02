@@ -38,6 +38,8 @@ fn w_fr1_the_program_starts_the_kernel_of_an_installed_system() {
     // The kernel found all that it was handed, or it would say the number of what it did not.
     assert!(out.contains("returned 0x64\n"), "{out}\n{wrong}");
     assert!(ran.status.success(), "{wrong}");
+    // Two of them are that port which no device is at, and the one that ends it.
+    assert!(out.contains(" 2 for a port"), "{out}");
 
     let ran = kernel(&system, &["--call", "hal.dll", "Twice", "21"]);
     let (out, wrong) = said(&ran);

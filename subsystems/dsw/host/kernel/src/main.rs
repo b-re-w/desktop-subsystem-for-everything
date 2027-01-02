@@ -736,6 +736,12 @@ fn run(
     println!("{}", input.tells());
     println!("the unit for the interrupts of devices:");
     ran.unit.iter().for_each(|told| println!("  {told}"));
+    let counts = &ran.counts;
+    println!(
+        "its processor left the compartment {} times for memory, {} for a port, {} for a register, {} to ask what it is and \
+         {} for a fault",
+        counts.memory, counts.ports, counts.registers, counts.cpuid, counts.faults
+    );
     // Without a disk there is nobody who would tell of a picture.
     if disk.is_some() {
         picture.tell(asked.picture.as_deref());

@@ -69,7 +69,11 @@ pub trait Screen {
     /// Whether the picture is to be seen.
     fn shown(&self, is_shown: bool);
 
-    /// New points, from `left` on in the line `line`.
+    /// Whether anybody looks at the points that come now. Those that nobody does are not read from the guest, which waits
+    /// for that.
+    fn is_looked_at(&self) -> bool;
+
+    /// New points, from `left` on in the line `line`, while somebody looks at them.
     fn points(&self, left: u32, line: u32, points: &[u8]);
 
     /// With what came until now the picture is whole.
@@ -156,6 +160,7 @@ fn parts(
     let word = |at: usize| u32::from_le_bytes([told[at], told[at + 1], told[at + 2], told[at + 3]]);
     let picture = u64::from(word(0)) | u64::from(word(4)) << 32;
     let (pitch, count) = (word(8), word(12) as usize);
+    let is_looked_at = screen.is_looked_at();
     let mut line = Vec::new();
     for index in 0..count.min(MOST) {
         let side = |which: usize| word(16 + index * 16 + which * 4);
@@ -165,6 +170,9 @@ fn parts(
             return Err(format!(
                 "the screen's driver tells of points from {left}, {top} to {right}, {bottom} in lines of {pitch} bytes"
             ));
+        }
+        if !is_looked_at {
+            continue;
         }
         line.resize((right - left) as usize * POINT, 0);
         for down in top..bottom {
@@ -254,10 +262,10 @@ mod tests {
     use crate::hive::Hive;
     use crate::space::{Holds, Space, KERNEL};
     use dsx_memory::{Access, PAGE};
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
 
     #[derive(Default)]
-    struct Told(RefCell<Vec<String>>);
+    struct Told(RefCell<Vec<String>>, Cell<bool>);
 
     impl Screen for Told {
         fn size(&self) -> (u32, u32) {
@@ -271,6 +279,10 @@ mod tests {
 
         fn shown(&self, is_shown: bool) {
             self.0.borrow_mut().push(format!("shown {is_shown}"));
+        }
+
+        fn is_looked_at(&self) -> bool {
+            self.1.get()
         }
 
         fn points(&self, left: u32, line: u32, points: &[u8]) {
@@ -311,6 +323,15 @@ mod tests {
         let screen = Told::default();
         let ask = |given: [u64; 4]| answer(&screen, &memory, tables, given);
         let given = [PARTS, 1, TOLD as u64, KERNEL + told_at];
+        // Until somebody looks, the guest goes on with no more than the word of it, even where no points are.
+        assert_eq!(ask(given), (0, None));
+        assert_eq!(screen.0.take(), ["whole"]);
+        space.put(told_at, &[1; 8]).unwrap();
+        assert_eq!(ask(given), (0, None));
+        screen.1.set(true);
+        assert_eq!(ask(given).0, WRONG);
+        space.put(told_at, &told).unwrap();
+        screen.0.take();
         assert_eq!(ask(given), (0, None));
         let point = |number: u8| [number, 0, 0, 0];
         let two = |first: u8| [point(first), point(first + 1)].concat();
