@@ -14,8 +14,8 @@ pub mod falls;
 pub mod frame;
 pub mod pipe;
 #[cfg(windows)]
-#[path = "printed.mingw.rs"]
-pub mod printed;
+#[path = "placed.mingw.rs"]
+pub mod placed;
 pub mod queue;
 pub mod scale;
 pub mod seen;

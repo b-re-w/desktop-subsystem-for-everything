@@ -2,8 +2,8 @@
 //! there. A new picture is put there only once the host has read the last one, and until then Windows keeps what is new:
 //! nothing is drawn or copied that nobody would see.
 //!
-//! Where Windows captures no windows, it prints them ([`dsw_guest_windows::printed`]). The host says that it has read a printed picture
-//! only once it sees something new where the window is, and that is when the next one is printed.
+//! Without a processor for graphics Windows captures none: it refuses, or its service for that ends each time. Then the host
+//! has the windows from the screen, and asks the agent before each time where the window is.
 
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -11,8 +11,6 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::null;
 
 use dsw_guest_picture::{has_processor, Capture, Drawer, Picture};
-use dsw_guest_windows::frame::{differs, PRINTED};
-use dsw_guest_windows::printed::{Image, Printer, Prints};
 use dsw_guest_windows::seen::Handle;
 use dsx_guest_windows::types::envelope::Body;
 use dsx_guest_windows::types::{GuestSays, LentBuffer, LentBufferGone, MemoryFrame, MemoryLayer};
@@ -23,7 +21,6 @@ use windows_sys::Win32::System::Memory::{
     CreateFileMappingW, MapViewOfFile, UnmapViewOfFile, FILE_MAP_WRITE, MEMORY_MAPPED_VIEW_ADDRESS,
     PAGE_READWRITE,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW, GWL_STYLE, WS_CAPTION};
 
 const PAGE: usize = 4096;
 /// Blue, green, red and how much it covers, as the names of such forms go.
@@ -111,13 +108,6 @@ impl Buffer {
     }
 }
 
-/// Whether the window has a title bar. Those without, such as menus, Windows captures never.
-fn has_title(handle: Handle) -> bool {
-    // SAFETY: only a question about a window, which may be gone.
-    let style = unsafe { GetWindowLongPtrW(handle as _, GWL_STYLE) } as u32;
-    style & WS_CAPTION == WS_CAPTION
-}
-
 impl Drop for Buffer {
     fn drop(&mut self) {
         // SAFETY: the view that was made for this one.
@@ -129,16 +119,9 @@ impl Drop for Buffer {
     }
 }
 
-/// Where the pictures of a window come from.
-enum Source {
-    Captured(Capture),
-    /// With the last one, by which what is new of the next is found.
-    Printed(Prints, Vec<u8>),
-}
-
 struct Shown {
     id: i32,
-    source: Source,
+    capture: Capture,
     buffer: Option<Buffer>,
     /// How many frames were told of.
     frame: u64,
@@ -153,7 +136,6 @@ struct Shown {
 pub struct Pictures<F> {
     heard: F,
     drawer: Option<Drawer>,
-    printer: Option<Printer>,
     /// Whether Windows captures windows here. Nobody knows before the first.
     captures: Option<bool>,
     shown: HashMap<Handle, Shown>,
@@ -173,7 +155,6 @@ impl<F: Fn(Handle) + Clone + Send + 'static> Pictures<F> {
         Pictures {
             heard,
             drawer: None,
-            printer: None,
             captures: None,
             shown: HashMap::new(),
             last_image: 0,
@@ -209,23 +190,18 @@ impl<F: Fn(Handle) + Clone + Send + 'static> Pictures<F> {
         });
         self.without.retain(|handle| windows.contains_key(handle));
         for (handle, id) in windows {
-            if let Some(shown) = self.shown.get(&handle) {
-                // There was nothing to print yet.
-                if let (Source::Printed(prints, _), None, Some(printer)) =
-                    (&shown.source, &shown.buffer, &self.printer)
-                {
-                    printer.ask(prints);
-                }
+            if self.shown.contains_key(&handle) || self.without.contains(&handle) {
                 continue;
             }
-            if self.without.contains(&handle) {
+            if !*self.captures.get_or_insert_with(has_processor) {
+                self.without.insert(handle);
                 continue;
             }
-            match self.source(handle) {
-                Ok(source) => {
+            match self.begin(handle) {
+                Ok(capture) => {
                     let shown = Shown {
                         id,
-                        source,
+                        capture,
                         buffer: None,
                         frame: 0,
                         is_read: false,
@@ -242,34 +218,14 @@ impl<F: Fn(Handle) + Clone + Send + 'static> Pictures<F> {
         }
         if self.shown.is_empty() {
             // Nothing that draws is kept for no window.
-            (self.drawer, self.printer) = (None, None);
+            self.drawer = None;
         }
         news
     }
 
-    /// What has the pictures of a window.
-    fn source(&mut self, handle: Handle) -> Result<Source, String> {
-        let captures = *self.captures.get_or_insert_with(has_processor);
-        let why = match captures {
-            true => match self.begin(handle) {
-                Ok(capture) => return Ok(Source::Captured(capture)),
-                Err(why) => why.to_string(),
-            },
-            false => "Windows captures none here".to_owned(),
-        };
-        if !has_title(handle) {
-            return Err(why);
-        }
-        // What refuses one window of an app refuses them all, and its service ends each time.
-        self.captures = Some(false);
-        if self.printer.is_none() {
-            let printer = Printer::new(self.heard.clone()).map_err(|why| why.to_string())?;
-            self.printer = Some(printer);
-        }
-        let printer = self.printer.as_ref().ok_or(why)?;
-        let prints = printer.of(handle);
-        printer.ask(&prints);
-        Ok(Source::Printed(prints, Vec::new()))
+    /// Whether the window has a picture of its own here.
+    pub fn has(&self, handle: Handle) -> bool {
+        self.shown.contains_key(&handle)
     }
 
     fn begin(&mut self, handle: Handle) -> windows::core::Result<Capture> {
@@ -286,28 +242,7 @@ impl<F: Fn(Handle) + Clone + Send + 'static> Pictures<F> {
     /// There is a newer picture of the window.
     pub fn newer(&mut self, handle: Handle) -> Vec<Body> {
         let mut news = Vec::new();
-        let Some(shown) = self.shown.get_mut(&handle) else {
-            return news;
-        };
-        if let Source::Printed(prints, last) = &mut shown.source {
-            let Some(image) = prints.take() else {
-                return news;
-            };
-            let what = (&mut shown.buffer, &mut self.last_image, last);
-            match put_printed(image, what, std::mem::take(&mut shown.is_all)) {
-                Ok(None) => {}
-                Ok(Some((gone_or_lent, mut frame))) => {
-                    news.extend(gone_or_lent);
-                    shown.frame += 1;
-                    frame.display_id = shown.id as u32;
-                    frame.frame = shown.frame;
-                    news.push(Body::MemoryFrame(frame));
-                }
-                Err(why) => self.why(&format!("no memory for a picture: {why}"), &mut news),
-            }
-            return news;
-        }
-        let (Source::Captured(capture), Some(drawer)) = (&mut shown.source, &self.drawer) else {
+        let (Some(shown), Some(drawer)) = (self.shown.get_mut(&handle), &self.drawer) else {
             return news;
         };
         if shown.is_read {
@@ -317,7 +252,7 @@ impl<F: Fn(Handle) + Clone + Send + 'static> Pictures<F> {
         let last_image = &mut self.last_image;
         let (buffer, is_all) = (&mut shown.buffer, std::mem::take(&mut shown.is_all));
         let mut put = Ok(None);
-        let taken = capture.take(drawer, |picture| {
+        let taken = shown.capture.take(drawer, |picture| {
             let size = (picture.width, picture.height);
             let mut is_all = is_all;
             if buffer.as_ref().is_none_or(|buffer| buffer.size != size) {
@@ -380,11 +315,7 @@ impl<F: Fn(Handle) + Clone + Send + 'static> Pictures<F> {
             (Err(why), _) => {
                 // What draws is another one from here on, as after the display was set up anew.
                 let shown = std::mem::take(&mut self.shown);
-                let (broken, printed): (HashMap<_, _>, HashMap<_, _>) = shown
-                    .into_iter()
-                    .partition(|(_, one)| matches!(one.source, Source::Captured(_)));
-                self.shown = printed;
-                let buffers = broken.into_values().filter_map(|shown| shown.buffer);
+                let buffers = shown.into_values().filter_map(|shown| shown.buffer);
                 news.extend(buffers.map(|buffer| gone(&buffer)));
                 self.drawer = None;
                 self.is_to_begin = !std::mem::replace(&mut self.has_broken, true);
@@ -410,14 +341,11 @@ impl<F: Fn(Handle) + Clone + Send + 'static> Pictures<F> {
             return Vec::new();
         };
         let handle = *handle;
-        shown.is_read = false;
-        if let Source::Printed(prints, _) = &shown.source {
-            shown.is_all |= is_all;
-            if let Some(printer) = &self.printer {
-                printer.ask(prints);
-            }
+        if is_all && shown.frame == 0 {
+            // The first is whole, and comes by itself.
             return Vec::new();
         }
+        shown.is_read = false;
         if is_all {
             // What the host had is gone with its memory, and Windows gives a picture only when something is new. A capture
             // that begins anew gives all.
@@ -446,82 +374,6 @@ impl<F: Fn(Handle) + Clone + Send + 'static> Pictures<F> {
         windows.insert(handle, id);
         self.of(windows)
     }
-}
-
-type Printed = (Vec<Body>, MemoryFrame);
-
-/// Puts the printed `image` into the memory of its window, with what the host is to hear of that memory before the frame.
-/// There is a frame even where nothing is new, or nothing was printed: with it the host knows that it is its turn again.
-fn put_printed(
-    image: Option<Image>,
-    (buffer, last_image, last): (&mut Option<Buffer>, &mut u32, &mut Vec<u8>),
-    is_all: bool,
-) -> io::Result<Option<Printed>> {
-    let mut news = Vec::new();
-    let mut new = None;
-    if let Some(image) = image {
-        let is_other = buffer.as_ref().is_none_or(|one| one.size != image.size);
-        if is_other || is_all {
-            news.extend(buffer.take().map(|one| gone(&one)));
-            last.clear();
-            *last_image += 1;
-            news.push(buffer.insert(Buffer::new(*last_image, image.size)?).told());
-        }
-        let (width, height) = image.size;
-        new = match last.is_empty() {
-            true => Some([0, 0, width as i32, height as i32]),
-            false => differs(last, &image.bytes, image.size),
-        };
-        if let (Some([left, top, right, bottom]), Some(buffer)) = (new, &mut *buffer) {
-            let part = windows::Win32::Foundation::RECT {
-                left,
-                top,
-                right,
-                bottom,
-            };
-            let picture = Picture {
-                width,
-                height,
-                bytes: &image.bytes,
-                pitch: width as usize * 4,
-                new: &[part],
-            };
-            buffer.put(&picture, false);
-            *last = image.bytes;
-        }
-    }
-    let Some(buffer) = buffer else {
-        return Ok(None);
-    };
-    let [left, top, right, bottom] = new.unwrap_or_default();
-    let changed = Some(Rect {
-        left,
-        top,
-        right,
-        bottom,
-    });
-    let (width, height) = buffer.size;
-    let frame = MemoryFrame {
-        width,
-        height,
-        layers: vec![MemoryLayer {
-            image: buffer.image,
-            right: width as f32,
-            bottom: height as f32,
-            place: Some(Rect {
-                right: width as i32,
-                bottom: height as i32,
-                ..Rect::default()
-            }),
-            opaque: true,
-            surface: PRINTED,
-            changed,
-            ..MemoryLayer::default()
-        }],
-        changed,
-        ..MemoryFrame::default()
-    };
-    Ok(Some((news, frame)))
 }
 
 fn gone(buffer: &Buffer) -> Body {

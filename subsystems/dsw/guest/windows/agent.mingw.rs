@@ -15,12 +15,12 @@ use std::ptr::null_mut;
 use std::sync::mpsc::{channel, Receiver, Sender};
 
 use dsw_guest_windows::pipe::{hear, tell};
-use dsw_guest_windows::printed::places;
+use dsw_guest_windows::placed::{is_drawn, places};
 use dsw_guest_windows::scale;
 use dsw_guest_windows::seen::{told_of, Handle, Kind, Look, Seen};
 use dsw_guest_windows::typed::change;
 use dsx_guest_windows::types::envelope::Body;
-use dsx_guest_windows::types::{GuestSays, WindowCall, WindowCursor};
+use dsx_guest_windows::types::{GuestSays, MemoryFrame, WindowCall, WindowCursor};
 use dsx_guest_windows::{decode, encode};
 use windows_sys::Win32::Foundation::{HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM, RECT};
 use windows_sys::Win32::Graphics::Dwm::{
@@ -58,6 +58,8 @@ use crate::pictures::Pictures;
 use crate::started;
 use crate::text::Text;
 
+/// The longest side of a picture that may be told of.
+const MOST: i32 = dsx_guest_windows::checked::LONGEST_PICTURE as i32;
 /// Says to this thread that there is something to look at, once for all that came until then.
 const LOOK: u32 = WM_APP;
 /// Says that the window that is named has a newer picture, that the host has read the last one of the window with the number
@@ -503,6 +505,21 @@ impl Agent {
         news
     }
 
+    /// The host is about to show the window of the number `id` by its part of the screen: where that is now, and then a
+    /// picture of nothing, which says that the screen has the window there.
+    fn is_at(&mut self, handle: Handle, id: i32) -> Vec<Body> {
+        is_drawn();
+        let mut news = self.looks(Some(HashSet::from([handle])));
+        let [left, top, right, bottom] = place(handle as HWND, false);
+        news.push(Body::MemoryFrame(MemoryFrame {
+            display_id: id as u32,
+            width: right.saturating_sub(left).clamp(1, MOST) as u32,
+            height: bottom.saturating_sub(top).clamp(1, MOST) as u32,
+            ..MemoryFrame::default()
+        }));
+        news
+    }
+
     /// Hears of what there is to hear while `threads` have windows. Whether there is more of it than before.
     fn hear(&mut self, threads: HashSet<u32>) -> bool {
         let mut is_new = false;
@@ -621,6 +638,10 @@ pub fn run() {
         std::process::exit(1);
     }
     let ours = ours().ok();
+    // A program is opened once that is done. Its first window is as large as the part of the screen for windows lets it be.
+    if let Some(work) = started::words().and_then(|words| scale::said_work(&words)) {
+        led::windows_fill(work);
+    }
     // The service takes it out of this process by its number, before anything else is said.
     let number = ours.as_ref().map_or(0, |job| job.as_raw_handle() as u64);
     if tell(&mut into, &number.to_le_bytes()).is_err() {
@@ -637,7 +658,7 @@ pub fn run() {
     }
     let text = Text::new(typed);
     // Every app of this session uses the service from here on, whichever input method the user chose there before.
-    let uses = dswtext::register::use_it(dswtext::register::language());
+    let uses = dswtext::register::use_it(&started::languages());
     if let Err(why) = uses {
         let what = format!("the host's input method does not reach the apps: {why}");
         let what = what.replace(char::is_control, " ");
@@ -694,7 +715,10 @@ pub fn run() {
                     LOOK => break,
                     NEWER => pictures.newer(of as Handle),
                     READ => pictures.read(of as i32),
-                    WANTED => pictures.wanted(of as i32),
+                    WANTED => match agent.seen.handle(of as i32) {
+                        Some(handle) if !pictures.has(handle) => agent.is_at(handle, of as i32),
+                        _ => pictures.wanted(of as i32),
+                    },
                     HEARD => {
                         follow(&said, &agent, &mut led, &text);
                         if led.is_to_settle() {

@@ -521,20 +521,21 @@ impl<'a> Shown<'a> {
                 if frame.layers.iter().any(|layer| layer.image == SCREEN) {
                     return Err("a picture of a buffer that is not lent".to_owned());
                 }
+                let (display_id, number) = (frame.display_id, frame.frame);
+                let is_picture = !frame.layers.is_empty();
                 let mut out = locked(&self.out);
-                let frame = out.panes.captured(frame);
-                let read = match (&frame, out.manager.is_some()) {
+                let has_manager = out.manager.is_some();
+                let shown = out.panes.captured(frame).filter(|_| has_manager);
+                if shown.is_none() && is_picture {
                     // Nobody reads it, and the guest is not to wait for that.
-                    (Some(Body::MemoryFrame(frame)), false) => Some(MemoryFrameTaken {
-                        display_id: frame.display_id,
-                        frame: frame.frame,
-                    }),
-                    _ => None,
-                };
-                if let Some(read) = read {
-                    out.taken(&read);
+                    let frame = number;
+                    let taken = encode(Body::MemoryFrameTaken(MemoryFrameTaken {
+                        display_id,
+                        frame,
+                    }));
+                    let _ = self.link.send(self.with, taken);
                 }
-                out.say(frame);
+                out.say(shown);
             }
             Body::ImeEditor(_) | Body::ImeCursor(_) => {
                 checked::typed(&body)?;
@@ -774,6 +775,14 @@ pub fn scale() -> u32 {
     let main = screens.iter().find(|screen| screen.monitor.main);
     main.or(screens.first())
         .map_or(96, |screen| screen.monitor.dpi)
+}
+
+/// The part of the host's main monitor that is for windows, from that monitor's corner.
+pub fn work() -> Option<[i32; 4]> {
+    let screens = dsx_window::window_monitors::desktop_screens();
+    let main = screens.iter().find(|screen| screen.monitor.main)?;
+    let ((left, top, ..), work) = (main.area, main.monitor.work);
+    Some([work.0 - left, work.1 - top, work.2 - left, work.3 - top])
 }
 
 /// How large the guest's one screen is. It stands for each of the host's monitors, whichever a window is on, so a window that

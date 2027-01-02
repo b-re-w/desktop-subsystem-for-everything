@@ -6,6 +6,7 @@ use std::ptr::{null, null_mut};
 
 use windows_sys::core::w;
 use windows_sys::Win32::Foundation::{ERROR_SUCCESS, HANDLE};
+use windows_sys::Win32::Globalization::{GetSystemDefaultLangID, GetSystemDefaultUILanguage};
 use windows_sys::Win32::Security::{
     AdjustTokenPrivileges, LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES,
     TOKEN_PRIVILEGES,
@@ -42,6 +43,14 @@ pub fn words() -> Option<String> {
     text.truncate(len as usize / 2);
     let text = String::from_utf16_lossy(&text);
     Some(text.trim_end_matches('\0').to_owned())
+}
+
+/// The languages that somebody types in here by default.
+pub fn languages() -> Vec<u16> {
+    // SAFETY: only questions.
+    let mut all = unsafe { vec![GetSystemDefaultLangID(), GetSystemDefaultUILanguage()] };
+    all.dedup();
+    all
 }
 
 /// The settings of the user that this program is of.

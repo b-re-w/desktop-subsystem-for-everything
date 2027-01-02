@@ -255,8 +255,12 @@ fn main() -> ExitCode {
         asked.options = asked.options.trim().to_owned();
     }
     #[cfg(all(target_arch = "x86_64", windows))]
-    if let Some(word) = dsw_guest_windows::scale::word(serve::scale()).filter(|_| asked.serve) {
-        asked.options = format!("{} {word}", asked.options).trim().to_owned();
+    if asked.serve {
+        use dsw_guest_windows::scale;
+        let scale = scale::word(serve::scale());
+        for word in scale.into_iter().chain(serve::work().and_then(scale::work)) {
+            asked.options = format!("{} {word}", asked.options).trim().to_owned();
+        }
     }
     match start(&mut asked) {
         Ok(()) => ExitCode::SUCCESS,
