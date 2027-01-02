@@ -51,8 +51,8 @@ pub mod settings;
 pub mod space;
 pub mod start;
 pub mod symbols;
-#[cfg(test)]
-mod testing;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 pub mod traced;
 pub mod unit;
 pub mod whole;

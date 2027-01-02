@@ -53,5 +53,9 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Console",
 ] }
 
+[dev-dependencies]
+# An installed system of our own, for the test that starts the program itself.
+dsw-nt = { path = "../../kernel/nt", features = ["testing"] }
+
 [build-dependencies]
 dsw-exe-resources = { path = "../packaging/windows/resources" }

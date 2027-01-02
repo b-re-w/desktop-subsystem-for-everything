@@ -4,6 +4,7 @@
 pub mod hive;
 pub mod program;
 pub mod symbols;
+pub mod system;
 
 use std::collections::HashMap;
 
