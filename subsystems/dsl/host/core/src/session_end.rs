@@ -4,8 +4,8 @@
 #[cfg(windows)]
 #[path = "session_end.mingw.rs"]
 mod host;
-#[cfg(not(windows))]
-#[path = "session_end.native.rs"]
-mod host;
 
+#[cfg(not(windows))]
+pub use dsx_process::session_end::listen;
+#[cfg(windows)]
 pub use host::listen;

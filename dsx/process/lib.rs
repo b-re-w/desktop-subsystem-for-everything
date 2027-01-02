@@ -63,6 +63,7 @@
 //! - [`sign`]: the user's sign-in for a proxy that asks for it, made beside the container.
 //! - `stand_in`: the process beside an app on Linux that finishes the kernel's work in its compartment
 //!   when the app has ended or stands still.
+//! - [`session_end`]: the host asks a subsystem's service to end.
 //! - [`maintenance`]: one run of a subsystem's program that the host's own scheduler makes, on a day.
 //! - [`Start`]: what the kernel's process hands a guest process when it starts it.
 //! - [`tie`]: a guest process's life, tied to the kernel's process.
@@ -315,6 +316,9 @@ pub mod service_rest;
 #[path = "service_start.mingw.rs"]
 pub mod service_start;
 pub mod session;
+#[cfg(unix)]
+#[path = "session_end.posix.rs"]
+pub mod session_end;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod shell_client;
 #[cfg(windows)]
