@@ -76,7 +76,8 @@ fn run(program: &Kernel<'_>, arguments: Vec<OsString>, test_words: &str) -> ! {
 }
 
 /// What the program of a guest process says beside its `fn main`, once: its heap is the one whose blocks
-/// are overwritten as they are let go of ([`dsx_base::wiped_heap`]). Without it no process of that
+/// are overwritten as they are let go of ([`dsx_base::wiped_heap`]), and on Android the one that needs few addresses
+/// (`dsx_base::program_heap`). Without it no process of that
 /// program is ever the next child's ([`crate::ahead::Mode::TakenOver`]).
 #[cfg(not(all(windows, feature = "settle-dump")))]
 #[macro_export]
@@ -85,6 +86,8 @@ macro_rules! guest_heap {
         #[cfg(windows)]
         #[global_allocator]
         static HEAP: $crate::programs::Wipes = $crate::programs::Wipes;
+        #[cfg(target_os = "android")]
+        $crate::programs::program_heap!();
     };
 }
 
@@ -96,6 +99,8 @@ macro_rules! guest_heap {
     () => {};
 }
 
+#[cfg(target_os = "android")]
+pub use dsx_base::program_heap;
 pub use dsx_base::wiped_heap::Wipes;
 
 /// The program that a host starts before a guest process is ended, where a host has such a thing: Windows.

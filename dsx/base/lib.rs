@@ -104,6 +104,9 @@ pub mod png;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[path = "process_states.linux.rs"]
 pub mod process_states;
+#[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+#[path = "program_heap.android.rs"]
+pub mod program_heap;
 pub mod resize_trace;
 pub mod sandbox;
 pub mod secret;

@@ -834,10 +834,13 @@ fn run(start: Start) -> std::result::Result<Infallible, Failure> {
     // The C library had the host write in its memory when this thread ends. That may be long before the
     // process's memory goes, and nobody waits for it.
     // SAFETY: plain values; the length is that of the list's head, which the host checks.
+    unsafe { libc::syscall(libc::SYS_set_tid_address, 0) };
+    // Android's has no such list, and Android ends a program that asks for one.
+    // SAFETY: as above.
+    #[cfg(target_os = "linux")]
     unsafe {
-        libc::syscall(libc::SYS_set_tid_address, 0);
-        libc::syscall(libc::SYS_set_robust_list, 0, 3 * size_of::<usize>());
-    }
+        libc::syscall(libc::SYS_set_robust_list, 0, 3 * size_of::<usize>())
+    };
     crate::priority::makes_usual_threads()?;
     // SAFETY: as above, and it comes back only when this thread took no filter.
     let refused = unsafe { errands::become_one(leader_at, LEADER[1]) };
