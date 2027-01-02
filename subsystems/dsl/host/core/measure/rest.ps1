@@ -16,7 +16,12 @@ param(
 $ErrorActionPreference = 'Stop'
 $dsl = Join-Path $Programs 'dsl.exe'
 New-Item -ItemType Directory -Force $State | Out-Null
-$file = Join-Path $State 'steps.txt'
+# The kernel's process is in a container that may read what everybody and every container may, so the file is in a
+# folder of its own with these rights.
+$told = (New-Item -ItemType Directory -Force "$State-told").FullName
+icacls $told /grant '*S-1-1-0:(OI)(CI)(RX)' '*S-1-15-2-1:(OI)(CI)(RX)' '*S-1-15-2-2:(OI)(CI)(RX)' | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'nobody else can be let read the steps' }
+$file = Join-Path $told 'steps.txt'
 
 # How long a command in a new shell takes, in milliseconds.
 function Measure-Shell {
@@ -66,5 +71,7 @@ try {
     Get-ChildItem $State -Recurse -Filter '*.log*' -ErrorAction Ignore |
         Select-String -Pattern '^rest steps:' | Select-Object -Last 20 | ForEach-Object { $_.Line } | Out-Host
 }
+$log = Get-ChildItem $State -Recurse -Filter '*.log*' -ErrorAction Ignore | Select-String -Pattern '^rest steps:.*cannot be read'
+if ($log) { throw "the steps were not read, so nothing was measured: $($log[0].Line)" }
 "== the table"
 $table
