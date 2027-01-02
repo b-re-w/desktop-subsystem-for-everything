@@ -31,7 +31,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_CHAR, WM_COPYDATA, WNDCLASSW,
 };
 
-use crate::editor::{read, window, Composed};
+use crate::editor::{is_on, read, window, Composed};
 use crate::looks::{self, COMPOSED};
 use crate::register::SERVICE;
 use crate::words::{self, Change, Editor};
@@ -171,6 +171,9 @@ impl Thread {
                 CoCreateInstance(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER);
             let look = names.and_then(|names| names.RegisterGUID(&COMPOSED));
             self.look.set(look.unwrap_or(0));
+        }
+        if let Err(why) = is_on(manager, client) {
+            self.cannot(&format!("it cannot be on: {:#010x}", why.code().0));
         }
         self.follow();
         Ok(())

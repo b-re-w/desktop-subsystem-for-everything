@@ -30,7 +30,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 const SET_STYLE: u32 = 0x0400 + 204;
 const TAKES_TEXT: isize = 0x0001_0000;
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Agent {
     waits: Vec<Change>,
     done: u32,
@@ -53,9 +53,15 @@ thread_local! {
 }
 
 unsafe extern "system" fn agent(window: HWND, what: u32, one: WPARAM, other: LPARAM) -> LRESULT {
+    // A test that failed has its windows until its thread is gone, and this not any more.
+    if AGENT.try_with(|_| ()).is_err() {
+        // SAFETY: what Windows gave, handed on.
+        return unsafe { DefWindowProcW(window, what, one, other) };
+    }
     match what {
         words::ASKS => {
             let all = AGENT.with_borrow_mut(|agent| std::mem::take(&mut agent.waits));
+            println!("  it asks, and {} wait", all.len());
             for change in all {
                 let bytes = change.bytes();
                 let data = COPYDATASTRUCT {
@@ -87,7 +93,12 @@ unsafe extern "system" fn agent(window: HWND, what: u32, one: WPARAM, other: LPA
                     (agent.editor, agent.service) = (Editor::read(bytes).unwrap(), from);
                 }
                 words::WHY => println!("it says why: {}", String::from_utf8_lossy(bytes)),
-                words::DONE => agent.done += u32::from_le_bytes(bytes.try_into().unwrap()),
+                words::DONE => {
+                    agent.done += {
+                        println!("  it did {bytes:?}");
+                        u32::from_le_bytes(bytes.try_into().unwrap())
+                    }
+                }
                 _ => panic!("the service says {kind:#x}"),
             });
             LRESULT(1)
@@ -116,7 +127,8 @@ fn comes(is_so: impl Fn(&Agent) -> bool) -> bool {
                 DispatchMessageW(&message);
             }
         }
-        if AGENT.with_borrow(&is_so) {
+        // A question of what another window has may bring news to this one.
+        if is_so(&AGENT.with_borrow(Agent::clone)) {
             return true;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
@@ -561,7 +573,7 @@ fn w_fr6_windows_own_editor_is_given_what_is_composed() {
         unsafe {
             let thread = GetWindowThreadProcessId(field, None);
             println!("it types with {:?}", GetKeyboardLayout(thread));
-            if way == "the language asked for" {
+            if way != "as it is" {
                 let layout = LPARAM(0x0409_0409);
                 println!(
                     "asked: {:?}",
@@ -577,6 +589,7 @@ fn w_fr6_windows_own_editor_is_given_what_is_composed() {
             "tasklist",
             &["/m", "/fi", &format!("pid eq {}", editor.id())],
         );
+        let begun = std::time::Instant::now();
         let text = || {
             let mut text = [0u16; 256];
             let (size, into) = (WPARAM(text.len()), LPARAM(text.as_mut_ptr() as isize));
@@ -596,7 +609,11 @@ fn w_fr6_windows_own_editor_is_given_what_is_composed() {
             // SAFETY: a message without anything to a window that may be gone.
             let _ = unsafe { PostMessageW(Some(service), words::THERE_IS, WPARAM(0), LPARAM(0)) };
             let is_done = comes(|agent| agent.done == 1);
-            println!("{what}: done {is_done}, the text is {:?}", text());
+            println!(
+                "{:?} {what}: done {is_done}, the text is {:?}",
+                begun.elapsed(),
+                text()
+            );
             all_well &= is_done;
         }
         all_well &= is_told && comes(|_| text() == "한");
