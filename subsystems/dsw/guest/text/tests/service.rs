@@ -16,8 +16,8 @@ use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::LoadLibraryW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, SetFocus, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
-    KEYEVENTF_KEYUP, VK_A, VK_HANGUL, VK_LEFT, VK_SHIFT,
+    GetKeyboardLayout, SendInput, SetFocus, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
+    KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VK_A, VK_HANGUL, VK_LEFT, VK_SHIFT,
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::TextServices::{
@@ -473,13 +473,66 @@ fn w_fr6_windows_own_editor_is_given_what_is_composed() {
         CreateWindowExW(how, name, none, style, 0, 0, 0, 0, hidden, None, None, None).unwrap();
     }
     let mut all_well = true;
-    // A guest has no program of Windows' own that looks after input methods in a session.
-    for has_helper in [true, false] {
-        if !has_helper {
-            runs("taskkill", &["/f", "/im", "ctfmon.exe"]);
+    let ctf = r"HKLM\SOFTWARE\Microsoft\CTF";
+    let imm = r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\IMM";
+    // SAFETY: only a question.
+    println!("SM_IMMENABLED: {}", unsafe {
+        GetSystemMetrics(SM_IMMENABLED)
+    });
+    runs("reg", &["query", &format!(r"{ctf}\TIP\{id}"), "/s"]);
+    runs("reg", &["query", &format!(r"{ctf}\SystemShared")]);
+    runs("reg", &["query", imm]);
+    runs("reg", &["query", r"HKCU\Software\Microsoft\CTF", "/s"]);
+    runs("reg", &["query", r"HKCU\Keyboard Layout", "/s"]);
+    for way in [
+        "as it is",
+        "the language asked for",
+        "ctfmon anew",
+        "LoadIMM",
+        "a language of Korean",
+    ] {
+        println!("=== {way}");
+        match way {
+            "ctfmon anew" => {
+                runs("taskkill", &["/f", "/im", "ctfmon.exe"]);
+            }
+            "LoadIMM" => {
+                let shared = format!(r"{ctf}\SystemShared");
+                runs(
+                    "reg",
+                    &[
+                        "add",
+                        imm,
+                        "/v",
+                        "LoadIMM",
+                        "/t",
+                        "REG_DWORD",
+                        "/d",
+                        "1",
+                        "/f",
+                    ],
+                );
+                runs(
+                    "reg",
+                    &[
+                        "add",
+                        &shared,
+                        "/v",
+                        "CUAS",
+                        "/t",
+                        "REG_DWORD",
+                        "/d",
+                        "1",
+                        "/f",
+                    ],
+                );
+            }
+            "a language of Korean" => {
+                println!("{:?}", dswtext::register::add(&[0x0412]));
+                println!("{:#?}", dswtext::register::use_it(&[0x0412]));
+            }
+            _ => {}
         }
-        println!("=== with ctfmon.exe: {has_helper}");
-        runs("tasklist", &["/fi", "imagename eq ctfmon.exe"]);
         let mut editor = std::process::Command::new("notepad.exe").spawn().unwrap();
         let of = Some(editor.id());
         AGENT.set(Agent {
@@ -504,10 +557,26 @@ fn w_fr6_windows_own_editor_is_given_what_is_composed() {
         let (top, field) = find().unwrap();
         // SAFETY: a window that may be gone.
         let is_front = unsafe { SetForegroundWindow(top) };
+        // SAFETY: questions about a window that may be gone, and a message to it.
+        unsafe {
+            let thread = GetWindowThreadProcessId(field, None);
+            println!("it types with {:?}", GetKeyboardLayout(thread));
+            if way == "the language asked for" {
+                let layout = LPARAM(0x0409_0409);
+                println!(
+                    "asked: {:?}",
+                    PostMessageW(Some(field), WM_INPUTLANGCHANGEREQUEST, WPARAM(0), layout)
+                );
+            }
+        }
         let is_told = comes(|agent| agent.editor.kind == Kind::Text);
         let now = AGENT.with_borrow(|agent| agent.editor.clone());
         println!("in front: {is_front:?}, told: {is_told}, {now:?}");
         runs("tasklist", &["/m", "dswtext.dll"]);
+        runs(
+            "tasklist",
+            &["/m", "/fi", &format!("pid eq {}", editor.id())],
+        );
         let text = || {
             let mut text = [0u16; 256];
             let (size, into) = (WPARAM(text.len()), LPARAM(text.as_mut_ptr() as isize));
