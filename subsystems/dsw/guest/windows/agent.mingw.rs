@@ -642,6 +642,8 @@ pub fn run() {
     if let Some(work) = started::words().and_then(|words| scale::said_work(&words)) {
         led::windows_fill(work);
     }
+    // An app uses the input method that is the user's default as it begins, whichever that user chose there before.
+    let (uses, steps) = dswtext::register::use_it(&started::languages());
     // The service takes it out of this process by its number, before anything else is said.
     let number = ours.as_ref().map_or(0, |job| job.as_raw_handle() as u64);
     if tell(&mut into, &number.to_le_bytes()).is_err() {
@@ -657,14 +659,20 @@ pub fn run() {
         started::draw_at(started::whose(), dpi);
     }
     let text = Text::new(typed);
-    // Every app of this session uses the service from here on, whichever input method the user chose there before.
-    let uses = dswtext::register::use_it(&started::languages());
-    if let Err(why) = uses {
-        let what = format!("the host's input method does not reach the apps: {why}");
+    // How it went is said in any case: only an app that takes text shows whether it is so.
+    let what = match uses {
+        true => "the host's input method is that of the apps",
+        false => "the host's input method does not reach the apps",
+    };
+    // Each by itself, for the host takes none that is longer than a title.
+    let steps = steps.into_iter().map(|step| format!("its input: {step}"));
+    let all = std::iter::once(what.to_owned()).chain(steps);
+    let all = all.map(|what| {
         let what = what.replace(char::is_control, " ");
-        if !say(&mut into, vec![Body::GuestSays(GuestSays { what })]) {
-            return;
-        }
+        Body::GuestSays(GuestSays { what })
+    });
+    if !say(&mut into, all.collect()) {
+        return;
     }
     let (says, said) = channel();
     // SAFETY: a question about this thread.

@@ -422,6 +422,8 @@ struct Shown<'a> {
     out: Arc<Mutex<Out>>,
     /// The window manager did not begin, and is not tried again with this connection.
     has_failed: bool,
+    /// An app told of where it types.
+    has_typed: bool,
     /// The size and the scale that each window was told with last.
     sizes: HashMap<i32, (i32, i32, u32)>,
 }
@@ -484,6 +486,7 @@ impl<'a> Shown<'a> {
             seat,
             out,
             has_failed: false,
+            has_typed: false,
             sizes: HashMap::new(),
         }
     }
@@ -539,6 +542,11 @@ impl<'a> Shown<'a> {
             }
             Body::ImeEditor(_) | Body::ImeCursor(_) => {
                 checked::typed(&body)?;
+                if !std::mem::replace(&mut self.has_typed, true) {
+                    println!(
+                        "the guest: an app has the host's input method, and says where it types"
+                    );
+                }
                 locked(&self.out).say([body]);
             }
             Body::TextDone(told) => {
