@@ -38,6 +38,15 @@
 #include <hosted/hosted_pmap.h>
 #include <hosted/hosted_space.h>
 
+#if !DSX_XNU_TYPES_NOT_KEPT_APART
+/*
+ * A number that stands for memory counts as a pointer (the bit 1 of a summary), and not as data, when the
+ * heap sorts types. A compiler that does not read the mark of these types stops here.
+ */
+_Static_assert(__builtin_xnu_type_summary(ppnum_t) == 1u << 1, "the number of a page is taken for data");
+_Static_assert(__builtin_xnu_type_summary(pmap_paddr_t) == 1u << 1, "a physical address is taken for data");
+#endif
+
 /* What a space needs for the host's use as long as its process lives: pages that follow each other. */
 #define QUEUE_PAGES             (1u << HOSTED_QUEUE_ORDER)
 

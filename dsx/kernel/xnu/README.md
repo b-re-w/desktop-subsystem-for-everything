@@ -121,4 +121,5 @@ XNU keeps types apart in its heap with three builtins that only Apple's clang ha
 stops when the clang lacks them. `DSX_XNU_TYPES_NOT_KEPT_APART=1` builds without the protection,
 for bringing the kernel up, and such a kernel says so when it starts. It must not run a guest's
 programs of others. `clang/build.sh` builds a clang that has them: LLVM's own with a change of
-minidarwin (MIT), which a release's kernel is built with.
+minidarwin (MIT), which a release's kernel is built with. Which numbers count as pointers there, XNU's
+headers say with an attribute of Apple's clang, and the patch `0058` says it with one that every clang has.

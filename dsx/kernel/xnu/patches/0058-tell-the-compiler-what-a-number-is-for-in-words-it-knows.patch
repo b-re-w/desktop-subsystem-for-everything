@@ -1,0 +1,57 @@
+Tell the compiler what a number is for in words it knows
+Types and fields that hold an address, or only look as if they did, say so with an
+attribute that Apple's clang alone has. Without it a page's number counts as plain
+data, and the heap keeps its type apart from fewer others. The clang that describes
+types to the kernel reads the same from the attribute that every clang has.
+
+diff --git a/bsd/sys/_types/_uintptr_t.h b/bsd/sys/_types/_uintptr_t.h
+index b36141c..efe0571 100644
+--- a/bsd/sys/_types/_uintptr_t.h
++++ b/bsd/sys/_types/_uintptr_t.h
+@@ -30,8 +30,8 @@
+ 
+ #ifndef __has_attribute
+ typedef unsigned long           uintptr_t;
+-#elif KERNEL && __has_attribute(xnu_usage_semantics)
+-typedef unsigned long           uintptr_t __attribute__((xnu_usage_semantics("pointer")));
++#elif KERNEL && __has_attribute(annotate)
++typedef unsigned long           uintptr_t __attribute__((annotate("xnu:pointer")));
+ #else
+ typedef unsigned long           uintptr_t;
+ #endif /* __has_attribute */
+diff --git a/bsd/sys/cdefs.h b/bsd/sys/cdefs.h
+index 8b81005..2a83760 100644
+--- a/bsd/sys/cdefs.h
++++ b/bsd/sys/cdefs.h
+@@ -1338,7 +1338,7 @@
+ #endif
+ #endif /* XNU_KERNEL_PRIVATE */
+ 
+-#if defined(KERNEL) && __has_attribute(xnu_usage_semantics)
++#if defined(KERNEL) && __has_attribute(annotate)
+ /*
+  * These macros can be used to annotate type definitions or scalar structure
+  * fields to inform the compiler about which semantic they have with regards
+@@ -1347,17 +1347,17 @@
+  * This information is used in the analysis of the types performed by the
+  * signature based type segregation implemented in kalloc.
+  */
+-#define __kernel_ptr_semantics __attribute__((xnu_usage_semantics("pointer")))
+-#define __kernel_data_semantics __attribute__((xnu_usage_semantics("data")))
+-#define __kernel_dual_semantics __attribute__((xnu_usage_semantics("pointer", "data")))
++#define __kernel_ptr_semantics __attribute__((annotate("xnu:pointer")))
++#define __kernel_data_semantics __attribute__((annotate("xnu:data")))
++#define __kernel_dual_semantics __attribute__((annotate("xnu:dual")))
+ 
+-#else  /* defined(KERNEL) && __has_attribute(xnu_usage_semantics) */
++#else  /* defined(KERNEL) && __has_attribute(annotate) */
+ 
+ #define __kernel_ptr_semantics
+ #define __kernel_data_semantics
+ #define __kernel_dual_semantics
+ 
+-#endif /* defined(KERNEL) && __has_attribute(xnu_usage_semantics) */
++#endif /* defined(KERNEL) && __has_attribute(annotate) */
+ 
+ #if XNU_KERNEL_PRIVATE
+ /*
