@@ -269,6 +269,7 @@ pub mod named;
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 mod names;
+pub mod new_user;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod orders;
 #[cfg(any(windows, test))]

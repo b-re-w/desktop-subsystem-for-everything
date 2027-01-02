@@ -344,6 +344,52 @@ fn g_fr1_a_shell_of_the_guest_works_as_on_a_mac() {
             missing.output.split_whitespace().collect::<Vec<_>>().join(" ")
         );
     });
+    // Last: every shell after it is the user's.
+    wrong.part("the first user", |wrong| {
+        let first = ["/usr/libexec/dsg-user", "--first"];
+        wrong.is("nobody yet", dsg.run(&first, "").code, 1);
+        let add = |name| ["/usr/libexec/dsg-user", "--add", name];
+        wrong.is(
+            "a name of the system's",
+            dsg.run(&add("daemon"), "").code,
+            3,
+        );
+        let mut shell = dsg.open(&add("ana"), true);
+        shell.until("New password: ");
+        shell.types("one\n");
+        shell.until("again: ");
+        shell.types("other\n");
+        shell.until("New password: ");
+        shell.types("correct horse\n");
+        shell.until("again: ");
+        shell.types("correct horse\n");
+        wrong.is("making a user", shell.code(), 0);
+        wrong.is("the user", dsg.run(&first, "").output, "ana\n".into());
+        let said = dsg.run(
+            &[
+                "/bin/sh",
+                "-c",
+                "id -un; id -Gn; echo $HOME $PWD $SHELL; echo mine > own; ls -l own | cut -c1-10; \
+               cat /etc/master.passwd",
+            ],
+            "",
+        );
+        let begins = "ana\nstaff admin\n/Users/ana /Users/ana /bin/zsh\n-rw-r--r--\n";
+        wrong.is("what the user has", said.output.as_str(), begins);
+        wrong.is(
+            "the passwords are root's",
+            said.errors.contains("ermission denied"),
+            true,
+        );
+        wrong.is("a second user", dsg.run(&add("bo"), "").code != 0, true);
+        let shell = terminal(&|shell| {
+            shell.types("touch /dev/tty && echo tty-$?; tty | cut -c1-8\n");
+            shell.until("tty-0");
+            shell.until("/dev/tty");
+            shell.types("exit\n");
+        });
+        wrong.is("a shell of the user's", shell.code(), 0);
+    });
     drop(beside);
     dsg.ends();
 

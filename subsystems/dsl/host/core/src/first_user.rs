@@ -11,21 +11,18 @@
 //!
 //! The password is typed in the distribution's own `passwd`. Nothing of it is kept here.
 
-use std::io::{self, BufRead, Write};
+use std::io;
 use std::path::Path;
 
 use dsx_files::file_write::replace_on_disk;
+use dsx_process::new_user::{self, is_new_name, Asks as AsksUser, NO_NAME};
+pub use dsx_process::new_user::{offered_name, GIVEN_UP, NAME_NOT_TAKEN};
 
 use crate::distros::display_name;
 use crate::integration::opener;
 use crate::own_settings::{self, Setting, Settings};
 use crate::{commands, layout, publisher};
 use dsx_files::lock::Lock;
-
-/// The codes `dsl add-user` ends with when the distribution did not take the name, and when the
-/// user gave up before there was a password. There is no new user then.
-pub const NAME_NOT_TAKEN: i32 = 3;
-pub const GIVEN_UP: i32 = 4;
 
 /// Whether the distribution `id` has no default user yet: nobody was chosen here, its own file
 /// named nobody as it last started, and it was not imported.
@@ -76,13 +73,7 @@ pub fn wait(state: &Path, id: &str) -> Result<(), String> {
 
 /// The right to set the user up, which one program at a time has.
 fn hold(state: &Path, id: &str) -> Result<Lock, String> {
-    let path = layout::asking(state, id);
-    let failed = |why: io::Error| format!("{}: {why}", path.display());
-    if let Some(held) = Lock::take(&path).map_err(failed)? {
-        return Ok(held);
-    }
-    eprintln!("dsl: waiting until the default user of {id} is set up in another window");
-    Lock::wait(&path).map_err(failed)
+    new_user::hold(&layout::asking(state, id), "dsl", id)
 }
 
 /// Sets up the default user of the distribution `id` in this terminal, unless there is one. An
@@ -116,10 +107,6 @@ pub fn set_up_with(state: &Path, id: &str, user: &str, password: &str) -> Result
     settle(state, id, &mut given)
 }
 
-/// What the name of a new user is.
-const NO_NAME: &str = "A username starts with a lowercase letter or an underscore, and has only \
-                       lowercase letters, digits, underscores and dashes, 32 at most.";
-
 /// The answers that were given before.
 struct Given<'a> {
     here: Here<'a>,
@@ -136,7 +123,9 @@ impl Asks for Given<'_> {
     fn by_publisher(&mut self) -> Result<Option<i32>, String> {
         Ok(None)
     }
+}
 
+impl AsksUser for Given<'_> {
     fn make(&mut self, user: &str) -> Result<i32, String> {
         let code = commands::add_user_with(self.here.state, self.here.id, user, self.password)?;
         match code {
@@ -159,30 +148,13 @@ impl Asks for Given<'_> {
     }
 }
 
-/// The name that is offered for the first user on this computer.
-pub fn offered_name() -> String {
-    suggestion(&host_name())
-}
-
-fn host_name() -> String {
-    let named = ["USERNAME", "USER"].map(|name| std::env::var(name).ok());
-    named.into_iter().flatten().next().unwrap_or_default()
-}
-
 /// What setting up a user asks of the distribution, and of the user.
-trait Asks {
+trait Asks: AsksUser {
     /// The distribution's `/etc/passwd`.
     fn users(&mut self) -> Result<String, String>;
     /// Has the publisher's command make the first user in this terminal, and gives the code it ended with.
     /// `None` when there is no terminal for it, as whoever asks has the answers already.
     fn by_publisher(&mut self) -> Result<Option<i32>, String>;
-    /// Makes the user, whose password is typed meanwhile, and gives the code that ended with.
-    fn make(&mut self, user: &str) -> Result<i32, String>;
-    /// The name that the user of the host has there.
-    fn host_user(&self) -> String;
-    fn say(&mut self, line: &str);
-    /// The line that is typed after `question`; `None` when the input ended.
-    fn ask(&mut self, question: &str) -> Result<Option<String>, String>;
 }
 
 fn settle(state: &Path, id: &str, asks: &mut impl Asks) -> Result<(), String> {
@@ -201,7 +173,7 @@ fn settle(state: &Path, id: &str, asks: &mut impl Asks) -> Result<(), String> {
         (Some(_), _) => return Err(nobody(id)),
         (None, _) => match first_person(&asks.users()?) {
             Some(user) => user,
-            None => new_user(id, asks)?,
+            None => new_user::make(&display_name(id), asks)?.ok_or_else(|| nobody(id))?,
         },
     };
     choose(state, id, &user)
@@ -220,57 +192,6 @@ pub fn run_publishers(state: &Path, id: &str) -> Result<i32, String> {
         None => Err(format!(
             "the publisher of {id} says nothing of its first user"
         )),
-    }
-}
-
-fn new_user(id: &str, asks: &mut impl Asks) -> Result<String, String> {
-    let name = display_name(id);
-    asks.say(&format!(
-        "Create the default user of {name}. The name need not be the one you have on this computer."
-    ));
-    let suggested = suggestion(&asks.host_user());
-    let question = match suggested.as_str() {
-        "" => "New username: ".to_owned(),
-        name => format!("New username [{name}]: "),
-    };
-    loop {
-        let typed = asks.ask(&question)?.ok_or_else(|| nobody(id))?;
-        let user = match typed.trim() {
-            "" => suggested.as_str(),
-            typed => typed,
-        };
-        if !is_new_name(user) {
-            asks.say(NO_NAME);
-            continue;
-        }
-        match asks.make(user)? {
-            0 => return Ok(user.to_owned()),
-            NAME_NOT_TAKEN => asks.say("Choose another name."),
-            _ => return Err(nobody(id)),
-        }
-    }
-}
-
-/// Whether `useradd` of every distribution takes the name for a new user.
-fn is_new_name(name: &str) -> bool {
-    let starts = |c: char| c.is_ascii_lowercase() || c == '_';
-    name.len() <= 32
-        && name.starts_with(starts)
-        && (name.chars()).all(|c| starts(c) || c.is_ascii_digit() || c == '-')
-}
-
-/// The host user's name as one of a distribution's; empty when nothing of it can be one.
-fn suggestion(host_user: &str) -> String {
-    let name: String = (host_user.trim().to_lowercase().chars())
-        .map(|c| if c.is_whitespace() { '_' } else { c })
-        .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || ['_', '-'].contains(c))
-        .collect();
-    let name = name.trim_start_matches(|c: char| c.is_ascii_digit() || c == '-');
-    let name: String = name.chars().take(32).collect();
-    if name == "root" || name.chars().all(|c| c == '_') {
-        String::new()
-    } else {
-        name
     }
 }
 
@@ -331,13 +252,15 @@ impl Asks for Here<'_> {
     fn by_publisher(&mut self) -> Result<Option<i32>, String> {
         self.apart(&["first-user", self.id]).map(Some)
     }
+}
 
+impl AsksUser for Here<'_> {
     fn make(&mut self, user: &str) -> Result<i32, String> {
         self.apart(&["add-user", self.id, user])
     }
 
     fn host_user(&self) -> String {
-        host_name()
+        new_user::host_name()
     }
 
     fn say(&mut self, line: &str) {
@@ -345,18 +268,7 @@ impl Asks for Here<'_> {
     }
 
     fn ask(&mut self, question: &str) -> Result<Option<String>, String> {
-        let mut out = io::stdout();
-        let mut line = String::new();
-        let read = write!(out, "{question}")
-            .and_then(|()| out.flush())
-            .and_then(|()| io::stdin().lock().read_line(&mut line));
-        match read {
-            Ok(0) => Ok(None),
-            Ok(_) => Ok(Some(line)),
-            // Bytes that are no text are no name either.
-            Err(why) if why.kind() == io::ErrorKind::InvalidData => Ok(Some("?".into())),
-            Err(why) => Err(format!("the terminal: {why}")),
-        }
+        new_user::ask_here(question)
     }
 }
 
@@ -413,6 +325,9 @@ mod tests {
                 code
             }))
         }
+    }
+
+    impl AsksUser for Fake {
         fn make(&mut self, user: &str) -> Result<i32, String> {
             self.made.push(user.to_owned());
             Ok(self.codes.pop_front().unwrap())
@@ -570,23 +485,5 @@ mod tests {
         drop(held);
         assert_eq!(waits.join().unwrap(), "ana");
         std::fs::remove_dir_all(state).unwrap();
-    }
-
-    #[test]
-    fn l_fr11_the_offered_name_is_one_a_distribution_takes() {
-        for (host, offered) in [
-            ("BREW", "brew"),
-            ("Ana Kim", "ana_kim"),
-            ("9-Ana.K", "anak"),
-            ("한글", ""),
-            ("한 글", ""),
-            ("root", ""),
-        ] {
-            assert_eq!(suggestion(host), offered, "{host}");
-            assert!(offered.is_empty() || is_new_name(offered));
-        }
-        for wrong in ["", "Ana", "1a", "-a", "a b", "a;b", &"a".repeat(33)] {
-            assert!(!is_new_name(wrong), "{wrong}");
-        }
     }
 }

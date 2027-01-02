@@ -824,6 +824,10 @@ class Libraries:
                                 ["-Os", "-I", str(self.made / "protocol")])
         self.b.link("shells", shells, self.b.root / "usr/libexec/dsg-shells",
                     [tree, "-Wl,-undefined,error", system])
+        user = self.b.compile("user", [Unit(self.here / f"init/{name}.c", ["-std=gnu17"])
+                                       for name in ("user", "password")], ["-Os", *PRIVATE])
+        self.b.link("user", user, self.b.root / "usr/libexec/dsg-user",
+                    [tree, "-Wl,-undefined,error", system])
 
     def protocol(self):
         """The messages of the host's service and its terminals, from their definitions."""

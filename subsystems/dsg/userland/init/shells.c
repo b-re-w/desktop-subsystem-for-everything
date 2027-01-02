@@ -7,8 +7,8 @@
 // It ends when the service says so or is gone. Who started it then halts the kernel.
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <paths.h>
-#include <pwd.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -21,6 +21,7 @@
 #include <unistd.h>
 #include <util.h>
 
+#include "person.h"
 #include "protocol.h"
 
 extern char **environ;
@@ -221,7 +222,9 @@ static bool send_exit(int link, int code, const char *why)
 static void become(const struct open_shell *asked) __attribute__((noreturn));
 static void become(const struct open_shell *asked)
 {
-	const struct passwd *user = getpwuid(getuid());
+	// Until there is a user everything is root's.
+	static struct passwd person;
+	const struct passwd *user = first_person(&person) ? &person : getpwuid(getuid());
 	const char *home = user != NULL ? user->pw_dir : "/";
 	const char *shell = user != NULL && user->pw_shell[0] != '\0' ? user->pw_shell : _PATH_BSHELL;
 	char *terminal = string_of(asked->terminal);
@@ -231,6 +234,18 @@ static void become(const struct open_shell *asked)
 
 	for (int i = 1; i < NSIG; i++) {
 		signal(i, SIG_DFL);
+	}
+	if (user != NULL && user->pw_uid != 0) {
+		// A terminal is its user's, as one that somebody signed in at.
+		if (isatty(STDIN_FILENO)) {
+			(void)fchown(STDIN_FILENO, user->pw_uid, (gid_t)-1);
+		}
+		(void)setlogin(user->pw_name);
+		if (initgroups(user->pw_name, user->pw_gid) != 0 || setgid(user->pw_gid) != 0 ||
+			setuid(user->pw_uid) != 0) {
+			fprintf(stderr, "dsg: the rights of %s: %s\n", user->pw_name, strerror(errno));
+			_exit(NOT_STARTED);
+		}
 	}
 	environ = none;
 	setenv("PATH", _PATH_STDPATH, 1);

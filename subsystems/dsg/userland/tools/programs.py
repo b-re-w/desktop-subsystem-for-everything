@@ -30,7 +30,6 @@ TOOLS = {
     },
     "text_cmds": {
         "bin": "cat ed",
-        "sbin": "md5",
         "usr/bin": "banner bintrans col colrm column comm csplit cut expand fmt fold grep head join lam "
                    "look nl paste pr rev rs sed sort split tail tr ul unexpand uniq unvis vis wc",
     },
@@ -68,8 +67,7 @@ NAMES = {
     "usr/bin/chgrp": "../sbin/chown", "usr/bin/sum": "cksum", "bin/link": "ln", "bin/unlink": "rm",
     "usr/bin/base64": "bintrans", "usr/bin/uuencode": "bintrans", "usr/bin/uudecode": "bintrans",
     "usr/bin/uncompress": "compress", "usr/bin/zcat": "compress", "usr/bin/cpio": "../../bin/pax",
-    "usr/bin/tar": "../../bin/pax", "sbin/sha1": "md5", "sbin/sha256": "md5",
-    "sbin/sha512": "md5",
+    "usr/bin/tar": "../../bin/pax",
 }
 # Written for a program that the project makes a table for with a script of its own.
 TABLES = {"getconf": "fake-gperf.awk"}

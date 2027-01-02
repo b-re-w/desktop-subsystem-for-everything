@@ -41,6 +41,16 @@ pub fn data(state: &Path) -> PathBuf {
     state.join("data.hfs")
 }
 
+/// There once the guest has a user whom its shells are opened for.
+pub fn has_user(state: &Path) -> PathBuf {
+    state.join("user")
+}
+
+/// Held by the terminal that asks for that user.
+pub fn asking(state: &Path) -> PathBuf {
+    state.join("asking")
+}
+
 /// What the kernel said since the service last started it.
 pub fn kernel_log(state: &Path) -> PathBuf {
     state.join("kernel.log")

@@ -7,11 +7,14 @@
 //! dsg --version
 //! ```
 //!
+//! The first shell in a terminal asks for the name and the password of the guest's user, and every shell and
+//! command after that is that user's. A command before that is root's.
+//!
 //! DSG runs for as long as a shell is open.
 
 use std::process::ExitCode;
 
-use dsg_host_core::{places, starting};
+use dsg_host_core::{first_user, places, starting};
 use dsx_process::shell_client;
 use dsx_process::terminal::{fragment_json, profile, NOT_STARTED};
 
@@ -64,6 +67,14 @@ fn shell(command: Vec<String>) -> Result<i32, String> {
     let own = own.canonicalize().unwrap_or(own);
     let programs = own.parent().ok_or("dsg is in no folder")?;
     let spec = shell_client::here(command);
+    let _stays = if spec.command.is_empty() && spec.pty {
+        first_user::set_up(&state, programs)?
+    } else {
+        if std::env::var_os(first_user::ASKS).is_none() {
+            first_user::wait(&state)?;
+        }
+        None
+    };
     let connection = starting::shell(&state, programs, &spec)?;
     shell_client::run(connection, spec.pty)
 }

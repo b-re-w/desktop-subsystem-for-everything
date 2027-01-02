@@ -13,7 +13,9 @@
 - The kernel runs while a shell is open, and nothing of DSG runs after the last one closed.
 - Windows Terminal lists DSG, and a Linux desktop has it in its menu.
 - The command `dsg-kernel` of 0.0.1 is no command of yours any more: `dsg` takes its place.
-- No app with a window runs yet, there is no network, and every shell is root's.
+- The first shell in a terminal asks for the name and the password of your user there, as DSL does. Your home
+  is `/Users/<name>`.
+- No app with a window runs yet, there is no network, and there is no `sudo`.
 
 ## v0.0.1 (2026-12-28)
 
