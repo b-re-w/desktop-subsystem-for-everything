@@ -6,17 +6,20 @@ import SwiftUI
 /// is gone when it closes.
 public struct LicencesRow: View {
     private let words: LicenceWords
+    private let detail: String
     private let folders: () -> [LicenceFolder]
     private let more: (String) -> LicenceFolder?
     @State private var isOpen = false
 
     /// - Parameters:
     ///   - words: the words of the screen
+    ///   - detail: the line under the row's title, where the app has one of its own
     ///   - folders: the folders that have the lists
     ///   - more: where another list is that a work says it has
-    public init(words: LicenceWords, folders: @escaping () -> [LicenceFolder],
+    public init(words: LicenceWords, detail: String? = nil, folders: @escaping () -> [LicenceFolder],
                 more: @escaping (String) -> LicenceFolder? = { _ in nil }) {
         self.words = words
+        self.detail = detail ?? words["Card"]
         self.folders = folders
         self.more = more
     }
@@ -26,7 +29,7 @@ public struct LicencesRow: View {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(verbatim: words["Title"])
-                    Text(verbatim: words["Card"]).font(.callout).foregroundStyle(.secondary)
+                    Text(verbatim: detail).font(.callout).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer()
@@ -36,7 +39,7 @@ public struct LicencesRow: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(words["Title"])
-        .accessibilityHint(words["Card"])
+        .accessibilityHint(detail)
         .sheet(isPresented: $isOpen) { LicencesSheet(words: words, folders: folders(), more: more) }
     }
 }

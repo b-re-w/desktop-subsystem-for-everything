@@ -124,7 +124,8 @@ class TheList(unittest.TestCase):
         works = listing.android_works([
             gzip.compress(xml([("a", "libone", "/system/lib64/libone.so"), ("a", "libtwo", "/system/lib64/libtwo.so"),
                                ("b", "zebra", "/system/bin/zebra")], [("a", shared), ("b", "Copyright 2001 Zoe")])),
-            xml([("c", "vendorlib", "/vendor/lib64/vendorlib.so")], [("c", shared)])])
+            # Its numbers begin again, and mean other texts.
+            xml([("b", "vendorlib", "/vendor/lib64/vendorlib.so")], [("b", shared)])])
         self.assertEqual([work["name"] for work in works], ["libone (+2)", "zebra"])
         self.assertEqual(works[0]["about"], "libone, libtwo, vendorlib")
         self.assertEqual(works[1]["holders"], ["Copyright 2001 Zoe"])
@@ -164,14 +165,14 @@ class Words(unittest.TestCase):
                 wanted = [field for _, field, _, _ in string.Formatter().parse(tables["en"][key]) if field is not None]
                 self.assertTrue(text.strip(), f"{language}: {key}")
                 self.assertEqual(places, wanted, f"{language}: {key}")
-                self.assertNotIn("\u2014", text, f"{language}: {key}")
+                self.assertNotIn(chr(0x2014), text, f"{language}: {key}")
 
     def test_x_nfr6_every_purpose_is_told_in_every_language(self):
         for key, told in listing.purposes().items():
             self.assertEqual(list(told), list(listing.LANGUAGES), key)
             for language, text in told.items():
                 self.assertTrue(text.strip() and not text.endswith((".", "。")), f"{key} in {language}: {text}")
-                self.assertNotIn("\u2014", text, f"{key} in {language}")
+                self.assertNotIn(chr(0x2014), text, f"{key} in {language}")
 
 
 if __name__ == "__main__":

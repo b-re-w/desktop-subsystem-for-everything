@@ -28,20 +28,36 @@ public sealed class Kept : IValueConverter
 /// but the card and where the lists are.</summary>
 public sealed class LicencesCard : SettingCard
 {
+    private readonly TextBlock _detail;
+
     public LicencesCard()
     {
         var words = new LicenceWords(UiLanguage.Current.Tag);
         var lines = new StackPanel();
         // The card is in the page before its styles are known, and takes them as they come.
-        foreach (var (text, style) in new[] { (words["Title"], "CardTitle"), (words["Card"], "CardDescription") })
+        TextBlock Line(string style)
         {
-            var line = new TextBlock { Text = KoreanWords.Keep(text) };
+            var line = new TextBlock();
             line.SetResourceReference(StyleProperty, style);
             lines.Children.Add(line);
+            return line;
         }
+        Line("CardTitle").Text = KoreanWords.Keep(words["Title"]);
+        _detail = Line("CardDescription");
         Content = lines;
         AutomationProperties.SetName(this, words["Title"]);
-        AutomationProperties.SetHelpText(this, words["Card"]);
+        Detail = words["Card"];
+    }
+
+    /// <summary>The line under the title, which an app may have its own words for.</summary>
+    public string Detail
+    {
+        get => AutomationProperties.GetHelpText(this);
+        set
+        {
+            _detail.Text = KoreanWords.Keep(value);
+            AutomationProperties.SetHelpText(this, value);
+        }
     }
 
     /// <summary>Opens the licence screen over the page whose outermost grid is <paramref name="page"/>.</summary>

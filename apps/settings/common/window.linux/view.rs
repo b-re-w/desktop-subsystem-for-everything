@@ -42,9 +42,10 @@ impl Drop for Screen {
 }
 
 /// The row of a page that opens the screen in `navigation`: `folders` have the lists, and `more` says where another list
-/// is that a work names.
+/// is that a work names. `text` is the line under its title, where the app has one of its own.
 pub fn row(
     language: &str,
+    text: Option<&str>,
     navigation: &adw::NavigationView,
     app: App,
     folders: impl Fn() -> Vec<Folder> + 'static,
@@ -54,7 +55,7 @@ pub fn row(
     let row = link(
         app,
         words.get("Title"),
-        words.get("Card"),
+        text.unwrap_or(words.get("Card")),
         "go-next-symbolic",
     );
     let (language, navigation) = (language.to_owned(), navigation.downgrade());

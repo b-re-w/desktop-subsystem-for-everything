@@ -340,15 +340,6 @@ def works_here() -> list:
     return tomllib.loads((HERE / "works.toml").read_text(encoding="utf-8"))["work"]
 
 
-def host_of(target: str) -> str:
-    return "windows" if "windows" in target else "macos" if "apple" in target else "linux"
-
-
-def is_in(work: dict, of: str, host: str) -> bool:
-    """Whether the package of a subsystem for a host has the work."""
-    return of in work.get("of", [of]) and ("on" not in work or host in work["on"] or f"{of}:{host}" in work["on"])
-
-
 def offers(of: str, target: str, version: str, glibc: str) -> dict:
     """Where the source of each work is whose licence asks for it, in the words of NOTICE.txt."""
     winfsp = json.loads((HERE.parent / "windows/winfsp.json").read_text(encoding="utf-8"))
@@ -383,20 +374,9 @@ def text_named(folder: Path, name: str) -> tuple:
 
 def listed(folder: Path, of: str, target: str, version: str, glibc: str, crates: list) -> list:
     """The works of the package whose files are in `folder`."""
-    pinned, offered, found = revisions(), offers(of, target, version, glibc), []
-    for work in works_here():
-        if not is_in(work, of, host_of(target)):
-            continue
-        one = {key: work[key] for key in ("id", "name", "group", "licence", "holders", "purpose", "page") if key in work}
-        one["texts"] = [text_named(folder, name) for name in work["text"]]
-        one["source"] = work["source"].format(**pinned)
-        if "people" in work:
-            one["people"] = work["people"].format(**pinned)
-        if "changes" in work:
-            one["changes"] = f"{REPOSITORY}/tree/{commit_here()}/{work['changes']}"
-        if "offer" in work:
-            one["offer"] = "\n".join(offered[work["offer"]]())
-        found.append(one)
+    offered = {name: lambda lines=lines: "\n".join(lines()) for name, lines in offers(of, target, version, glibc).items()}
+    found = listing.hand_works(works_here(), of, listing.host_of(target), lambda _, name: text_named(folder, name),
+                               revisions(), offered, f"{REPOSITORY}/tree/{commit_here()}/")
     rust = rust_notices()
     return found + listing.rust_works(rust.read_text(encoding="utf-8"), listing.rust_licences(rust), "rust") + crates
 

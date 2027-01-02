@@ -255,7 +255,7 @@ fn licences_row(texts: &Texts, navigation: &adw::NavigationView) -> adw::ActionR
         let own = std::env::current_exe().unwrap_or_default();
         licences::folders(own.parent().unwrap_or(&own))
     };
-    view::row(texts.language(), navigation, app, folders, |_| None)
+    view::row(texts.language(), None, navigation, app, folders, |_| None)
 }
 
 /// The row of the subsystem at `kind` in [`KINDS`], which shows once its version is known.

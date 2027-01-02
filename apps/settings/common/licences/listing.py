@@ -378,6 +378,40 @@ def sections(text: str) -> dict:
     return {" ".join(name.split()): body.strip() for name, body in zip(parts[1::2], parts[2::2])}
 
 
+# --- The works that a product's own table names (works.toml), as no list of Cargo or NuGet has them.
+
+def host_of(target: str) -> str:
+    return "windows" if "windows" in target else "macos" if "apple" in target else "linux"
+
+
+def is_in(work: dict, of: str, host: str) -> bool:
+    """Whether the package of a product for a host has the work: `of` and `on` of its table say so, and
+    both leave it in where they are left out. An `on` may be of one product alone, as in dsl:windows."""
+    return of in work.get("of", [of]) and ("on" not in work or host in work["on"] or f"{of}:{host}" in work["on"])
+
+
+def hand_works(table: list, of: str, host: str, text, pinned: dict, offers: dict, changes: str) -> list:
+    """The works of the table that a package has. `text` gives a text by its name in the table, with its
+    title; `pinned` has the revisions that addresses name; `offers` say where the source of a work is, each
+    when it is asked; `changes` is the address that the folder of our changes to a work goes after."""
+    found = []
+    for work in table:
+        if not is_in(work, of, host):
+            continue
+        one = {key: work[key] for key in ("id", "name", "version", "group", "licence", "holders", "purpose", "page", "more")
+               if key in work}
+        one["texts"] = [text(work, name) for name in work["text"]]
+        for key in ("source", "people"):
+            if key in work:
+                one[key] = re.sub(r"\{(\w+)\}", lambda name: pinned[name[1]], work[key])
+        if "changes" in work:
+            one["changes"] = changes + work["changes"]
+        if "offer" in work:
+            one["offer"] = offers[work["offer"]]()
+        found.append(one)
+    return found
+
+
 # --- The NOTICE.xml.gz of an Android image.
 
 def android_works(files: list) -> list:
@@ -385,9 +419,10 @@ def android_works(files: list) -> list:
     have it. `files` are the contents of its NOTICE.xml.gz files, one for each partition."""
     import xml.etree.ElementTree as tree
     modules, contents = {}, {}
-    for packed in files:
+    for partition, packed in enumerate(files):
         for one in tree.fromstring(gzip.decompress(packed) if packed[:2] == b"\x1f\x8b" else packed):
-            key = one.get("contentId")
+            # A number of one file means another text in the next.
+            key = (partition, one.get("contentId"))
             if one.tag == "file-name":
                 name = one.get("lib") or (one.text or "").strip().rsplit("/", 1)[-1]
                 names = modules.setdefault(key, [])
