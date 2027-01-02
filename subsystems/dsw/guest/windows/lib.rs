@@ -5,13 +5,17 @@
 //!
 //! What does not need Windows for it is here: which windows the agent tells of ([`seen`]), what the service makes of it
 //! ([`told`]), how the two talk ([`pipe`]), and when it is enough of starting again ([`falls`]). So is which app the text goes to that the
-//! host's input method makes ([`typed`]), what a window becomes by
-//! the host's ([`arrange`]), and which account the apps run in ([`account`]).
+//! host's input method makes ([`typed`]), where a window is as the
+//! user sees it ([`frame`]), what a window becomes by the host's ([`arrange`]), and which account the apps run in ([`account`]).
 
 pub mod account;
 pub mod arrange;
 pub mod falls;
+pub mod frame;
 pub mod pipe;
+#[cfg(windows)]
+#[path = "printed.mingw.rs"]
+pub mod printed;
 pub mod queue;
 pub mod scale;
 pub mod seen;

@@ -6,11 +6,11 @@ use std::collections::HashMap;
 use std::ptr::null_mut;
 
 use dsw_guest_windows::arrange::{changes, for_windows, Do, Is, Screen};
+use dsw_guest_windows::printed::places;
 use dsw_guest_windows::seen::{Handle, Kind};
 use dsx_guest_windows::types::window_call::Call;
 use dsx_guest_windows::types::{CursorShape, Edge, Monitors, WindowConfigure};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
-use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -66,18 +66,12 @@ fn screen() -> Screen {
 }
 
 fn is(window: HWND) -> Is {
-    let (mut whole, mut seen) = (RECT::default(), RECT::default());
-    // SAFETY: a window that may be gone, and room of the sizes said.
+    let (whole, seen) = places(window as Handle).unwrap_or_default();
+    // SAFETY: only questions about a window, which may be gone.
     unsafe {
-        GetWindowRect(window, &mut whole);
-        let (what, len) = (DWMWA_EXTENDED_FRAME_BOUNDS as u32, size_of::<RECT>() as u32);
-        if DwmGetWindowAttribute(window, what, (&raw mut seen).cast(), len) != 0 {
-            seen = whole;
-        }
-        let of = |at: RECT| [at.left, at.top, at.right, at.bottom];
         Is {
-            seen: of(seen),
-            whole: of(whole),
+            seen,
+            whole,
             is_minimized: IsIconic(window) != 0,
             is_maximized: IsZoomed(window) != 0,
             can_be_maximized: GetWindowLongPtrW(window, GWL_STYLE) as u32 & WS_MAXIMIZEBOX != 0,

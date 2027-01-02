@@ -19,7 +19,9 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_MAP_READ, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
-use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+use windows::Win32::Graphics::Dxgi::{
+    CreateDXGIFactory1, IDXGIDevice, IDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE,
+};
 use windows::Win32::System::WinRT::Direct3D11::{
     CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess,
 };
@@ -142,6 +144,25 @@ pub struct Capture {
 /// Whether this Windows can do so at all.
 pub fn is_supported() -> bool {
     GraphicsCaptureSession::IsSupported().unwrap_or(false)
+}
+
+/// Whether there is a processor for graphics, and not only Windows' own software that stands for one.
+pub fn has_processor() -> bool {
+    /// The numbers of the maker and of the adapter that Windows makes up where there is none.
+    const NONE: (u32, u32) = (0x1414, 0x8C);
+    // SAFETY: only questions.
+    let adapters = unsafe { CreateDXGIFactory1::<IDXGIFactory1>() };
+    let Ok(adapters) = adapters else {
+        return false;
+    };
+    // SAFETY: as above.
+    let all = (0..).map_while(|number| unsafe { adapters.EnumAdapters1(number) }.ok());
+    // SAFETY: as above.
+    let mut all = all.filter_map(|one| unsafe { one.GetDesc1() }.ok());
+    all.any(|one| {
+        let is_software = one.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0;
+        !is_software && (one.VendorId, one.DeviceId) != NONE
+    })
 }
 
 impl Capture {

@@ -10,4 +10,4 @@
 #[path = "lib.mingw.rs"]
 mod inside;
 #[cfg(windows)]
-pub use inside::{is_supported, Capture, Drawer, Picture};
+pub use inside::{has_processor, is_supported, Capture, Drawer, Picture};

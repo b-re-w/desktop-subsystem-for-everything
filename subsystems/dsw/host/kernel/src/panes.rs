@@ -2,8 +2,12 @@
 //!
 //! Windows captures an app's window for the agent, which lends the picture. Of some windows it captures none: menus, lists
 //! and tips are not among those that it has for that. These are on the guest's screen as they look, above everything else,
-//! so their part of the screen's picture is theirs. Any other window without a picture of its own is shown in the same way,
-//! as far as no other window is above it.
+//! so their part of the screen's picture is theirs.
+//!
+//! Where Windows captures nothing, as without a processor for graphics, the agent has an app's window printed instead.
+//! Windows does not say when there is something new to print, but the screen shows it: the agent hears that a printed
+//! picture was read only once something new is where its window is, and prints the next one then. No app's window is ever
+//! shown by its part of the screen, where another app's may be.
 //!
 //! Both are frames of one window, so they are counted here as one row, and the guest hears only of its own.
 
@@ -13,6 +17,8 @@ use dsx_guest_windows::types::envelope::Body;
 use dsx_guest_windows::types::window_call::Call;
 use dsx_guest_windows::types::{MemoryFrame, MemoryFrameTaken, MemoryLayer};
 use dsx_protocol::control::Rect;
+
+use dsw_guest_windows::frame::PRINTED;
 
 /// The number of the buffer that is the whole screen. The guest's service counts up from 1, and never comes there.
 pub const SCREEN: u32 = u32::MAX;
@@ -53,6 +59,9 @@ struct Pane {
     last: u64,
     /// The guest's own frame that is not read yet: its number here and there.
     own: Option<(u64, u64)>,
+    /// Its own pictures are printed, and the number there of the last one that was read and that the guest has not heard of.
+    is_printed: bool,
+    held: Option<u64>,
     /// The frame of the screen that is not read yet.
     of_screen: Option<u64>,
     /// What of its part of the screen is new since the last.
@@ -63,6 +72,8 @@ pub struct Panes {
     screen: Place,
     all: HashMap<i32, Pane>,
     order: Vec<i32>,
+    /// What the guest is to hear.
+    tells: Vec<Body>,
 }
 
 impl Panes {
@@ -71,6 +82,7 @@ impl Panes {
             screen: [0, 0, width as i32, height as i32],
             all: HashMap::new(),
             order: Vec::new(),
+            tells: Vec::new(),
         }
     }
 
@@ -134,9 +146,33 @@ impl Panes {
         above.any(|one| !one.is_popup && !one.is_minimized && both(one.at, at).is_some())
     }
 
+    /// What the guest is to hear now, each once.
+    pub fn tells(&mut self) -> Vec<Body> {
+        std::mem::take(&mut self.tells)
+    }
+
+    /// Has the windows printed again that look otherwise than when they were.
+    fn print(&mut self) {
+        for (id, pane) in &mut self.all {
+            if !pane.is_printed || pane.is_minimized || pane.new.is_none() {
+                continue;
+            }
+            if let Some(frame) = pane.held.take() {
+                pane.new = None;
+                let display_id = *id as u32;
+                let taken = MemoryFrameTaken { display_id, frame };
+                self.tells.push(Body::MemoryFrameTaken(taken));
+            }
+        }
+    }
+
     fn show(&mut self) -> Vec<Body> {
+        self.print();
         let ready = self.all.iter().filter(|(id, pane)| {
-            let is_wanted = pane.own_image.is_none() && !pane.is_minimized && pane.new.is_some();
+            let is_wanted = pane.is_popup
+                && pane.own_image.is_none()
+                && !pane.is_minimized
+                && pane.new.is_some();
             is_wanted && pane.of_screen.is_none() && !self.is_hidden(**id, pane.at)
         });
         let mut ready: Vec<i32> = ready.map(|(id, _)| *id).collect();
@@ -182,11 +218,26 @@ impl Panes {
         }))
     }
 
-    /// The guest has a picture of a window itself. As it goes on, or `None` for a window that is not there.
+    /// The guest has a picture of a window itself. As it goes on, or `None` for one that nobody reads.
     pub fn captured(&mut self, mut frame: MemoryFrame) -> Option<Body> {
         let id = i32::try_from(frame.display_id).ok()?;
-        let pane = self.all.get_mut(&id)?;
+        let Some(pane) = self.all.get_mut(&id) else {
+            let taken = MemoryFrameTaken {
+                display_id: frame.display_id,
+                frame: frame.frame,
+            };
+            self.tells.push(Body::MemoryFrameTaken(taken));
+            return None;
+        };
         let image = frame.layers.first().map_or(0, |layer| layer.image);
+        pane.is_printed = (frame.layers.first()).is_some_and(|layer| layer.surface == PRINTED);
+        let is_empty = |new: &Rect| new.left >= new.right || new.top >= new.bottom;
+        if pane.is_printed && frame.changed.as_ref().is_some_and(is_empty) {
+            // What was new on the screen was nothing of this window.
+            pane.held = Some(frame.frame);
+            self.print();
+            return None;
+        }
         if pane.own_image.replace(image).is_none() {
             // Nothing of what the screen showed of it holds any more.
             frame.changed = None;
@@ -216,7 +267,10 @@ impl Panes {
             return (None, Vec::new());
         };
         pane.of_screen = pane.of_screen.filter(|frame| *frame > taken.frame);
-        let own = pane.own.take_if(|(here, _)| *here <= taken.frame);
+        let mut own = pane.own.take_if(|(here, _)| *here <= taken.frame);
+        if pane.is_printed {
+            pane.held = own.take().map(|(_, frame)| frame).or(pane.held);
+        }
         let own = own.map(|(_, frame)| {
             let display_id = taken.display_id;
             Body::MemoryFrameTaken(MemoryFrameTaken { display_id, frame })
@@ -227,7 +281,7 @@ impl Panes {
     /// The window manager wants all of a window again. The frames for that, where it has no picture of its own.
     pub fn wanted(&mut self, id: i32) -> Vec<Body> {
         if let Some(pane) = self.all.get_mut(&id) {
-            (pane.new, pane.of_screen) = (Some(pane.at), None);
+            (pane.new, pane.of_screen, pane.held) = (Some(pane.at), None, None);
         }
         self.show()
     }
@@ -322,38 +376,69 @@ mod tests {
     #[test]
     fn w_fr5_a_window_with_a_picture_of_its_own_is_not_taken_from_the_screen() {
         let mut panes = Panes::new((800, 600));
-        // Until there is one, the screen's is better than none.
-        let first = said(panes.hear(&window(1, [0, 0, 40, 30], 0)));
-        assert_eq!(first, [(1, 1, SCREEN, None)]);
-        // The first of its own is all new, and is counted on.
-        let now = said(panes.captured(own(1, 1)).into_iter().collect());
-        assert_eq!(now, [(1, 2, 5, None)]);
+        // Nor before there is one: another app's may be there.
+        assert_eq!(panes.hear(&window(1, [0, 0, 40, 30], 0)), []);
         assert_eq!(panes.painted([0, 0, 9, 9]), []);
-        // The guest hears of its own by its own number, and not of the other.
-        assert_eq!(panes.taken(&taken(1, 1)), (None, vec![]));
-        let heard = Body::MemoryFrameTaken(taken(1, 1));
-        assert_eq!(panes.taken(&taken(1, 2)), (Some(heard), vec![]));
-        let now = said(panes.captured(own(1, 2)).into_iter().collect());
-        assert_eq!(now, [(1, 3, 5, Some([1, 1, 2, 2]))]);
+        let now = said(panes.captured(own(1, 4)).into_iter().collect());
+        assert_eq!(now, [(1, 1, 5, None)]);
+        assert_eq!(panes.painted([0, 0, 9, 9]), []);
+        // The guest hears of it by its own number, at once.
+        let heard = Body::MemoryFrameTaken(taken(1, 4));
+        assert_eq!(panes.taken(&taken(1, 1)), (Some(heard), vec![]));
+        let now = said(panes.captured(own(1, 5)).into_iter().collect());
+        assert_eq!(now, [(1, 2, 5, Some([1, 1, 2, 2]))]);
+        assert_eq!(panes.tells(), []);
+        // One of a window that is gone is read by nobody.
         assert_eq!(panes.captured(own(7, 1)), None);
-        // When it has none any more, the screen's is all that there is.
-        panes.gone(99);
-        assert_eq!(panes.painted([0, 0, 9, 9]), []);
+        assert_eq!(panes.tells(), [Body::MemoryFrameTaken(taken(7, 1))]);
         panes.gone(5);
-        assert_eq!(said(panes.painted([0, 0, 9, 9])).len(), 1);
+        assert_eq!(panes.painted([0, 0, 9, 9]), []);
+    }
+
+    #[test]
+    fn w_fr5_a_printed_window_is_printed_again_when_something_new_is_where_it_is() {
+        let printed = |frame, changed| {
+            let mut frame = own(1, frame);
+            frame.layers[0].surface = PRINTED;
+            frame.changed = Some(rect(changed));
+            frame
+        };
+        let mut panes = Panes::new((800, 600));
+        panes.hear(&window(1, [100, 100, 140, 130], 0));
+        assert!(panes.captured(printed(1, [0, 0, 9, 9])).is_some());
+        // It was under way before the place was heard of, and so it is printed once more.
+        assert_eq!(panes.taken(&taken(1, 1)), (None, vec![]));
+        assert_eq!(panes.tells(), [Body::MemoryFrameTaken(taken(1, 1))]);
+        // Nothing of it was new. Nobody is shown that, and the guest waits.
+        assert_eq!(panes.captured(printed(2, [0; 4])), None);
+        assert_eq!(panes.painted([0, 0, 90, 90]), []);
+        assert_eq!(panes.tells(), []);
+        assert_eq!(panes.painted([90, 90, 101, 101]), []);
+        assert_eq!(panes.tells(), [Body::MemoryFrameTaken(taken(1, 2))]);
+        // What is new while one is printed or read has the next one printed after that, once.
+        panes.painted([100, 100, 110, 110]);
+        panes.painted([100, 100, 110, 110]);
+        assert_eq!(panes.tells(), []);
+        assert!(panes.captured(printed(3, [1, 1, 2, 2])).is_some());
+        assert_eq!(panes.tells(), []);
+        assert_eq!(panes.taken(&taken(1, 2)), (None, vec![]));
+        assert_eq!(panes.tells(), [Body::MemoryFrameTaken(taken(1, 3))]);
+        // One that is moved or comes back is another place to look at.
+        assert_eq!(panes.captured(printed(4, [0; 4])), None);
+        panes.hear(&window(1, [0, 0, 40, 30], 0));
+        assert_eq!(panes.tells(), [Body::MemoryFrameTaken(taken(1, 4))]);
     }
 
     #[test]
     fn w_fr5_what_is_behind_another_window_is_not_shown_as_that_one_looks() {
         let mut panes = Panes::new((800, 600));
-        panes.hear(&window(1, [0, 0, 400, 300], 0));
-        panes.hear(&window(2, [100, 100, 500, 400], 0));
+        panes.hear(&window(9, [0, 0, 5, 5], 0));
+        // A menu of one app that another app's window is above.
+        panes.hear(&window(1, [0, 0, 400, 300], 9));
         panes.taken(&taken(1, 1));
-        panes.taken(&taken(2, 1));
+        panes.hear(&window(2, [100, 100, 500, 400], 0));
         panes.hear(&order(&[2, 1]));
-        let now = said(panes.painted([100, 100, 200, 200]));
-        assert_eq!(now, [(2, 2, SCREEN, Some([0, 0, 100, 100]))]);
-        panes.taken(&taken(2, 2));
+        assert_eq!(panes.painted([100, 100, 200, 200]), []);
         // It is there again once the other one is gone.
         let gone = Body::WindowRemoved(TaskRemoved { task_id: 2 });
         assert_eq!(said(panes.hear(&gone)).len(), 1);

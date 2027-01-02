@@ -364,11 +364,18 @@ struct Out {
     /// The window manager has the screen's picture.
     has_screen: bool,
     glass: Arc<Glass>,
+    /// The connection with the guest.
+    link: Arc<Link>,
+    with: u64,
 }
 
 impl Out {
-    /// Says `all` to the window manager. Its end is heard of by the thread that waits for what it says.
+    /// Says `all` to the window manager, and to the guest what it is to hear now. The manager's end is heard of by the
+    /// thread that waits for what it says.
     fn say(&mut self, all: impl IntoIterator<Item = Body>) {
+        for body in self.panes.tells() {
+            let _ = self.link.send(self.with, encode(body));
+        }
         let Some(manager) = &mut self.manager else {
             return;
         };
@@ -394,10 +401,10 @@ impl Out {
     }
 
     /// The guest, by `link`, hears that the window manager read this frame, where it is one of its own.
-    fn taken(&mut self, taken: &MemoryFrameTaken, link: &Link, with: u64) {
+    fn taken(&mut self, taken: &MemoryFrameTaken) {
         let (own, next) = self.panes.taken(taken);
         if let Some(own) = own {
-            let _ = link.send(with, encode(own));
+            let _ = self.link.send(self.with, encode(own));
         }
         self.say(next);
     }
@@ -445,6 +452,8 @@ impl<'a> Shown<'a> {
             manager: None,
             has_screen: false,
             glass: Arc::clone(&glass),
+            link: Arc::clone(link),
+            with,
         }));
         let (looks, shows, number) = (Arc::clone(&glass), Arc::clone(&out), glass.waits());
         let thread = std::thread::Builder::new().name("dsw-screen".to_owned());
@@ -512,21 +521,20 @@ impl<'a> Shown<'a> {
                 if frame.layers.iter().any(|layer| layer.image == SCREEN) {
                     return Err("a picture of a buffer that is not lent".to_owned());
                 }
-                let (display_id, number) = (frame.display_id, frame.frame);
                 let mut out = locked(&self.out);
-                let has_manager = out.manager.is_some();
-                match out.panes.captured(frame).filter(|_| has_manager) {
-                    Some(frame) => out.say([frame]),
+                let frame = out.panes.captured(frame);
+                let read = match (&frame, out.manager.is_some()) {
                     // Nobody reads it, and the guest is not to wait for that.
-                    None => {
-                        let taken = MemoryFrameTaken {
-                            display_id,
-                            frame: number,
-                        };
-                        let taken = encode(Body::MemoryFrameTaken(taken));
-                        let _ = self.link.send(self.with, taken);
-                    }
+                    (Some(Body::MemoryFrame(frame)), false) => Some(MemoryFrameTaken {
+                        display_id: frame.display_id,
+                        frame: frame.frame,
+                    }),
+                    _ => None,
+                };
+                if let Some(read) = read {
+                    out.taken(&read);
                 }
+                out.say(frame);
             }
             Body::ImeEditor(_) | Body::ImeCursor(_) => {
                 checked::typed(&body)?;
@@ -639,7 +647,7 @@ impl<'a> Shown<'a> {
                 }
                 match heard {
                     FromManager::Said(Body::MemoryFrameTaken(taken)) => {
-                        locked(&out).taken(&taken, &link, with);
+                        locked(&out).taken(&taken);
                     }
                     FromManager::Said(body) if of_text(&body).is_some() => {
                         hands.comes(of_text(&body).unwrap_or(0), Step::Text(body));

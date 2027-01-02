@@ -15,6 +15,7 @@ use std::ptr::null_mut;
 use std::sync::mpsc::{channel, Receiver, Sender};
 
 use dsw_guest_windows::pipe::{hear, tell};
+use dsw_guest_windows::printed::places;
 use dsw_guest_windows::scale;
 use dsw_guest_windows::seen::{told_of, Handle, Kind, Look, Seen};
 use dsw_guest_windows::typed::change;
@@ -23,7 +24,7 @@ use dsx_guest_windows::types::{GuestSays, WindowCall, WindowCursor};
 use dsx_guest_windows::{decode, encode};
 use windows_sys::Win32::Foundation::{HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM, RECT};
 use windows_sys::Win32::Graphics::Dwm::{
-    DwmGetWindowAttribute, DWMWA_CAPTION_BUTTON_BOUNDS, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
+    DwmGetWindowAttribute, DWMWA_CAPTION_BUTTON_BOUNDS, DWMWA_CLOAKED,
 };
 use windows_sys::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromRect, MONITORINFO, MONITOR_DEFAULTTONEAREST,
@@ -309,7 +310,6 @@ fn of_app(window: HWND) -> HWND {
 
 /// Where the window is, as the user sees it: without the edges that only take the pointer.
 fn place(window: HWND, is_minimized: bool) -> [i32; 4] {
-    let mut at = RECT::default();
     // SAFETY: a window that may be gone, and room of the sizes said.
     unsafe {
         if is_minimized {
@@ -318,7 +318,7 @@ fn place(window: HWND, is_minimized: bool) -> [i32; 4] {
                 ..Default::default()
             };
             GetWindowPlacement(window, &mut told);
-            at = told.rcNormalPosition;
+            let at = told.rcNormalPosition;
             // It is told from where the part of the monitor begins that is for windows.
             let mut monitor = MONITORINFO {
                 cbSize: size_of::<MONITORINFO>() as u32,
@@ -334,13 +334,8 @@ fn place(window: HWND, is_minimized: bool) -> [i32; 4] {
                 at.bottom.saturating_add(down),
             ];
         }
-        let len = size_of::<RECT>() as u32;
-        let what = DWMWA_EXTENDED_FRAME_BOUNDS as u32;
-        if DwmGetWindowAttribute(window, what, (&raw mut at).cast(), len) != 0 {
-            GetWindowRect(window, &mut at);
-        }
     }
-    [at.left, at.top, at.right, at.bottom]
+    places(window as Handle).map_or([0; 4], |(_, seen)| seen)
 }
 
 /// Where the buttons of its title bar are, where Windows draws them.
