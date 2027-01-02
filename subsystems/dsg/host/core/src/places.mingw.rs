@@ -16,6 +16,9 @@ pub fn place(state: &Path, name: &str) -> String {
     format!(r"\\.\pipe\dsg-{:016x}-{name}", number(state.as_bytes()))
 }
 
+/// A pipe goes with the program that had it.
+pub fn forget(_state: &Path, _place: &str) {}
+
 pub fn make_folders(state: &Path) -> io::Result<()> {
     std::fs::create_dir_all(state)
 }

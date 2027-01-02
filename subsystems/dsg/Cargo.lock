@@ -333,6 +333,7 @@ dependencies = [
  "dsx-process",
  "dsx-protocol",
  "dsx-transport",
+ "libc",
 ]
 
 [[package]]

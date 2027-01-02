@@ -169,6 +169,15 @@ pub fn run(
     };
     let shells = Arc::new(Shells::default());
     let closed = Stop::new();
+    // The guest writes what it has to its disk as it ends, and then this does too.
+    #[cfg(unix)]
+    {
+        let (shells, closed) = (Arc::clone(&shells), closed.clone());
+        dsx_process::session_end::listen(move || {
+            shells.end("DSG shut down");
+            closed.stop();
+        });
+    }
     let first = shells.hold();
     let starter = tell(Ok(()));
     std::thread::scope(|scope| {
@@ -193,6 +202,7 @@ pub fn run(
         let ended = Lock::wait(&places::running(state))
             .map_err(|why| format!("waiting for the DSG before: {why}"))
             .and_then(|lock| {
+                places::forget(state, &place);
                 let mut kernel = start_kernel(&programs, state, &place)?;
                 let status = kernel.wait().map_err(|why| why.to_string())?;
                 // Restarting is an end like any other: the next shell starts the guest.

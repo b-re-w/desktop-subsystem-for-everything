@@ -444,6 +444,7 @@ fn g_fr1_a_shell_of_the_guest_works_as_on_a_mac() {
     });
     wrong.part("what the commands do", |wrong| {
         for (script, says) in [
+            ("uname -m; uname -s", "x86_64\nDarwin\n"),
             ("printf 'b 2\\na 1\\n' | sort | awk '{ print $2 * 21 }'", "21\n42\n"),
             ("cd /tmp && echo packed > p && gzip p && file p.gz | cut -c1-26 && gunzip -c p.gz", "p.gz: gzip compressed data\npacked\n"),
             ("cd /tmp && echo 1 > a && echo 2 > b; diff a b; cmp a b", "1c1\n< 1\n---\n> 2\na b differ: char 1, line 1\n"),
@@ -533,6 +534,53 @@ fn g_fr1_a_shell_of_the_guest_works_as_on_a_mac() {
     });
     drop(beside);
     dsg.ends();
+    #[cfg(unix)]
+    wrong.part("the host ends the service", |wrong| {
+        let guests = || -> Vec<String> {
+            let there = std::fs::read_dir(dsg.state.join("run")).unwrap();
+            there
+                .map(|file| file.unwrap().file_name().into_string().unwrap())
+                .filter(|name| name.starts_with(places::GUEST) && !name.ends_with(".listens"))
+                .collect()
+        };
+        let mut shell = dsg.open(
+            &[
+                "/bin/sh",
+                "-c",
+                "echo late > ~/late; echo is-$((6 * 7)); cat",
+            ],
+            false,
+        );
+        shell.until("is-42");
+        // The place has the number of the service's process in its name.
+        let found = guests();
+        wrong.is("the services", found.len(), 1);
+        let service: i32 = found[0].rsplit('-').next().unwrap().parse().unwrap();
+        // SAFETY: a plain signal, to the service that this test started.
+        unsafe { libc::kill(service, libc::SIGTERM) };
+        let ended = loop {
+            match next(&mut shell.stream) {
+                ShellReply::Output { .. } => {}
+                ShellReply::Exited { error, .. } => break error,
+            }
+        };
+        wrong.is(
+            "what a shell hears",
+            ended,
+            Some("DSG shut down".to_owned()),
+        );
+        dsg.ends();
+        // The kernel halted, and the service saw it.
+        wrong.is("a failure", places::failed_log(&dsg.state).exists(), false);
+        let log = std::fs::read_to_string(places::kernel_log(&dsg.state)).unwrap_or_default();
+        wrong.is("the kernel's halt", log.contains("CPU halted"), true);
+        wrong.is(
+            "what was written",
+            dsg.run(&["/bin/sh", "-c", "cat ~/late"], "").output,
+            "late\n".into(),
+        );
+        dsg.ends();
+    });
 
     drop(over);
     assert!(wrong.0.is_empty(), "{}", wrong.0.join("\n"));

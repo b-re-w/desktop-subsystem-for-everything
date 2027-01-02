@@ -31,6 +31,12 @@ pub fn make_folders(state: &Path) -> io::Result<()> {
     host::make_folders(state)
 }
 
+/// Takes away the places where services before this one answered their guests, and could not do it
+/// themselves. None of those guests runs any more, and `place` is this service's own.
+pub fn forget(state: &Path, place: &str) {
+    host::forget(state, place);
+}
+
 /// Held by the service while its kernel runs.
 pub fn running(state: &Path) -> PathBuf {
     state.join("running")
@@ -64,6 +70,22 @@ pub fn failed_log(state: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(unix)]
+    fn x_fr7_only_the_places_of_guests_that_are_gone_are_taken_away() {
+        let state = std::env::temp_dir().join(format!("dsg-places-{}", std::process::id()));
+        make_folders(&state).unwrap();
+        let own = place(&state, "guest-12");
+        let names = ["guest-1", "guest-123", "guest-12", "service", "told-9"];
+        for name in names {
+            std::fs::write(place(&state, name), b"").unwrap();
+        }
+        forget(&state, &own);
+        let left = names.map(|name| Path::new(&place(&state, name)).exists());
+        assert_eq!(left, [false, false, true, true, true]);
+        std::fs::remove_dir_all(state).unwrap();
+    }
 
     #[test]
     fn x_fr7_each_state_has_places_of_its_own_that_every_program_finds() {
