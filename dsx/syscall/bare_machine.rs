@@ -20,17 +20,11 @@ pub fn ticks() -> Option<u64> {
 /// answered by nothing. Each is a word of 32 bits, as the devices have them that are read and written so.
 pub type Registers<'a> = Box<dyn FnMut(u64, Option<u32>) -> u32 + Send + 'a>;
 
-/// How many processors a compartment may have here, for a computer with as many as the host: one where the host's way has no
-/// more.
+/// How many processors a compartment may have here, for a computer with as many as the host.
 pub fn most_processors() -> u32 {
     /// The numbers that a processor's own interrupt controller has for one, without the last, which is for all.
     const NUMBERS: usize = 255;
-    match cfg!(windows) {
-        true => {
-            std::thread::available_parallelism().map_or(1, |count| count.get().min(NUMBERS) as u32)
-        }
-        false => 1,
-    }
+    std::thread::available_parallelism().map_or(1, |count| count.get().min(NUMBERS) as u32)
 }
 
 /// Stops a compartment's run from another thread ([`Bare::stopper`]). It may outlive the compartment.
@@ -196,13 +190,18 @@ mod tests {
 
     /// Memory with `code` of 64 bits in it, and how a processor begins with that.
     fn with(code: &[u8]) -> (Pool, Start) {
-        let pool = Pool::create(1 << 20).unwrap();
-        pool.commit(0, pool.len()).unwrap();
+        with_memory(1 << 20, code)
+    }
+
+    /// The same with `len` bytes of memory, of which only the first MiB is there. Each address up to 1 GiB is its place.
+    pub(super) fn with_memory(len: u64, code: &[u8]) -> (Pool, Start) {
+        let pool = Pool::create(len).unwrap();
+        pool.commit(0, 1 << 20).unwrap();
         let word = |at: u64, word: u64| pool.write(at, &word.to_le_bytes()).unwrap();
-        // The third table has the first 2 MiB in one piece.
+        // The third table has pieces of 2 MiB.
         word(TABLES, (TABLES + PAGE) | 3);
         word(TABLES + PAGE, (TABLES + 2 * PAGE) | 3);
-        word(TABLES + 2 * PAGE, 0x83);
+        (0..512).for_each(|piece| word(TABLES + 2 * PAGE + piece * 8, piece << 21 | 0x83));
         word(SEGMENTS + 0x10, 0x0020_9B00_0000_0000);
         word(SEGMENTS + 0x18, 0x00CF_9300_0000_FFFF);
         let task = u64::from(TASK_LEN - 1) | TASK << 16 | 0x89 << 40;
@@ -307,25 +306,76 @@ mod tests {
         stopper.stop().unwrap();
     }
 
-    #[test]
-    #[ignore = "needs a hypervisor of the host's"]
-    fn x_nfr4_the_processors_interrupt_controller_says_what_its_timer_does() {
-        // `mov eax, 0xFEE00000` needs the page of the controller: it is mapped below. `mov dword ptr [rax + 0xF0], 0x1FF`, the
-        // timer kept off with the number 0x40 and 1000 to count, and `out 0x81, al`.
-        let mut code = vec![0xB8, 0, 0, 0xE0, 0xFE];
-        for (place, word) in [(0xF0u32, 0x1FFu32), (0x320, 0x1_0040), (0x380, 1000)] {
-            code.extend([0xC7, 0x80]);
-            code.extend(place.to_le_bytes());
-            code.extend(word.to_le_bytes());
-        }
-        code.extend([0xE6, 0x81]);
-        let (pool, start) = with(&code);
+    /// Has the address of the processors' interrupt controllers lead there.
+    fn has_controller(pool: &Pool) {
         // The fourth GiB begins with a table of its own, whose piece of 2 MiB is at the controller. It is not kept in a cache.
         let word = |at: u64, word: u64| pool.write(at, &word.to_le_bytes()).unwrap();
         let more = TABLES + 3 * PAGE;
         word(TABLES + PAGE + 3 * 8, more | 3);
         let piece = LOCAL_APIC >> 21 & 511;
         word(more + piece * 8, LOCAL_APIC | 0x9B);
+    }
+
+    /// `mov dword ptr [rdi + place], value` for each of these, where `edi` has the address of the controllers first.
+    fn tells_controller(all: &[(u32, u32)]) -> Vec<u8> {
+        let mut code = vec![0xBF];
+        code.extend((LOCAL_APIC as u32).to_le_bytes());
+        for (place, value) in all {
+            code.extend([0xC7, 0x87]);
+            code.extend(place.to_le_bytes());
+            code.extend(value.to_le_bytes());
+        }
+        code
+    }
+
+    /// A kernel has its other processors begin by what it writes to its interrupt controller, as on any computer: each
+    /// begins in the mode of old, at the page that it is told. Until then it does nothing, and all of them are stopped
+    /// together.
+    #[test]
+    #[ignore = "needs a hypervisor of the host's"]
+    fn x_fr15_a_second_processor_begins_where_the_first_has_it_begin() {
+        const BEGINS: u64 = 10 * PAGE;
+        // It is turned on, and tells number 1 to be as new and to begin at that page.
+        let mut code = tells_controller(&[
+            (0xF0, 0x1FF),
+            (0x310, 1 << 24),
+            (0x300, 0x4500),
+            (0x300, 0x4600 | (BEGINS / PAGE) as u32),
+        ]);
+        // `hlt`, for good.
+        code.extend([0xF4, 0xEB, 0xFD]);
+        let (pool, start) = with(&code);
+        has_controller(&pool);
+        // With 16 bits: `mov al, 7`, `out 0x80, al`, `hlt`, for good.
+        let second = [0xB0, 7, 0xE6, 0x80, 0xF4, 0xEB, 0xFD];
+        pool.write(BEGINS, &second).unwrap();
+        let mut first = Bare::first_of(&pool, 2).unwrap();
+        first.start(&start).unwrap();
+        let stopper = first.stopper().unwrap();
+        let mut second = first.others().unwrap().pop().unwrap();
+        std::thread::scope(|threads| {
+            let runs = threads.spawn(|| first.run().unwrap());
+            let began = second.run().unwrap();
+            stopper.stop().unwrap();
+            assert_eq!(runs.join().unwrap(), Left::Interrupted);
+            let wrote = Left::PortWrite {
+                port: 0x80,
+                len: 1,
+                value: 7,
+            };
+            assert_eq!(began, wrote);
+            assert_eq!(second.run().unwrap(), Left::Interrupted);
+        });
+    }
+
+    #[test]
+    #[ignore = "needs a hypervisor of the host's"]
+    fn x_nfr4_the_processors_interrupt_controller_says_what_its_timer_does() {
+        // The timer kept off with the number 0x40 and 1000 to count, and `out 0x81, al`.
+        let mut code = tells_controller(&[(0xF0, 0x1FF), (0x320, 0x1_0040), (0x380, 1000)]);
+        code.extend([0xE6, 0x81]);
+        let (pool, start) = with(&code);
+        has_controller(&pool);
         let mut bare = Bare::new(&pool).unwrap();
         bare.start(&start).unwrap();
         assert!(matches!(

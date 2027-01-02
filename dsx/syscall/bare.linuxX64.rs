@@ -1,7 +1,8 @@
-//! The kernel's own compartment on a Linux host: a machine of KVM's with one processor.
+//! The kernel's own compartment on a Linux host: a machine of KVM's. Each of its processors runs in a thread of its own.
 //!
-//! KVM keeps the processor's own interrupt controller and its timer, so a processor that waits
-//! sleeps in the host until there is something for it.
+//! KVM keeps each processor's own interrupt controller and its timer, so a processor that waits
+//! sleeps in the host until there is something for it. It also carries what one processor says to another by these: the
+//! first has the others begin so.
 
 use crate::bare::{described, Controller, Counts, Left, Standing, Start, Table, HYPERVISORS};
 use crate::compartment::{
@@ -15,12 +16,13 @@ use dsx_memory::Pool;
 use std::io::{Error, ErrorKind, Result};
 use std::marker::PhantomData;
 use std::os::fd::{AsRawFd, OwnedFd};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 const ENABLE_CAP: u64 = 0x4068_AEA3;
 const CHECK_EXTENSION: u64 = crate::compartment::CHECK_EXTENSION;
 const CAP_SPLIT_IRQCHIP: u32 = 121;
 const CAP_USER_SPACE_MSR: u32 = 188;
+const CAP_MAX_VCPUS: u64 = 66;
 const SIGNAL_MSI: u64 = 0x4020_AEA5;
 const SET_SIGNAL_MASK: u64 = 0x4004_AE8B;
 const GET_LAPIC: u64 = 0x8400_AE8E;
@@ -84,32 +86,61 @@ pub fn ticks() -> Result<u64> {
 /// that is left over when the compartment goes does nothing either.
 const STOPS: libc::c_int = libc::SIGURG;
 
-/// The thread that runs the processor, for as long as there is one.
+/// Who runs a processor.
+enum Runner {
+    /// Nobody yet, and whether it is to stop before it begins.
+    None {
+        is_stopped: bool,
+    },
+    Thread(libc::pid_t),
+    /// It is gone.
+    Over,
+}
+
+/// The threads that run the processors, for as long as there are any.
 #[derive(Clone)]
-pub struct Stopper(Arc<Mutex<Option<libc::pid_t>>>);
+pub struct Stopper(Arc<[Mutex<Runner>]>);
 
 impl Stopper {
+    fn of(count: u32) -> Self {
+        let one = |_| Mutex::new(Runner::None { is_stopped: false });
+        Self((0..count).map(one).collect())
+    }
+
+    fn of_one(&self, index: u32) -> MutexGuard<'_, Runner> {
+        let one = &self.0[index as usize];
+        one.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub fn stop(&self) -> Result<()> {
-        // Held until the call is over, so that the thread is not another one meanwhile.
-        let thread = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(thread) = *thread else {
-            return Ok(());
-        };
-        // SAFETY: the call takes numbers alone.
-        match unsafe { libc::syscall(libc::SYS_tgkill, libc::getpid(), thread, STOPS) } {
-            0 => Ok(()),
-            _ => Err(Error::last_os_error()),
+        for index in 0..self.0.len() as u32 {
+            // Held until the call is over, so that the thread is not another one meanwhile.
+            let thread = match &mut *self.of_one(index) {
+                Runner::Over => continue,
+                Runner::None { is_stopped } => {
+                    *is_stopped = true;
+                    continue;
+                }
+                Runner::Thread(thread) => *thread,
+            };
+            // SAFETY: the call takes numbers alone.
+            let done = unsafe { libc::syscall(libc::SYS_tgkill, libc::getpid(), thread, STOPS) };
+            let why = Error::last_os_error();
+            // A thread that ended runs nothing.
+            if done != 0 && why.raw_os_error() != Some(libc::ESRCH) {
+                return Err(why);
+            }
         }
+        Ok(())
     }
 }
 
 /// Keeps the signal of a [`Stopper`] off the thread that made this, until it goes.
 struct Stops {
-    stopper: Stopper,
+    /// The thread, as it knows itself.
+    thread: std::thread::ThreadId,
     /// What the thread kept off before.
     before: libc::sigset_t,
-    // What a thread keeps off is its own, so this stays with the one that made it.
-    _thread: PhantomData<*const ()>,
 }
 
 /// A set of signals with nothing in it, and one with that signal alone.
@@ -125,6 +156,7 @@ fn signals() -> [libc::sigset_t; 2] {
 }
 
 impl Stops {
+    /// For the thread that this is called in.
     fn begin() -> Result<Self> {
         let [mut before, own] = signals();
         // SAFETY: a set to read and one to fill.
@@ -132,13 +164,14 @@ impl Stops {
             0 => {}
             why => return Err(Error::from_raw_os_error(why)),
         }
-        // SAFETY: the call takes nothing.
-        let thread = unsafe { libc::gettid() };
         Ok(Self {
-            stopper: Stopper(Arc::new(Mutex::new(Some(thread)))),
+            thread: std::thread::current().id(),
             before,
-            _thread: PhantomData,
         })
+    }
+
+    fn is_this_thread(&self) -> bool {
+        self.thread == std::thread::current().id()
     }
 
     /// What the thread is to keep off while the processor runs, as KVM takes it: how many bytes it has, and a bit for each
@@ -169,7 +202,10 @@ impl Stops {
 
 impl Drop for Stops {
     fn drop(&mut self) {
-        *(self.stopper.0.lock()).unwrap_or_else(PoisonError::into_inner) = None;
+        // What another thread keeps off is for that one to say, and it goes with it.
+        if !self.is_this_thread() {
+            return;
+        }
         self.take();
         // SAFETY: the set is what this thread had before.
         unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, &self.before, std::ptr::null_mut()) };
@@ -185,7 +221,7 @@ impl Raiser {
         let Some(vm) = self.0.upgrade() else {
             return Ok(());
         };
-        // At an edge. There is one processor, and whom it is for is in the address as on any computer.
+        // At an edge. Whom it is for is in the address as on any computer.
         let message = Message {
             address: crate::bare::LOCAL_APIC
                 | u64::from(to.destination) << 12
@@ -201,26 +237,38 @@ impl Raiser {
     }
 }
 
+/// What all processors of a machine have together.
+struct Shared<'a> {
+    vm: Arc<OwnedFd>,
+    stopper: Stopper,
+    /// The page of a device's registers, and who answers there.
+    registers: Mutex<Option<(u64, crate::bare::Registers<'a>)>>,
+    memory: u64,
+    _memory: PhantomData<&'a Pool>,
+}
+
+/// One processor of a machine.
 pub struct Bare<'a> {
     // The page goes first: it is the processor's, and that is the machine's.
     page: Page,
     page_len: usize,
     vcpu: OwnedFd,
-    vm: Arc<OwnedFd>,
+    index: u32,
     asked: Asked,
     counts: Counts,
-    registers: Option<(u64, crate::bare::Registers<'a>)>,
-    memory: u64,
-    stops: Stops,
-    _memory: PhantomData<&'a Pool>,
+    /// From its first run on. It runs in that thread alone.
+    stops: Option<Stops>,
+    /// The processors behind this one, which nobody asked for yet.
+    others: Mutex<Vec<Bare<'a>>>,
+    shared: Arc<Shared<'a>>,
 }
 
-// SAFETY: the page is a mapping that this value alone has, and KVM lets a processor go from one thread to another between its
-// runs.
+// SAFETY: the page is a mapping that this value alone has, and KVM answers for a processor whichever thread asks.
 unsafe impl Send for Bare<'_> {}
 
 impl Drop for Bare<'_> {
     fn drop(&mut self) {
+        *self.shared.stopper.of_one(self.index) = Runner::Over;
         // SAFETY: the mapping is this value's own.
         unsafe { self.page.unmap(self.page_len) };
     }
@@ -229,12 +277,6 @@ impl Drop for Bare<'_> {
 impl<'a> Bare<'a> {
     /// KVM has no way to tell of a fault that the code handles itself, which `watch` asks for.
     pub fn new(pool: &'a Pool, watch: Option<bool>, count: u32) -> Result<Self> {
-        if count != 1 {
-            return Err(Error::new(
-                ErrorKind::Unsupported,
-                "a compartment of the host's KVM has one processor here",
-            ));
-        }
         if watch.is_some() {
             return Err(Error::new(
                 ErrorKind::Unsupported,
@@ -242,6 +284,14 @@ impl<'a> Bare<'a> {
             ));
         }
         let kvm = kvm()?;
+        // SAFETY: the request takes a number.
+        let most = unsafe { asked(kvm.as_raw_fd(), CHECK_EXTENSION, CAP_MAX_VCPUS)? };
+        if i64::from(count) > most.max(1) {
+            return Err(Error::new(
+                ErrorKind::Unsupported,
+                format!("the host's KVM has no more than {most} processors for a program"),
+            ));
+        }
         // SAFETY (each request below): it takes the number or the structure it is given.
         let vm = owned(unsafe { asked(kvm.as_raw_fd(), CREATE_VM, 0)? });
         take_room(&vm, pool.len())?;
@@ -278,45 +328,86 @@ impl<'a> Bare<'a> {
                 &raw const slot as u64,
             )?
         };
-        let vcpu = owned(unsafe { asked(vm.as_raw_fd(), CREATE_VCPU, 0)? });
-
-        let mut leaves = supported(&kvm)?;
-        describe(&mut leaves);
-        unsafe { asked(vcpu.as_raw_fd(), SET_CPUID2, leaves.as_ptr() as u64)? };
-        let stops = Stops::begin()?;
-        let kept_off = stops.while_it_runs();
-        unsafe { asked(vcpu.as_raw_fd(), SET_SIGNAL_MASK, kept_off.as_ptr() as u64)? };
+        let supported = supported(&kvm)?;
         let page_len = unsafe { asked(kvm.as_raw_fd(), GET_VCPU_MMAP_SIZE, 0)? } as usize;
-        let page = Page::map(vcpu.as_raw_fd(), page_len)?;
-        page.keep();
-        Ok(Self {
-            page,
-            page_len,
-            vcpu,
+        let shared = Arc::new(Shared {
             vm: Arc::new(vm),
-            asked: Asked::Nothing,
-            counts: Counts::default(),
-            registers: None,
+            stopper: Stopper::of(count),
+            registers: Mutex::new(None),
             memory: pool.len(),
-            stops,
             _memory: PhantomData,
-        })
+        });
+        let one = |index: u32| -> Result<Self> {
+            // SAFETY: as above.
+            let vcpu = owned(unsafe { asked(shared.vm.as_raw_fd(), CREATE_VCPU, index.into())? });
+            let mut leaves = supported.clone();
+            describe(&mut leaves, (index, count));
+            unsafe { asked(vcpu.as_raw_fd(), SET_CPUID2, leaves.as_ptr() as u64)? };
+            let page = Page::map(vcpu.as_raw_fd(), page_len)?;
+            page.keep();
+            Ok(Self {
+                page,
+                page_len,
+                vcpu,
+                index,
+                asked: Asked::Nothing,
+                counts: Counts::default(),
+                stops: None,
+                others: Mutex::default(),
+                shared: Arc::clone(&shared),
+            })
+        };
+        let first = one(0)?;
+        // All are made before any runs. KVM has each but the first wait until another one has it begin.
+        let others: Result<Vec<Self>> = (1..count).map(one).collect();
+        *first.others.lock().unwrap_or_else(PoisonError::into_inner) = others?;
+        Ok(first)
     }
 
+    /// The processors behind the first, for whoever asks first.
     pub fn others(&self) -> Result<Vec<Self>> {
-        Ok(Vec::new())
+        let mut others = self.others.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(std::mem::take(&mut others))
     }
 
     pub fn stopper(&self) -> Result<Stopper> {
-        Ok(self.stops.stopper.clone())
+        Ok(self.shared.stopper.clone())
+    }
+
+    /// Has this thread be the one that runs the processor. `false` when it was to stop before.
+    fn begins(&mut self) -> Result<bool> {
+        if let Some(stops) = &self.stops {
+            return match stops.is_this_thread() {
+                true => Ok(true),
+                false => Err(Error::other(
+                    "a processor runs in one thread from its first run on",
+                )),
+            };
+        }
+        let stops = Stops::begin()?;
+        let kept_off = stops.while_it_runs();
+        // SAFETY: the request takes the structure.
+        unsafe {
+            asked(
+                self.vcpu.as_raw_fd(),
+                SET_SIGNAL_MASK,
+                kept_off.as_ptr() as u64,
+            )?
+        };
+        self.stops = Some(stops);
+        // SAFETY: the call takes nothing.
+        let thread = Runner::Thread(unsafe { libc::gettid() });
+        let before = std::mem::replace(&mut *self.shared.stopper.of_one(self.index), thread);
+        Ok(!matches!(before, Runner::None { is_stopped: true }))
     }
 
     pub fn memory(&self) -> u64 {
-        self.memory
+        self.shared.memory
     }
 
     pub fn answers(&mut self, page: u64, registers: crate::bare::Registers<'a>) -> Result<()> {
-        self.registers = Some((page, registers));
+        let mut held = (self.shared.registers.lock()).unwrap_or_else(PoisonError::into_inner);
+        *held = Some((page, registers));
         Ok(())
     }
 
@@ -325,7 +416,8 @@ impl<'a> Bare<'a> {
     fn registers(&mut self) -> bool {
         let page = self.page;
         let at = u64::from_le_bytes(page.bytes(REASON));
-        let Some((device, registers)) = &mut self.registers else {
+        let mut held = (self.shared.registers.lock()).unwrap_or_else(PoisonError::into_inner);
+        let Some((device, registers)) = &mut *held else {
             return false;
         };
         let Some(place) = at.checked_sub(*device).filter(|at| *at < dsx_memory::PAGE) else {
@@ -343,7 +435,7 @@ impl<'a> Bare<'a> {
     }
 
     pub fn raiser(&self) -> Raiser {
-        Raiser(Arc::downgrade(&self.vm))
+        Raiser(Arc::downgrade(&self.shared.vm))
     }
 
     /// Nothing is watched here.
@@ -400,6 +492,9 @@ impl<'a> Bare<'a> {
     }
 
     pub fn run(&mut self) -> Result<Left> {
+        if !self.begins()? {
+            return Ok(Left::Interrupted);
+        }
         loop {
             if let Some(left) = self.run_once()? {
                 return Ok(left);
@@ -414,9 +509,13 @@ impl<'a> Bare<'a> {
         match unsafe { asked(self.vcpu.as_raw_fd(), crate::compartment::RUN, 0) } {
             Ok(_) => {}
             Err(why) if why.kind() == ErrorKind::Interrupted => {
-                self.stops.take();
+                if let Some(stops) = &self.stops {
+                    stops.take();
+                }
                 return Ok(Some(Left::Interrupted));
             }
+            // One that waited was told to begin just now.
+            Err(why) if why.kind() == ErrorKind::WouldBlock => return Ok(None),
             Err(why) => {
                 let why = format!("the host's KVM ended the run: {why}");
                 return Ok(Some(Left::Broken(why)));
@@ -548,18 +647,26 @@ fn nothing_asked() -> Error {
 /// which KVM adds itself: a count, a gap, and entries of ten words, the leaf, the one below it, flags,
 /// four values, and room. KVM's own leaves are taken out, and it answers for one that is not there as a
 /// processor does.
-fn describe(leaves: &mut Vec<u32>) {
+fn describe(leaves: &mut Vec<u32>, place: (u32, u32)) {
+    /// How the processors lie together: of each of these two, the part of a core and that of the package.
+    const TOGETHER: [u32; 2] = [0xB, 0x1F];
     let count = leaves[0] as usize;
     let mut own = Vec::with_capacity(count * 10);
     for entry in leaves[2..][..count * 10].chunks_exact(10) {
-        if HYPERVISORS.contains(&entry[0]) {
+        if HYPERVISORS.contains(&entry[0]) || TOGETHER.contains(&entry[0]) && entry[1] != 0 {
             continue;
         }
         let values = [entry[3], entry[4], entry[5], entry[6]];
-        let values = described(entry[0], entry[1], values, 0, (0, 1));
+        let values = described(entry[0], entry[1], values, 0, place);
         own.extend_from_slice(&entry[..3]);
         own.extend(values);
         own.extend_from_slice(&entry[7..]);
+        // KVM has the first part alone, with nothing in it.
+        if TOGETHER.contains(&entry[0]) && entry[1] == 0 {
+            own.extend([entry[0], 1, entry[2]]);
+            own.extend(described(entry[0], 1, [0; 4], 0, place));
+            own.extend_from_slice(&entry[7..]);
+        }
     }
     leaves.truncate(2);
     leaves[0] = (own.len() / 10) as u32;
@@ -637,7 +744,7 @@ mod tests {
         leaves.extend([7, 0, 1, 1, 2, 3, 4, 0, 0, 0]);
         // Room that KVM left empty.
         leaves.extend([0; 20]);
-        describe(&mut leaves);
+        describe(&mut leaves, (0, 1));
         assert_eq!((leaves[0], leaves.len()), (2, 22));
         assert_eq!(leaves[2..9], [1, 0, 0, 5, 6 | 1 << 16, 0, 8]);
         assert_eq!(leaves[12..19], [7, 0, 1, 1, 2, 3, 4]);
@@ -666,12 +773,49 @@ mod tests {
         }
     }
 
+    fn of_this_thread() -> Stopper {
+        let stopper = Stopper::of(1);
+        // SAFETY: the call takes nothing.
+        *stopper.of_one(0) = Runner::Thread(unsafe { libc::gettid() });
+        stopper
+    }
+
+    #[test]
+    fn x_fr15_a_stop_is_for_every_processor_whether_it_runs_yet_or_not() {
+        let stopper = Stopper::of(3);
+        // One that runs in a thread that is over, and one that is gone.
+        let ended = std::thread::spawn(|| {
+            // SAFETY: the call takes nothing.
+            Runner::Thread(unsafe { libc::gettid() })
+        });
+        *stopper.of_one(1) = ended.join().unwrap();
+        *stopper.of_one(2) = Runner::Over;
+        stopper.stop().unwrap();
+        let first = stopper.of_one(0);
+        assert!(matches!(*first, Runner::None { is_stopped: true }));
+    }
+
+    #[test]
+    fn x_fr15_each_processor_is_told_how_all_lie_together() {
+        // KVM has an empty first part, or several of them.
+        for parts in [1, 3] {
+            let mut leaves = vec![parts, 0];
+            for part in 0..parts {
+                leaves.extend([0xB, part, 1, 0, 0, 0, 0, 0, 0, 0]);
+            }
+            describe(&mut leaves, (2, 4));
+            assert_eq!(leaves[0], 2);
+            assert_eq!(leaves[2..9], [0xB, 0, 1, 0, 1, 0x100, 2]);
+            assert_eq!(leaves[12..19], [0xB, 1, 1, 2, 4, 0x201, 2]);
+        }
+    }
+
     #[test]
     fn x_fr24_a_stop_waits_for_the_next_run_and_ends_one_alone() {
         assert_eq!(waits_and_is_kept_off(), (false, false));
         let stops = Stops::begin().unwrap();
         assert!(!stops.take(), "nobody asked yet");
-        let stopper = stops.stopper.clone();
+        let stopper = of_this_thread();
         // From another thread, twice before the run that it is for.
         let asks = move || (stopper.stop().unwrap(), stopper.stop().unwrap());
         std::thread::spawn(asks).join().unwrap();
@@ -683,9 +827,10 @@ mod tests {
     #[test]
     fn x_fr24_a_stopper_that_outlives_its_compartment_stops_nothing_and_leaves_nothing() {
         let stops = Stops::begin().unwrap();
-        let stopper = stops.stopper.clone();
+        let stopper = of_this_thread();
         stopper.stop().unwrap();
         drop(stops);
+        *stopper.of_one(0) = Runner::Over;
         stopper.stop().unwrap();
         assert_eq!(waits_and_is_kept_off(), (false, false));
     }
