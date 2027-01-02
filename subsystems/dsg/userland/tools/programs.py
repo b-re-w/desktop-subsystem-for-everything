@@ -108,7 +108,7 @@ done
 command=({self.b.ccache or ''} {self.b.tool('clang')} {flags} -w)
 if [[ -n "$link" ]]; then
     exec "${{command[@]}}" -fuse-ld=lld -nostdlib -Wl,-w -Wl,-adhoc_codesign -Wl,-fixup_chains {self.tree} \\
-        "$@" {self.system}
+        "$@" ${{DSG_LINKS_ALSO:-}} {self.system}
 fi
 exec "${{command[@]}}" -ffile-prefix-map={self.b.work}= "$@"
 """)
@@ -346,7 +346,9 @@ exec "${{command[@]}}" -ffile-prefix-map={self.b.work}= "$@"
             "--disable-zlib", "--disable-nls", "--disable-log-server", "--disable-log-client",
             "--disable-hardening", "--disable-year2038",
         ], {
-            "CPPFLAGS": "-Dcrypt=dsg_crypt", "LIBS": str(library), "HOSTCC": "cc",
+            "CPPFLAGS": "-Dcrypt=dsg_crypt",
+            # Not as a library of configure's, which would give it to the compiler of this computer too.
+            "DSG_LINKS_ALSO": str(library),
             # A program of this system finds each name in the library that it says.
             "ax_cv_check_ldflags___Wl__force_flat_namespace": "no",
             "ax_cv_check_ldflags___Wl__flat_namespace": "no",
