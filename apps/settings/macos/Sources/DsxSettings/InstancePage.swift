@@ -486,6 +486,7 @@ private struct AboutPage: View {
             LabeledContent(texts["About_Version"], value: model.updates.first { $0.kind == item.kind }?.version ?? "")
             LabeledContent(texts["About_Kernel"], value: kernel)
                 .task { kernel = await model.kernel(of: item) }
+            DsxLicencesRow()
         }
     }
 }

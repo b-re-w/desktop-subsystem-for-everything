@@ -15,9 +15,10 @@ built="$(swift build -c release --package-path "$own" --show-bin-path)"
 
 app="$folder/DSX Settings.app"
 rm -rf "$app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/texts"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/texts" "$app/Contents/Resources/licences"
 cp "$built/DsxSettings" "$app/Contents/MacOS/DsxSettings"
 cp "$own"/../texts/*.json "$app/Contents/Resources/texts/"
+cp "$own"/../common/licences/texts/*.json "$app/Contents/Resources/licences/"
 sed "s/@VERSION@/$version/g" "$here/Info.plist" > "$app/Contents/Info.plist"
 
 # The icon in the sizes that macOS asks for, from the logo.

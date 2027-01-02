@@ -193,7 +193,7 @@
   },
   "graphics": {
     "en": "Used where the apps' graphics are drawn",
-    "ko": "앱의 그래픽을 그리는 곳에 쓰임",
+    "ko": "앱 그래픽을 그릴 때 사용",
     "ja": "アプリのグラフィック描画に使われています",
     "zh-CN": "用于绘制应用的图形",
     "zh-TW": "用於繪製應用程式的圖形",
@@ -241,7 +241,7 @@
   },
   "x-server-part": {
     "en": "Used by the X server",
-    "ko": "X 서버가 씀",
+    "ko": "X 서버에서 사용",
     "ja": "X サーバーが使っています",
     "zh-CN": "供 X 服务器使用",
     "zh-TW": "供 X 伺服器使用",
@@ -433,7 +433,7 @@
   },
   "app-library": {
     "en": "Used by the apps that come with Android",
-    "ko": "Android에 함께 들어 있는 앱이 씀",
+    "ko": "Android 기본 앱에서 사용",
     "ja": "Android に付属するアプリが使っています",
     "zh-CN": "供 Android 自带的应用使用",
     "zh-TW": "供 Android 內建的應用程式使用",

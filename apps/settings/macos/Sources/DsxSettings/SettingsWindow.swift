@@ -1,5 +1,7 @@
 import AppKit
 import DsxSettingsCore
+import Licences
+import LicencesCore
 import SwiftUI
 
 /// The installed systems, and the settings of the one that is open.
@@ -77,6 +79,7 @@ private struct SystemsPage: View {
             Section(texts["Page_Updates"]) {
                 ForEach(model.updates, id: \.kind) { UpdateRow(update: $0) }
             }
+            Section(texts["Page_About"]) { DsxLicencesRow() }
         }
         .formStyle(.grouped)
         .navigationTitle(texts["App_Title"])
@@ -179,6 +182,18 @@ struct UpdateRow: View {
         }
         // The focus stays on the button, so VoiceOver is told.
         .onChange(of: text) { if !$0.isEmpty { say($0) } }
+    }
+}
+
+/// The row that opens the works DSX is made from, whose they are, and their licences.
+struct DsxLicencesRow: View {
+    @EnvironmentObject private var model: SettingsModel
+
+    var body: some View {
+        let resources = Bundle.main.resourceURL ?? Bundle.main.bundleURL
+        LicencesRow(
+            words: LicenceWords(folder: resources.appendingPathComponent("licences"), language: model.texts.language),
+            folders: { LicencePlaces.folders(programs: Bundle.main.bundleURL.deletingLastPathComponent()) })
     }
 }
 
