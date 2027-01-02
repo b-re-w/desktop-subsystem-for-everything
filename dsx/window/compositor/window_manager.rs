@@ -1128,7 +1128,12 @@ impl<P: Platform> Manager<P> {
     /// Closes the windows that outlived a window manager restart and still show one colour:
     /// the graphics stream of their app ended with the old renderer, and the window would stay
     /// black for good while its task runs. Opening the app again gives it a new stream.
+    ///
+    /// An app that draws in memory of its own has no such stream: one colour is what it shows.
     fn follow_blank_windows(&mut self, now: Instant) {
+        if P::App::guest().apps_own_buffers {
+            return;
+        }
         self.blank.inherit(&self.windows.windows(), now);
         for (task_id, blank) in self.platform.blank_frames() {
             self.blank.frame(task_id, blank, now);
