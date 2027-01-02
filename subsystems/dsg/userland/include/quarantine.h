@@ -22,6 +22,7 @@ static inline int qtn_file_init_with_data(qtn_file_t file, const void *data, siz
 	return -1;
 }
 static inline void qtn_file_free(qtn_file_t file) {}
+static inline int qtn_file_apply_to_path(qtn_file_t file, const char *path) { return 0; }
 static inline int qtn_file_apply_to_fd(qtn_file_t file, int fd) { return 0; }
 static inline char *qtn_error(int error) { return NULL; }
 static inline int qtn_file_to_data(qtn_file_t file, char *data, size_t *size) { return -1; }

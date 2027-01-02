@@ -134,7 +134,7 @@ fi
 
 # A clang that cannot describe types to the kernel is used only when that was asked for.
 types=()
-if ! echo '__has_builtin(__builtin_xnu_type_signature)' | "$llvm/clang" -E -P - | grep -qx 1; then
+if ! echo '__has_builtin(__builtin_xnu_type_signature)' | "$llvm/clang" -E -P - | tr -d '[:space:]' | grep -qx 1; then
     if [[ "${DSX_XNU_TYPES_NOT_KEPT_APART:-}" != 1 ]]; then
         cat >&2 <<EOF
 $llvm/clang does not have __builtin_xnu_type_signature, __builtin_xnu_type_summary and

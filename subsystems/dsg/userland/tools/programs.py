@@ -62,10 +62,11 @@ DEFINES = {
     "ps": ["-DPS_ENTITLED"],
     "grep": ["-DWITHOUT_COMPRESSION"],
     # Of the forms that it reads, those whose libraries are here: gzip's own, and compress's.
-    "gzip": [f"-DNO_{name}_SUPPORT" for name in ("BZIP2", "LZ", "XZ")],
+    "gzip": [*(f"-DNO_{name}_SUPPORT" for name in ("BZIP2", "LZ", "XZ")), '-DGZIP_APPLE_VERSION="file_cmds"'],
+    "diffstat": ["-DHAVE_CONFIG_H"],
     "less": ['-DBINDIR="/usr/bin"', '-DSYSDIR="/etc"'],
     "file": ["-DHAVE_CONFIG_H", '-DMAGIC="/usr/share/file/magic"', "-DBUILTIN_MACHO"],
-    "vim": ["-DHAVE_CONFIG_H", "-DHAVE_CLOCK_GETTIME", "-D_FORTIFY_SOURCE=0", '-DINLINE=""',
+    "vim": ["-DHAVE_CONFIG_H", "-DHAVE_CLOCK_GETTIME", "-D_FORTIFY_SOURCE=0", "-DINLINE=",
             "-DSNPRINTF=vim_snprintf", "-DVSNPRINTF=vim_vsnprintf", "-DWCWIDTH_FUNCTION=utf_uint2cells",
             "-DIS_COMBINING_FUNCTION=utf_iscomposing_uint"],
     # Its own history of lines, as libedit is not here.
@@ -82,7 +83,7 @@ HEADERS = {
     "bc": ["bc/bc/include"], "patch": ["patch_cmds/patch"], "diff": ["patch_cmds/diff"],
 }
 NEEDS = {
-    "df": "util xo", "wc": "xo", "dd": "util", "du": "util", "ls": "util ncurses",
+    "df": "util xo", "cmp": "util", "wc": "xo", "dd": "util", "du": "util", "ls": "util ncurses",
     "locale": "c++", "truncate": "util", "split": "util", "tail": "util",
     "script": "util", "last": "xo", "users": "c++", "tabs": "ncurses", "ul": "ncurses",
     "gzip": "zlib", "file": "zlib", "less": "ncurses", "vim": "ncurses",
@@ -119,7 +120,7 @@ PLAIN = {
         compat_recallocarray eqn_html html man_html mdoc_html tbl_html mdoc_man eqn_term man_term mdoc_term term
         term_ascii term_ps term_tab term_tag tbl_term dbm dbm_map mansearch dba dba_array dba_read dba_write
         mandocdb main manpath out tag tree ../../lib/libopenbsd/ohash""",
-               "-I. -I../../lib/libopenbsd -DHAVE_CONFIG_H", "zlib"),
+               "-I. -I../../lib/libopenbsd -DHAVE_CONFIG_H -include reallocarray.h", "zlib"),
 }
 # The terminals that a host's terminal program says it is.
 TERMINALS = """ansi dumb linux screen screen-256color tmux tmux-256color vt100 vt220 xterm
@@ -271,8 +272,8 @@ exec "${{command[@]}}" -ffile-prefix-map={self.b.work}= "$@"
             '-DXO_ENCODERDIR=""', '-DXO_FILTERDIR=""', '-DXO_SHAREDIR=""'])
         self.libraries["xo"] = [str(self.b.archive("xo", objects, self.b.obj / "libxo.a"))]
         zlib = [Unit(path, flags) for path, flags in self.project("zlib", "libz_static")
-                if path.suffix == ".c" or path.name.endswith("_intel.s")]
-        objects = self.b.compile("zlib", zlib, ["-Os", "-DVEC_OPTIMIZE", "-DUSE_MMAP", "-DHAVE_UNISTD_H",
+                if path.suffix == ".c"]
+        objects = self.b.compile("zlib", zlib, ["-Os", "-DUSE_MMAP", "-DHAVE_UNISTD_H",
                                                 "-I", str(self.src / "zlib/zlib"), *OWN])
         self.libraries["zlib"] = [str(self.b.archive("zlib", objects, self.b.obj / "libz.a"))]
 
