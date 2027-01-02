@@ -39,6 +39,10 @@ function Get-Held {
     $kernel = @($all | Where-Object Name -Like 'dsl-kernel*')
     $guests = @($all | Where-Object Name -Like 'dsl-process*')
     $rest = @($all | Where-Object { $_.Name -notlike 'dsl-kernel*' -and $_.Name -notlike 'dsl-process*' })
+    # What of the kernel's process is in memory right now, by kind: its own, in sections, and of files.
+    (Get-Process dsl-kernel | ForEach-Object {
+            "the kernel's process: in memory {0:n1}, its own {1:n1}, promised {2:n1}, handles {3}, threads {4}" -f ($_.WorkingSet64 / 1MB),
+            ((Get-CimInstance Win32_PerfRawData_PerfProc_Process -Filter "IDProcess = $($_.Id)").WorkingSetPrivate / 1MB), ($_.PrivateMemorySize64 / 1MB), $_.HandleCount, $_.Threads.Count }) | Out-Host
     $pages = try {
         $them = Get-Counter '\Hyper-V Hypervisor Root Partition(*)\Deposited Pages' -ErrorAction Stop
         [math]::Round(($them.CounterSamples | Measure-Object CookedValue -Sum).Sum * 4096 / 1MB, 1)
@@ -69,7 +73,7 @@ try {
     & $dsl --state $State stop --all 2>&1 | Out-Host
     Remove-Item Env:DSX_REST_STEPS
     Get-ChildItem $State -Recurse -Filter '*.log*' -ErrorAction Ignore |
-        Select-String -Pattern '^rest steps:' | Select-Object -Last 20 | ForEach-Object { $_.Line } | Out-Host
+        Select-String -Pattern '^rest steps:', '^memory: ' | Select-Object -Last 150 | ForEach-Object { $_.Line } | Out-Host
 }
 $log = Get-ChildItem $State -Recurse -Filter '*.log*' -ErrorAction Ignore | Select-String -Pattern '^rest steps:.*cannot be read'
 if ($log) { throw "the steps were not read, so nothing was measured: $($log[0].Line)" }
