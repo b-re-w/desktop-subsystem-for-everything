@@ -32,9 +32,11 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Threading",
 ] }
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 # Asking the C library for the free memory its heap keeps.
 libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
 # The session bus and the system bus, for the desktop portals and the device services.
 # Pure Rust, so the host links no D-Bus C library.
 zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }

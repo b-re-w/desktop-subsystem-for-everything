@@ -1,5 +1,10 @@
 //! A file whose content comes a piece at a time.
-#![cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#![cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 
 use std::io;
 use std::ops::Range;

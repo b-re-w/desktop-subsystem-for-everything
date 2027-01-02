@@ -22,6 +22,9 @@ mod host;
 #[cfg(target_os = "linux")]
 #[path = "host_disk.linux.rs"]
 mod host;
+#[cfg(target_os = "android")]
+#[path = "host_disk.android.rs"]
+mod host;
 #[cfg(target_os = "macos")]
 #[path = "host_disk.macos.rs"]
 mod host;

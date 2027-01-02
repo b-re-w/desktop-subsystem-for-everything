@@ -286,7 +286,12 @@ pub(super) fn rename(
             old_name.as_ptr(),
             new.as_raw_fd(),
             new_name.as_ptr(),
-            if replace { 0 } else { libc::RENAME_NOREPLACE },
+            // Each C library has its own type for the flags.
+            if replace {
+                0
+            } else {
+                libc::RENAME_NOREPLACE as _
+            },
         )
     })
 }

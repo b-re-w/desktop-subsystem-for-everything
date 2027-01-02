@@ -35,26 +35,56 @@
 pub mod bytes;
 pub mod disk_image;
 pub mod errno;
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 pub mod feature_book;
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 pub mod feature_store;
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 pub mod features;
 pub mod file_names;
 pub mod file_share;
 pub mod file_write;
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 pub mod folder;
 pub mod folder_stream;
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 pub mod folder_watch;
 pub mod guest_view;
 #[cfg(windows)]
 #[path = "held_folder.mingw.rs"]
 pub mod held_folder;
 pub mod held_folders;
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 pub mod host_disk;
 pub mod image;
 #[cfg(windows)]
@@ -75,7 +105,12 @@ pub mod lock;
 ))]
 pub mod passing;
 pub mod paths;
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 pub mod pieces;
 pub mod plain_file;
 #[cfg(windows)]

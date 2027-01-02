@@ -12,7 +12,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[path = "folder_watch.linux.rs"]
 mod host;
 #[cfg(target_os = "macos")]

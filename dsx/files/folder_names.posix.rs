@@ -17,6 +17,11 @@ fn errno() -> *mut libc::c_int {
         libc::__errno_location()
     }
     // SAFETY: as above.
+    #[cfg(target_os = "android")]
+    unsafe {
+        libc::__errno()
+    }
+    // SAFETY: as above.
     #[cfg(target_os = "macos")]
     unsafe {
         libc::__error()

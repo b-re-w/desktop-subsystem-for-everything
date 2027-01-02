@@ -2,7 +2,7 @@
 //! program's own rights, so the kernel refuses what that user may not do, and what the host
 //! makes keeps the guest's owner and mode.
 
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "android"))]
 
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixStream;

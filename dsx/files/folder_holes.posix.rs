@@ -54,7 +54,7 @@ pub(in super::super) fn hole(file: &File, range: Range<u64>) -> Result<Option<Ra
 
 /// The first part of `hole` that the disk has room for. Linux calls a hole also what was kept and
 /// never written. A file system that says nothing of its room keeps the hole as it is.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn kept(file: &File, hole: &Range<u64>) -> Option<Range<u64>> {
     /// `struct fiemap` with room for one `struct fiemap_extent`.
     #[repr(C)]

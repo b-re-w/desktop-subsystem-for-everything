@@ -39,7 +39,7 @@ use crate::errno;
 #[cfg(windows)]
 #[path = "folder.mingw.rs"]
 mod host;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[path = "folder.linux.rs"]
 mod host;
 #[cfg(target_os = "macos")]
@@ -1499,7 +1499,7 @@ impl Sparse {
 
 /// Has `write` write what it holds already to what of `range`, which is within the file, is a hole. That
 /// is zeros, but a host may call a hole what it has in its cache alone so far.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 fn fill_holes(
     file: &File,
     range: Range<u64>,
@@ -1539,7 +1539,7 @@ fn fill_holes(
 
 /// Has `write` write zeros to all of `range`, at most 64 KiB at a time, from memory that begins at
 /// a page: a file opened direct takes no other.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 fn write_zeros(
     range: Range<u64>,
     mut write: impl FnMut(u64, &[u8]) -> io::Result<()>,

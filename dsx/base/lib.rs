@@ -70,9 +70,17 @@ pub mod desktop_entry;
 #[cfg(windows)]
 #[path = "folder_access.mingw.rs"]
 pub mod folder_access;
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 #[cfg_attr(windows, path = "heap.mingw.rs")]
-#[cfg_attr(target_os = "linux", path = "heap.linux.rs")]
+#[cfg_attr(
+    any(target_os = "linux", target_os = "android"),
+    path = "heap.linux.rs"
+)]
 #[cfg_attr(target_os = "macos", path = "heap.macos.rs")]
 pub mod heap;
 pub mod hex;
@@ -93,7 +101,7 @@ pub mod percent;
 #[path = "permissions.macos.rs"]
 pub mod permissions;
 pub mod png;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[path = "process_states.linux.rs"]
 pub mod process_states;
 pub mod resize_trace;

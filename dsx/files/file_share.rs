@@ -12,7 +12,7 @@
 #[cfg(windows)]
 #[path = "file_share.mingw.rs"]
 pub mod host;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[path = "file_share.linux.rs"]
 pub mod host;
 #[cfg(target_os = "macos")]
