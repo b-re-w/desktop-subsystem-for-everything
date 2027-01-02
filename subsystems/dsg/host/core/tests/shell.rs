@@ -432,6 +432,23 @@ fn g_fr1_a_shell_of_the_guest_works_as_on_a_mac() {
             missing.output.split_whitespace().collect::<Vec<_>>().join(" ")
         );
     });
+    wrong.part("what the commands do", |wrong| {
+        for (script, says) in [
+            ("printf 'b 2\\na 1\\n' | sort | awk '{ print $2 * 21 }'", "21\n42\n"),
+            ("cd /tmp && echo packed > p && gzip p && file p.gz | cut -c1-26 && gunzip -c p.gz", "p.gz: gzip compressed data\npacked\n"),
+            ("cd /tmp && echo 1 > a && echo 2 > b; diff a b; cmp a b", "1c1\n< 1\n---\n> 2\na b differ: char 1, line 1\n"),
+            ("cd /tmp && diff -u a b > c; patch -s a < c && cat a", "2\n"),
+            ("sleep 77 & pgrep -x sleep | wc -l | tr -d ' '; pkill -x sleep; wait $!; echo $?", "1\n143\n"),
+            ("TERM=xterm-256color tput colors; install -m 600 /tmp/a /tmp/d && ls -l /tmp/d | cut -c1-10", "256\n-rw-------\n"),
+            ("echo through | less", "through\n"),
+        ] {
+            let said = dsg.run(&["/bin/sh", "-c", script], "");
+            wrong.is(script, said.output.as_str(), says);
+            if !said.errors.is_empty() {
+                eprintln!("{script}: {}", said.errors);
+            }
+        }
+    });
     // Last: every shell after it is the user's.
     wrong.part("the first user", |wrong| {
         let first = ["/usr/libexec/dsg-user", "--first"];

@@ -11,6 +11,7 @@ use dsg_guest_protocol::types::OpenShell;
 use dsg_guest_protocol::{decode as decode_guest, Body as Guest, LINK, SCHEMA_HASH};
 use dsx_files::blank_disk;
 use dsx_files::lock::Lock;
+use dsx_process::exit_code;
 use dsx_process::link_listener::{Carries, LinkListener};
 use dsx_process::shell_client;
 use dsx_protocol::host_api::types::{
@@ -194,7 +195,8 @@ pub fn run(
             .and_then(|lock| {
                 let mut kernel = start_kernel(&programs, state, &place)?;
                 let status = kernel.wait().map_err(|why| why.to_string())?;
-                if status.success() {
+                // Restarting is an end like any other: the next shell starts the guest.
+                if status.success() || status.code() == Some(exit_code::RESTARTED.into()) {
                     drop(lock);
                     return Ok(());
                 }

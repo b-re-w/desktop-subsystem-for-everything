@@ -824,6 +824,11 @@ class Libraries:
                                 ["-Os", "-I", str(self.made / "protocol")])
         self.b.link("shells", shells, self.b.root / "usr/libexec/dsg-shells",
                     [tree, "-Wl,-undefined,error", system])
+        halt = self.b.compile("halt", [Unit(self.here / "init/halt.c", ["-std=gnu17"])], ["-Os"])
+        self.b.link("halt", halt, self.b.root / "sbin/halt", [tree, "-Wl,-undefined,error", system])
+        for name in ("reboot", "shutdown"):
+            (self.b.root / "sbin" / name).unlink(missing_ok=True)
+            (self.b.root / "sbin" / name).symlink_to("halt")
         user = self.b.compile("user", [Unit(self.here / f"init/{name}.c", ["-std=gnu17"])
                                        for name in ("user", "password")], ["-Os", *PRIVATE])
         self.b.link("user", user, self.b.root / "usr/libexec/dsg-user",

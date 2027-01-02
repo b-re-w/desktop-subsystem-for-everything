@@ -25,6 +25,7 @@ struct digest {
 DIGEST(sha1, CCSHA1_OUTPUT_SIZE, sha1)
 DIGEST(sha256, CCSHA256_OUTPUT_SIZE, sha256)
 DIGEST(sha384, CCSHA384_OUTPUT_SIZE, sha384)
+DIGEST(sha512, CCSHA512_OUTPUT_SIZE, sha512)
 
 static const br_hash_class *hash(const struct ccdigest_info *info)
 {

@@ -86,6 +86,18 @@ adv_cmds_revision=6bed8737a34dbb54782a18f47dccf933a9967a12
 system_cmds_url=https://github.com/apple-oss-distributions/system_cmds
 system_cmds_revision=15832a892bdd86cf3e3f2fde9265142f714437c8
 system_cmds_folders=system_cmds.xcodeproj dmesg getconf hostinfo nologin purge sync sysctl vm_stat wait4path
+# Lucent's licence (awk), BSD-2-Clause (patch_cmds: cmp, diff, patch and others; file), zlib's own, and for
+# less its own "Less License", of the two that it gives to choose from.
+awk_url=https://github.com/apple-oss-distributions/awk
+awk_revision=a958d4fe53ff6c37a17d7c0a1875fd2fc5e3ec90
+patch_cmds_url=https://github.com/apple-oss-distributions/patch_cmds
+patch_cmds_revision=3806430b4b3897dcc11dc80fb7b251530ef588cc
+less_url=https://github.com/apple-oss-distributions/less
+less_revision=7e433f3600da2e29d802e3a791a04843485fdd87
+file_url=https://github.com/apple-oss-distributions/file
+file_revision=e2670b69c4210a25191ac87e8aa223809be3580b
+zlib_url=https://github.com/apple-oss-distributions/zlib
+zlib_revision=3dbd11404a18ac1d6ed3ca9c1d6a01d049bf8674
 # What an administrator has root do (ISC).
 sudo_url=https://github.com/sudo-project/sudo
 sudo_revision=d1b48c651cec19fe37d1f0d3299d2283fb0f88e4

@@ -17,7 +17,7 @@ TOOLS = {
     "file_cmds": {
         "bin": "chmod cp dd df ln ls mkdir mv pax rm rmdir",
         "sbin": "mknod",
-        "usr/bin": "chflags cksum compress du ipcrm mkfifo pathchk stat touch truncate xattr",
+        "usr/bin": "chflags cksum compress du gzip install ipcrm mkfifo pathchk stat touch truncate xattr",
         "usr/sbin": "chown",
     },
     "shell_cmds": {
@@ -35,8 +35,15 @@ TOOLS = {
     },
     "adv_cmds": {
         "bin": "ps stty",
-        "usr/bin": "cap_mkdb gencat last locale lsvfs tabs tty whois",
+        "usr/bin": "cap_mkdb gencat last locale lsvfs pkill tabs tty whois",
     },
+    "ncurses": {
+        "usr/bin": "clear infocmp tic toe tput tset",
+    },
+    "awk": {"usr/bin": "awk"},
+    "patch_cmds": {"usr/bin": "cmp diff diff3 diffstat patch sdiff"},
+    "less": {"usr/bin": "less"},
+    "file": {"usr/bin": "file"},
     "system_cmds": {
         "bin": "sync wait4path",
         "sbin": "dmesg nologin",
@@ -52,11 +59,25 @@ DEFINES = {
     "stat": ["-DHAVE_CONFIG_H=0"],
     "ps": ["-DPS_ENTITLED"],
     "grep": ["-DWITHOUT_COMPRESSION"],
+    # Of the forms that it reads, those whose libraries are here: gzip's own, and compress's.
+    "gzip": [f"-DNO_{name}_SUPPORT" for name in ("BZIP2", "LZ", "XZ")],
+    "less": ['-DBINDIR="/usr/bin"', '-DSYSDIR="/etc"'],
+    "file": ["-DHAVE_CONFIG_H", '-DMAGIC="/usr/share/file/magic"', "-DBUILTIN_MACHO"],
+    "awk": ["-D_XOPEN_SOURCE=500", "-D_DARWIN_C_SOURCE"],
+    **{name: ["-DHAVE_CONFIG_H", "-D_XOPEN_SOURCE=600", "-D_DARWIN_C_SOURCE", "-D_XOPEN_SOURCE_EXTENDED"]
+       for name in ("clear", "infocmp", "tic", "toe", "tput", "tset")},
+}
+# Folders of headers beside those of a tool's own sources.
+HEADERS = {
+    "gzip": ["zlib/zlib"], "file": ["file", "file/file/src", "zlib/zlib"], "less": ["less", "less/less"],
+    "patch": ["patch_cmds/patch"], "diff": ["patch_cmds/diff"],
 }
 NEEDS = {
     "df": "util xo", "wc": "xo", "dd": "util", "du": "util", "ls": "util ncurses",
     "locale": "c++", "truncate": "util", "split": "util", "tail": "util",
     "script": "util", "last": "xo", "users": "c++", "tabs": "ncurses", "ul": "ncurses",
+    "gzip": "zlib", "file": "zlib", "less": "ncurses",
+    **{name: "ncurses" for name in ("clear", "infocmp", "tic", "toe", "tput", "tset")},
 }
 # Compiled with the public headers alone: a private one has a macro with the name of a word of its own (BSD).
 PUBLIC = {"stty"}
@@ -66,7 +87,9 @@ NAMES = {
     "usr/bin/readlink": "stat", "usr/bin/whoami": "id", "usr/bin/groups": "id",
     "usr/bin/chgrp": "../sbin/chown", "usr/bin/sum": "cksum", "bin/link": "ln", "bin/unlink": "rm",
     "usr/bin/base64": "bintrans", "usr/bin/uuencode": "bintrans", "usr/bin/uudecode": "bintrans",
-    "usr/bin/uncompress": "compress", "usr/bin/zcat": "compress", "usr/bin/cpio": "../../bin/pax",
+    "usr/bin/uncompress": "compress", "usr/bin/zcat": "gzip", "usr/bin/gunzip": "gzip", "usr/bin/gzcat": "gzip",
+    "usr/bin/more": "less", "usr/bin/pgrep": "pkill", "usr/bin/reset": "tset",
+    "usr/bin/cpio": "../../bin/pax",
     "usr/bin/tar": "../../bin/pax",
 }
 # Written for a program that the project makes a table for with a script of its own.
@@ -220,6 +243,11 @@ exec "${{command[@]}}" -ffile-prefix-map={self.b.work}= "$@"
             "-Os", "-std=gnu17", "-I", str(self.b.here / "lib"), "-I", str(root), "-I", str(root / "libxo"),
             '-DXO_ENCODERDIR=""', '-DXO_FILTERDIR=""', '-DXO_SHAREDIR=""'])
         self.libraries["xo"] = [str(self.b.archive("xo", objects, self.b.obj / "libxo.a"))]
+        zlib = [Unit(path, flags) for path, flags in self.project("zlib", "libz_static")
+                if path.suffix == ".c" or path.name.endswith("_intel.s")]
+        objects = self.b.compile("zlib", zlib, ["-Os", "-DVEC_OPTIMIZE", "-DUSE_MMAP", "-DHAVE_UNISTD_H",
+                                                "-I", str(self.src / "zlib/zlib"), *OWN])
+        self.libraries["zlib"] = [str(self.b.archive("zlib", objects, self.b.obj / "libz.a"))]
 
     def link_to(self, name, target):
         path = self.root / name
@@ -253,6 +281,19 @@ exec "${{command[@]}}" -ffile-prefix-map={self.b.work}= "$@"
             self.b.fail(name, project, f"error: {project} has no sources of {name}")
             return
         includes = [flag for folder in sorted(folders) for flag in ("-I", str(folder))]
+        includes += [flag for folder in HEADERS.get(name, ()) for flag in ("-I", str(self.src / folder))]
+        if name == "file":
+            # As Apple configured it, without the two libraries that are not here.
+            own = self.made / "file"
+            own.mkdir(exist_ok=True)
+            lines = (self.src / "file/config.h").read_text().splitlines(keepends=True)
+            (own / "config.h").write_text("".join(
+                line for line in lines if not re.search(r"^#define \w*(BZ|LZMA|XZ)", line)))
+            includes = ["-I", str(own), *includes]
+        if project == "ncurses":
+            # It is the project whose own headers these are.
+            includes += [flag for folder in (self.made / "ncurses", *(self.src / "ncurses/ncurses" / part for part in (
+                "include", "ncurses", "progs"))) for flag in ("-I", str(folder))]
         if name in NEEDS:
             includes += ["-I", str(self.src / "libxo")]
         if "ncurses" in NEEDS.get(name, ""):
@@ -275,6 +316,12 @@ exec "${{command[@]}}" -ffile-prefix-map={self.b.work}= "$@"
                     self.tool(project, name, where)
         for name, target in NAMES.items():
             self.link_to(name, target)
+        # What file knows files by, as its sources have it: it reads the text where nothing was made of it.
+        magic = self.src / "file/file/magic"
+        texts = [magic / "Header", magic / "Localstuff", *sorted((magic / "Magdir").iterdir())]
+        target = self.root / "usr/share/file/magic"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"".join(path.read_bytes() for path in texts if path.is_file()))
 
     @staticmethod
     def zsh_modules(folder):
