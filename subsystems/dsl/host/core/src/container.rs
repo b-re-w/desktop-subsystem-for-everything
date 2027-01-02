@@ -9,3 +9,10 @@ mod host;
 mod host;
 
 pub use host::*;
+
+/// Begins to make this user's container beside everything else of a start, and keeps it. Its kernel's program would
+/// else make it first and wait for that.
+#[cfg(windows)]
+pub fn keep() -> std::io::Result<dsx_process::contain::Kept> {
+    Ok(dsx_process::contain::Kept::begin(name()?))
+}

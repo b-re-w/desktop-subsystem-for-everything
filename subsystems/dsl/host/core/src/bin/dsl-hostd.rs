@@ -206,6 +206,28 @@ fn run(
     done
 }
 
+/// What setup could not do for this user as it replaced DSL, or installed it again. No distribution needs any of it.
+fn tidy(state: &Path) {
+    update::clean(state);
+    let done = install::installed_now(state)
+        .and_then(|installed| terminal_profiles::follow(state, installed.ids()));
+    if let Err(why) = done {
+        eprintln!("dsl-hostd: {why}");
+    }
+    ssh::follow_or_say(state);
+}
+
+/// A thread that is done before this goes.
+struct Beside(Option<JoinHandle<()>>);
+
+impl Drop for Beside {
+    fn drop(&mut self) {
+        if let Some(thread) = self.0.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
 /// Runs the distributions, from the start of the first to the end of the last. `say_ended` is called with
 /// why that ended before any program can hear that it did.
 fn run_all(
@@ -226,12 +248,16 @@ fn run_all(
     let distributions_in = layout::distributions(state);
     layout::make_folder(&distributions_in).map_err(at(&distributions_in))?;
 
-    // What setup could not do for this user as it replaced DSL, or installed it again.
-    update::clean(state);
-    if let Err(why) = terminal_profiles::follow(state, installed.ids()) {
-        eprintln!("dsl-hostd: {why}");
-    }
-    ssh::follow_or_say(state);
+    let _tidying = {
+        let state = state.to_owned();
+        Beside(Some(std::thread::spawn(move || tidy(&state))))
+    };
+    // A kernel's program that cannot have the container says why.
+    #[cfg(windows)]
+    let _container = match &arguments.export {
+        None => dsl_host_core::container::keep().ok(),
+        Some(_) => None,
+    };
 
     let first = match &arguments.export {
         Some(_) => Vec::new(),
@@ -299,20 +325,6 @@ fn run_all(
     };
     let processes = Arc::new(Processes::new(common, Arc::clone(running), parts, &power));
     power.start_with(Box::new(Arc::clone(&processes)));
-    {
-        let power = Arc::clone(&power);
-        if let Err(why) = idle::listen(move |idle| power.host_is_idle(idle)) {
-            eprintln!("dsl-hostd: the host does not say when it is idle: {why}");
-        }
-    }
-    // For as long as this runs. It looks by itself, and nothing waits for that.
-    let _proxy = {
-        let power = Arc::clone(&power);
-        let user = system_pieces::host_user()
-            .inspect_err(|why| eprintln!("dsl-hostd: the host's proxy is not followed: {why}"));
-        user.ok()
-            .map(|user| proxied::Follow::new(&user, move |has_one| power.host_has_proxy(has_one)))
-    };
 
     let answering = Arc::new(Answering::default());
     let started = {
@@ -353,6 +365,21 @@ fn run_all(
         Some(_) => started(Ok(())),
         None => power.begin_first(started),
     }
+    // After the first kernel began: each guest hears of these as they come.
+    {
+        let power = Arc::clone(&power);
+        if let Err(why) = idle::listen(move |idle| power.host_is_idle(idle)) {
+            eprintln!("dsl-hostd: the host does not say when it is idle: {why}");
+        }
+    }
+    // For as long as this runs. It looks by itself, and nothing waits for that.
+    let _proxy = {
+        let power = Arc::clone(&power);
+        let user = system_pieces::host_user()
+            .inspect_err(|why| eprintln!("dsl-hostd: the host's proxy is not followed: {why}"));
+        user.ok()
+            .map(|user| proxied::Follow::new(&user, move |has_one| power.host_has_proxy(has_one)))
+    };
     session.wait_until_empty();
     processes.end();
     for end in [limits_end, exports_end] {
