@@ -5,7 +5,7 @@
 //! again. The child's own code sits where a host process's does, and the guest's code is put
 //! low, where a guest's is.
 #![cfg(all(
-    target_os = "linux",
+    any(target_os = "linux", target_os = "android"),
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 

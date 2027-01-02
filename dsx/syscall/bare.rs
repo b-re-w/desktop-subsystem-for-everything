@@ -17,13 +17,25 @@ use crate::x86_64::{Reg, Value};
 
 #[cfg(all(
     target_arch = "x86_64",
-    any(windows, all(target_os = "linux", feature = "compartment-on-linux"))
+    any(
+        windows,
+        all(
+            any(target_os = "linux", target_os = "android"),
+            feature = "compartment-on-linux"
+        )
+    )
 ))]
 #[path = "bare_machine.rs"]
 mod machine;
 #[cfg(all(
     target_arch = "x86_64",
-    any(windows, all(target_os = "linux", feature = "compartment-on-linux"))
+    any(
+        windows,
+        all(
+            any(target_os = "linux", target_os = "android"),
+            feature = "compartment-on-linux"
+        )
+    )
 ))]
 pub use machine::{ticks, Bare, Raiser, Registers, Stopper};
 
@@ -227,7 +239,13 @@ pub const LOCAL_APIC: u64 = 0xFEE0_0000;
 #[cfg_attr(
     not(all(
         target_arch = "x86_64",
-        any(windows, all(target_os = "linux", feature = "compartment-on-linux"))
+        any(
+            windows,
+            all(
+                any(target_os = "linux", target_os = "android"),
+                feature = "compartment-on-linux"
+            )
+        )
     )),
     allow(dead_code)
 )]
@@ -240,7 +258,13 @@ const HYPERVISORS: std::ops::Range<u32> = 0x4000_0000..0x5000_0000;
 #[cfg_attr(
     not(all(
         target_arch = "x86_64",
-        any(windows, all(target_os = "linux", feature = "compartment-on-linux"))
+        any(
+            windows,
+            all(
+                any(target_os = "linux", target_os = "android"),
+                feature = "compartment-on-linux"
+            )
+        )
     )),
     allow(dead_code)
 )]

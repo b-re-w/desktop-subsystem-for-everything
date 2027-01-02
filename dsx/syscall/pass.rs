@@ -140,15 +140,15 @@
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[path = "pass.linux.rs"]
 mod host;
-#[cfg(target_os = "linux")]
-pub(crate) use host::{add, refused_request};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) use host::{add, refused_request, stopped_by_host, RUSAGE_THREAD};
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub use host::{
-    filter, filters, install, install_now, marked, may_be_given, narrowing, opened_within, Filters,
-    Refused, MARKED, NARROWING_MOST,
+    filter, filters, hosts_list, install, install_now, marked, may_be_given, narrowing,
+    opened_within, Filters, Refused, MARKED, NARROWING_MOST,
 };
 
 /// The first list, as the project keeps it.
@@ -527,6 +527,17 @@ impl List {
             }
         }
         Ok(Self { entries })
+    }
+
+    /// The list without the calls `numbers` of `processor`: they go to the guest's kernel there.
+    pub fn without(mut self, processor: Processor, numbers: &[u32]) -> Self {
+        for entry in &mut self.entries {
+            let number = &mut entry.numbers[processor.column()];
+            if number.is_some_and(|it| numbers.contains(&it)) {
+                *number = None;
+            }
+        }
+        self
     }
 
     pub fn entries(&self) -> &[Entry] {

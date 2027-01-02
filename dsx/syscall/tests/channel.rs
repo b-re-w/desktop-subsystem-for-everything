@@ -1,5 +1,10 @@
 //! A system call's way to the kernel's side of a channel and back.
-#![cfg(any(windows, target_os = "macos", target_os = "linux"))]
+#![cfg(any(
+    windows,
+    target_os = "macos",
+    target_os = "linux",
+    target_os = "android"
+))]
 
 use dsx_syscall::channel::{FRAME, STATE};
 use dsx_syscall::{Call, Channel, Frame, Reply, Request, DEBUG_PAIRS, KEYS};
@@ -242,7 +247,7 @@ fn fr48_an_arm64_threads_pointer_authentication_keys_pass_whole() {
 
 /// The kernel's side may see a request, answer it and let the thread go again while the thread is
 /// still in the middle of asking. The thread's next request has to ring all the same.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
 fn fr49_a_thread_let_go_rings_for_each_request_however_soon_it_is_answered() {
     const ROUNDS: u64 = 200_000;
@@ -300,7 +305,7 @@ fn fr49_a_thread_let_go_rings_for_each_request_however_soon_it_is_answered() {
 
 /// The kernel's side waits awake for a moment and lets the thread go when that is over, which may be while
 /// the thread is in the middle of asking. That request is seen then, or rings.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
 fn nfr5_a_thread_that_asks_as_it_is_let_go_is_heard() {
     const ROUNDS: u64 = 200_000;
@@ -357,7 +362,7 @@ fn nfr5_a_thread_that_asks_as_it_is_let_go_is_heard() {
 
 /// Who changes the process's memory is woken as a thread asks for what needs it, and by no other
 /// request, nor by one whose change the kernel's process makes itself.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
 fn nfr1_only_a_request_that_changes_memory_wakes_who_changes_it() {
     use std::sync::atomic::AtomicU32;
@@ -425,7 +430,7 @@ fn nfr1_only_a_request_that_changes_memory_wakes_who_changes_it() {
 
 /// How often a thread that makes `request` sleeps until its answer, when the kernel's side takes the
 /// request after `before` and answers it `after` that.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn sleeps(request: Request, awake: Duration, before: Duration, after: Duration) -> i64 {
     use std::sync::atomic::AtomicU32;
     static WORD: AtomicU32 = AtomicU32::new(0);
@@ -460,7 +465,7 @@ fn sleeps(request: Request, awake: Duration, before: Duration, after: Duration) 
 
 /// What ends in a change of the memory takes the kernel's process longer than an ordinary call, so
 /// the thread stays awake as long again once the kernel has begun with it, and no longer.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
 fn nfr1_a_thread_waits_awake_again_once_the_kernel_works_on_its_memory() {
     let touch = || Request::Memory {
@@ -484,7 +489,7 @@ fn nfr1_a_thread_waits_awake_again_once_the_kernel_works_on_its_memory() {
 
 /// The channels of a process's threads are parts of one file. One that is gone leaves nothing of what
 /// was in it to the next that has its part, and no memory.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
 fn nfr1_channels_in_one_file_are_apart_and_take_memory_only_while_they_are_there() {
     use dsx_syscall::channel::Channels;
@@ -529,7 +534,7 @@ fn nfr1_channels_in_one_file_are_apart_and_take_memory_only_while_they_are_there
 /// The kernel's side stays near a thread that runs on, and lets it go whenever something else wants it:
 /// at any moment of the thread's next request. Each request is found all the same, by the side that
 /// stayed or by the bell.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
 fn fr49_no_request_is_lost_as_the_kernels_side_stays_near_or_leaves() {
     use dsx_syscall::channel::Stayed;
@@ -641,7 +646,7 @@ fn fr49_the_kernels_side_leaves_a_thread_that_waits_in_the_host() {
 
 /// What a thread that was let go ran is what its own clock says: its own code, and neither its sleep
 /// nor its wait for the answer. What the host's kernel did for it is told apart from its own code.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
 fn fr48_a_thread_let_go_says_how_long_it_ran() {
     const RUN: Duration = Duration::from_millis(40);
@@ -749,7 +754,7 @@ fn fr48_a_thread_let_go_counts_nothing_of_what_it_ran_before() {
 
 /// What a thread that was let go ran can be asked while it runs on and asks for nothing. Asking
 /// takes nothing: the whole of it comes once the thread asks.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
 fn fr48_a_thread_let_go_shows_what_it_ran_while_it_runs_on() {
     use std::os::unix::thread::JoinHandleExt;

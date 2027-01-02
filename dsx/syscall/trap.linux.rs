@@ -559,6 +559,9 @@ impl Trapped<'_> {
     /// What `call` returns when it is a request to a device that no filter of the thread's lets
     /// run: it is not made then.
     fn refused(&self, call: &Call) -> Option<u64> {
+        if crate::pass::stopped_by_host(call.number) {
+            return Some(failed(libc::ENOSYS));
+        }
         if call.number != libc::SYS_ioctl as u64 {
             return None;
         }
@@ -841,6 +844,9 @@ impl Thread for Trapped<'_> {
     }
 
     fn wait(&mut self, call: &Call, place: u64, until: [u64; 2]) -> u64 {
+        if let Some(refused) = self.refused(call) {
+            return refused;
+        }
         self.state.channel.waits_in(call, self.stack());
         // A `timespec` of the host's: two words of 64 bits, which the call reads as it begins.
         let mut call = *call;

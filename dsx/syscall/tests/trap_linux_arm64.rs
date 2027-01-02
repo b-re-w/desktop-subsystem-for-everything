@@ -4,7 +4,10 @@
 //!
 //! Each test runs in a child process of its own, since a seccomp filter cannot be taken off
 //! again.
-#![cfg(all(target_os = "linux", target_arch = "aarch64"))]
+#![cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    target_arch = "aarch64"
+))]
 
 mod guest_thread;
 

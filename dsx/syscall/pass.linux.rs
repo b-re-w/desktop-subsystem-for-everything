@@ -46,6 +46,38 @@ use std::io::{Error, Result};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 
+// What the host has every program of its own kept from, besides what this project keeps from it.
+#[cfg(any(target_os = "android", test))]
+#[path = "pass.android.rs"]
+mod android;
+#[cfg(target_os = "android")]
+use android::stopped;
+/// A Linux host keeps its programs from no call.
+#[cfg(not(target_os = "android"))]
+fn stopped(_: Processor) -> &'static [u32] {
+    &[]
+}
+
+/// [`List::first`] without what this host lets no program call: the list of a guest process here.
+pub fn hosts_list() -> List {
+    match Processor::this() {
+        Some(processor) => List::first().without(processor, stopped(processor)),
+        None => List::first(),
+    }
+}
+
+/// Whether the host stops the call `number` in every program, with the signal that the trap is: the
+/// handler of that signal may not make it.
+pub(crate) fn stopped_by_host(number: u64) -> bool {
+    let Some(processor) = Processor::this() else {
+        return false;
+    };
+    (stopped(processor).iter()).any(|&stopped| u64::from(stopped) == number)
+}
+
+/// getrusage() of the calling thread alone (`linux/resource.h`), which not every C library names.
+pub(crate) const RUSAGE_THREAD: libc::c_int = 1;
+
 /// The host's kernel raises SIGSYS on the thread, and the call does not run.
 const TRAP: u32 = 0x0003_0000;
 
@@ -194,7 +226,7 @@ type Limits = &'static [(usize, &'static [u32])];
 /// - gettid(): a process that cannot go on says which of its threads it was.
 fn own_calls(processor: Processor) -> &'static [(u32, Limits)] {
     const FILTER: Limits = &[(0, &[1]), (1, &[0])];
-    const OF_THREAD: Limits = &[(0, &[libc::RUSAGE_THREAD as u32])];
+    const OF_THREAD: Limits = &[(0, &[RUSAGE_THREAD as u32])];
     const X86_64: [(u32, Limits); 13] = [
         (14, &[]),
         (15, &[]),
@@ -1703,6 +1735,40 @@ mod tests {
                 seccomp,
                 &all_threads
             )));
+        }
+    }
+
+    /// Under an app's filter of Android's a call of the handler's that is not on it ends the process too. So none that
+    /// the handler makes is one of those: not for the guest's code, and not for itself.
+    #[test]
+    fn x_fr4_the_handler_makes_no_call_that_android_stops() {
+        #[path = "app/calls.rs"]
+        mod calls;
+        for processor in BOTH {
+            let runs = [calls::X86_64, calls::ARM64][processor.column()];
+            let lets =
+                |number: u32| (runs.iter()).any(|&(first, last)| (first..=last).contains(&number));
+            let stopped = android::stopped(processor);
+            let list = List::first().without(processor, stopped);
+            let listed = (list.entries().iter()).filter_map(|it| it.numbers[processor.column()]);
+            let own = own_calls(processor).iter().map(|&(number, _)| number);
+            let made: Vec<u32> = listed
+                .chain(own.filter(|number| !stopped.contains(number)))
+                .collect();
+            assert!(made.len() > 30, "{made:?}");
+            for number in made {
+                assert!(
+                    lets(number),
+                    "{processor:?}: Android stops the call {number}"
+                );
+            }
+            // And nothing is kept from the host's kernel that Android lets through.
+            for &number in stopped {
+                assert!(
+                    !lets(number),
+                    "{processor:?}: Android lets the call {number} run"
+                );
+            }
         }
     }
 

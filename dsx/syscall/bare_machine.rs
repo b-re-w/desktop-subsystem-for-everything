@@ -4,7 +4,7 @@ use super::{Controller, Counts, Left, Standing, Start, LOCAL_APIC};
 use dsx_memory::Pool;
 use std::io::{Error, Result};
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[path = "bare.linuxX64.rs"]
 mod host;
 #[cfg(windows)]

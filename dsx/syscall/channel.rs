@@ -25,7 +25,7 @@ use std::time::Duration;
 #[cfg(windows)]
 #[path = "channel.mingw.rs"]
 mod host;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[path = "channel.linux.rs"]
 mod host;
 #[cfg(target_os = "macos")]
@@ -772,7 +772,7 @@ pub enum Stayed {
     Waits,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub use host::{Channels, Order};
 
 /// One end of a channel. The same type serves both ends: the guest thread's side uses

@@ -47,7 +47,12 @@ pub mod bare;
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 mod blocks;
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 pub mod channel;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub mod compartment;
@@ -55,7 +60,7 @@ pub mod compartment;
 #[path = "compartment_aarch64.rs"]
 pub mod compartment;
 #[cfg(all(
-    target_os = "linux",
+    any(target_os = "linux", target_os = "android"),
     target_arch = "x86_64",
     feature = "compartment-on-linux"
 ))]
@@ -88,7 +93,7 @@ mod kernel_memory;
 // for both kinds of processor, and tested, everywhere.
 #[cfg_attr(not(all(windows, target_arch = "x86_64")), allow(dead_code))]
 pub mod inside;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[path = "own_call.linux.rs"]
 mod own_call;
 #[cfg(any(
@@ -127,11 +132,16 @@ pub mod stop;
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 mod tables;
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "android"))]
 pub mod trap;
 pub mod x86_64;
 
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+))]
 pub use channel::{Call, Channel, Frame, Reply, Request, ALL_WENT, DEBUG_PAIRS, KEYS};
 #[cfg(feature = "counts")]
 #[cfg(any(

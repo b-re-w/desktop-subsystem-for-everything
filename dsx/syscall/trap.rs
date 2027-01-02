@@ -8,10 +8,10 @@
 //!
 //! On Linux, `trap.linux.rs` catches the calls as SIGSYS and runs this from the signal's handler.
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[path = "trap.linux.rs"]
 mod host;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub use host::{
     allow_descriptors, enter, files_most, guests_from, kick_signal, live, prepare, Process, Setup,
     Waiting, CODE_AT, SIGNAL_STACK,
@@ -20,7 +20,10 @@ pub use host::{
 use crate::channel::{Call, Channel, Frame, Reply, Request, STANDS};
 use crate::pass::Narrowed;
 
-#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    target_arch = "aarch64"
+))]
 pub use host::sve_length;
 
 /// What the kernel's answers need of a guest thread that waits for them. What they need of its

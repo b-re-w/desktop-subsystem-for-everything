@@ -280,7 +280,13 @@ pub(crate) fn parts() -> [u64; 2] {
     // SAFETY: a zeroed rusage is valid.
     let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
     // SAFETY: the call writes one rusage.
-    unsafe { asked(libc::SYS_getrusage, libc::RUSAGE_THREAD as u64, &mut usage) };
+    unsafe {
+        asked(
+            libc::SYS_getrusage,
+            crate::pass::RUSAGE_THREAD as u64,
+            &mut usage,
+        )
+    };
     [usage.ru_utime, usage.ru_stime]
         .map(|time| time.tv_sec as u64 * 1_000_000_000 + time.tv_usec as u64 * 1_000)
 }
