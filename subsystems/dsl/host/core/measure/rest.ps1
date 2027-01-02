@@ -47,6 +47,9 @@ if ($LASTEXITCODE -ne 0) { throw "it was not installed: $LASTEXITCODE" }
 $steps = 'kernel', 'pieces', 'files', 'soon', 'touched', 'processors'
 $turns = @('') + @(0..$steps.Count | ForEach-Object { ($steps | Select-Object -First $_) -join ',' }) + @('')
 [IO.File]::WriteAllText($file, '')
+# The kernel's process is in a container, which reads only what says so: all packages, and those with fewer rights.
+icacls $file /grant '*S-1-15-2-1:(R)' '*S-1-15-2-2:(R)' | Out-Host
+if ($LASTEXITCODE -ne 0) { throw "the container's right to read the steps was not given: $LASTEXITCODE" }
 $env:DSX_REST_STEPS = "@$file"
 $table = [System.Collections.Generic.List[string]]::new()
 $table.Add(('steps', 'first shell after the rest before, ms', 'the next one, ms', "the kernel's process, MiB", 'guest processes',
@@ -63,8 +66,13 @@ try {
 } finally {
     & $dsl --state $State stop --all 2>&1 | Out-Host
     Remove-Item Env:DSX_REST_STEPS
-    Get-ChildItem $State -Recurse -Filter '*.log*' -ErrorAction Ignore |
-        Select-String -Pattern '^rest steps:' | Select-Object -Last 20 | ForEach-Object { $_.Line } | Out-Host
+    $said = @(Get-ChildItem $State -Recurse -Filter '*.log*' -ErrorAction Ignore |
+            Select-String -Pattern '^rest steps:' | ForEach-Object Line)
+    $said | Select-Object -Last 20 | Out-Host
+}
+# A table of turns that the guest did not hear of says nothing of the steps.
+foreach ($turn in $turns) {
+    if ($said -notcontains "rest steps: [$turn]") { throw "the guest never rested with the steps [$turn]" }
 }
 "== the table"
 $table
