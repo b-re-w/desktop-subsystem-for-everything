@@ -33,7 +33,7 @@ pub const FILE_SYSTEM: &str = "Ntfs";
 pub const PATH: &str = r"System32\drivers\dswdisk.sys";
 
 /// A disk that a guest starts from.
-pub trait Disk {
+pub trait Disk: Sync {
     /// How many bytes it has.
     fn len(&self) -> u64;
 
@@ -84,6 +84,21 @@ pub struct Counts {
     pub kept: u64,
     /// Where the last reads and writes were, how long, and which of the two each was.
     pub last: VecDeque<(u64, u64, bool)>,
+}
+
+impl Counts {
+    /// Counts one more, as `other` has it.
+    pub fn add(&mut self, mut other: Counts) {
+        self.reads += other.reads;
+        self.bytes += other.bytes;
+        self.writes += other.writes;
+        self.written += other.written;
+        self.kept += other.kept;
+        // The latest is the first.
+        other.last.append(&mut self.last);
+        other.last.truncate(LAST);
+        self.last = other.last;
+    }
 }
 
 /// How many of them are kept.
@@ -499,15 +514,15 @@ pub fn add_to_system(all: &mut Settings, set: &str) {
 #[cfg(test)]
 pub(crate) mod testing {
     use super::*;
-    use std::cell::RefCell;
     use std::collections::HashMap;
+    use std::sync::Mutex;
 
     /// A disk whose bytes tell where they are, but for those that were written.
-    pub struct Counted(pub u64, pub RefCell<HashMap<u64, u8>>);
+    pub struct Counted(pub u64, pub Mutex<HashMap<u64, u8>>);
 
     impl Counted {
         pub fn new(len: u64) -> Counted {
-            Counted(len, RefCell::default())
+            Counted(len, Mutex::default())
         }
     }
 
@@ -527,7 +542,7 @@ pub(crate) mod testing {
             for (index, into) in into.iter_mut().enumerate() {
                 *into = ((at + index as u64) / 512) as u8;
             }
-            let written = self.1.borrow();
+            let written = self.1.lock().unwrap();
             for (index, into) in into.iter_mut().enumerate() {
                 if let Some(byte) = written.get(&(at + index as u64)) {
                     *into = *byte;
@@ -538,7 +553,7 @@ pub(crate) mod testing {
 
         fn write(&self, at: u64, bytes: &[u8]) -> std::io::Result<()> {
             let all = (at..).zip(bytes.iter().copied());
-            self.1.borrow_mut().extend(all);
+            self.1.lock().unwrap().extend(all);
             Ok(())
         }
 

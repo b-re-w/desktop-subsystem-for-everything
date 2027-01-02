@@ -1,9 +1,9 @@
 //! What a guest does with its disk: which files it reads, how much of each, and how long it stands still for that. The
 //! places are noted as they come, and get their names only when somebody is told.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::Result;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use dsw_nt::disk::Disk;
@@ -29,14 +29,18 @@ struct Noted {
 
 pub struct Used<'a> {
     disk: &'a dyn Disk,
-    noted: RefCell<Noted>,
+    noted: Mutex<Noted>,
 }
 
 impl<'a> Used<'a> {
+    fn noted(&self) -> MutexGuard<'_, Noted> {
+        self.noted.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub fn new(disk: &'a dyn Disk) -> Used<'a> {
         Used {
             disk,
-            noted: RefCell::default(),
+            noted: Mutex::default(),
         }
     }
 
@@ -49,7 +53,7 @@ impl<'a> Used<'a> {
         let begun = Instant::now();
         let result = does();
         let long = begun.elapsed();
-        let mut noted = self.noted.borrow_mut();
+        let mut noted = self.noted();
         let done = what(&mut noted);
         done.times += 1;
         done.bytes += bytes as u64;
@@ -60,7 +64,7 @@ impl<'a> Used<'a> {
     /// How much was read of each file, the most first, and how often a part of it.
     fn files(&self) -> Vec<(String, u64, u64)> {
         let mut files: HashMap<String, (u64, u64)> = HashMap::new();
-        for (at, len) in &self.noted.borrow().reads {
+        for (at, len) in &self.noted().reads {
             let what = self.disk.tells(*at);
             // What a place is in, without where in it.
             let what = what.split(" from 0x").next().unwrap_or_default();
@@ -81,7 +85,7 @@ impl<'a> Used<'a> {
 
     pub fn tell(&self) {
         let (read, written, kept) = {
-            let noted = self.noted.borrow();
+            let noted = self.noted();
             (noted.read, noted.written, noted.kept)
         };
         println!(
@@ -109,7 +113,7 @@ impl Disk for Used<'_> {
 
     fn read(&self, at: u64, into: &mut [u8]) -> Result<()> {
         let len = into.len();
-        self.noted.borrow_mut().reads.push((at, len as u64));
+        self.noted().reads.push((at, len as u64));
         self.note(|noted| &mut noted.read, len, || self.disk.read(at, into))
     }
 
@@ -196,7 +200,7 @@ mod tests {
                 file("the records of files", 10, 2),
             ]
         );
-        let noted = used.noted.borrow();
+        let noted = used.noted();
         assert_eq!((noted.read.times, noted.read.bytes), (5, 170));
         assert_eq!((noted.written.bytes, noted.kept.times), (1, 1));
     }

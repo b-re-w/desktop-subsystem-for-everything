@@ -1,9 +1,9 @@
 //! The picture of a guest, for whoever wants to see whether it shows anything: the parts that come are put together, and
 //! somebody who asks gets them in a file. It is what the guest's system draws, so it goes nowhere else.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use dsw_nt::screen::{Screen, POINT};
 use dsx_base::png::{encode, Rgba};
@@ -26,7 +26,7 @@ struct Shown {
 }
 
 pub struct Picture {
-    shown: RefCell<Shown>,
+    shown: Mutex<Shown>,
     size: (u32, u32),
     /// Somebody wants to see it. What nobody does is not kept.
     is_wanted: bool,
@@ -48,7 +48,7 @@ impl Screen for Picture {
 
     fn mode(&self, width: u32, height: u32) {
         println!("the guest shows {width} by {height} points");
-        let mut shown = self.shown.borrow_mut();
+        let mut shown = self.shown();
         // The last picture stays to be seen when there are none any more.
         if width != 0 && height != 0 {
             (shown.width, shown.height) = (width, height);
@@ -58,7 +58,7 @@ impl Screen for Picture {
     }
 
     fn shown(&self, is_shown: bool) {
-        self.shown.borrow_mut().is_shown = is_shown;
+        self.shown().is_shown = is_shown;
     }
 
     fn points(&self, left: u32, line: u32, points: &[u8]) {
@@ -66,7 +66,7 @@ impl Screen for Picture {
         if let Some(glass) = &self.glass {
             glass.points(left, line, points);
         }
-        let mut shown = self.shown.borrow_mut();
+        let mut shown = self.shown();
         let at = (line as usize * shown.width as usize + left as usize) * POINT;
         let is_in_line = left as usize + points.len() / POINT <= shown.width as usize;
         shown.bytes += points.len() as u64;
@@ -81,11 +81,11 @@ impl Screen for Picture {
         if let Some(glass) = &self.glass {
             glass.whole();
         }
-        self.shown.borrow_mut().pictures += 1;
+        self.shown().pictures += 1;
     }
 
     fn tells(&self, what: &str) {
-        let mut shown = self.shown.borrow_mut();
+        let mut shown = self.shown();
         let times = shown.told.entry(what.to_owned()).or_default();
         *times += 1;
         // Some of it comes again with every change of what is shown.
@@ -96,10 +96,14 @@ impl Screen for Picture {
 }
 
 impl Picture {
+    fn shown(&self) -> MutexGuard<'_, Shown> {
+        self.shown.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// That of a guest whose screen has `size` points.
     pub fn new(size: (u32, u32), is_wanted: bool) -> Picture {
         Picture {
-            shown: RefCell::default(),
+            shown: Mutex::default(),
             size,
             is_wanted,
             #[cfg(windows)]
@@ -118,7 +122,7 @@ impl Picture {
 
     /// The picture as it is now. `None` before there was one.
     fn image(&self) -> Option<Rgba> {
-        let shown = self.shown.borrow();
+        let shown = self.shown();
         let points = shown.points.chunks_exact(POINT);
         let pixels = points.flat_map(|one| [one[2], one[1], one[0], 0xFF]);
         (shown.pictures > 0 && self.is_wanted).then(|| Rgba {
@@ -131,7 +135,7 @@ impl Picture {
     /// Says what came, and puts the picture as it is now into the file `into`, if one is named.
     pub fn tell(&self, into: Option<&Path>) {
         {
-            let shown = self.shown.borrow();
+            let shown = self.shown();
             println!(
                 "{} pictures of {} by {} points came, {} KiB in all{}",
                 shown.pictures,
@@ -144,13 +148,7 @@ impl Picture {
                 }
             );
         }
-        for (what, times) in self
-            .shown
-            .borrow()
-            .told
-            .iter()
-            .filter(|(_, times)| **times > 1)
-        {
+        for (what, times) in self.shown().told.iter().filter(|(_, times)| **times > 1) {
             println!("the screen's driver told {times} times: {what}");
         }
         let Some(into) = into else {

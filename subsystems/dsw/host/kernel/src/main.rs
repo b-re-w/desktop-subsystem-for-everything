@@ -34,6 +34,8 @@
 //!                          such as `csrss.exe:3` for the third one, and `--until-end <program>` just before
 //!                          the first one of that name ends. It then says of each program that comes and of whoever
 //!                          ends one, and with `--inside <program>`, as with `--for`, where that one's threads are
+//!                          `--processors <count>` gives the guest so many of them, and not as many as this computer has. A
+//!                          run that is looked into has one.
 //!                          `--faults` has it keep the faults that the code makes, which takes far longer, for when the
 //!                          kernel stops and nobody knows why.
 //!                          `--logs <folder>` copies there what the guest wrote down of its start: how its first one
@@ -130,7 +132,7 @@ const MEMORY: u64 = 2048;
 
 const USAGE: &str = "usage: dsw-kernel [--system <folder> | --settings <image>] [--symbols <file>] [--memory <MiB>] \
     [--options <words>] [--for <seconds>] [--show <place>[:<structure>]]... [--trace <depth> [--from <function>[#<time>]]] \
-    [--account <name>] [--serve] [--no-disk] [--again] [--faults] [--picture <file>] [--logs <folder>] [--windows <folder>] [--do <seconds>:<what>]... [--threads] [--until <program>[:<time>]] [--until-end <program>] [--inside <program>]... [--names <folder>] [--touches <function>+<begin>~<end>[#<time>]] [--add <place>:<structure>.<field>]... [--word <place>=<value>]... [--mark <place>:<structure>[-<field>,...]]... [--reads <place>:<structure>]... | dsw-kernel [--system <folder>] --call <library> <function> [<number>]... | \
+    [--account <name>] [--serve] [--processors <count>] [--no-disk] [--again] [--faults] [--picture <file>] [--logs <folder>] [--windows <folder>] [--do <seconds>:<what>]... [--threads] [--until <program>[:<time>]] [--until-end <program>] [--inside <program>]... [--names <folder>] [--touches <function>+<begin>~<end>[#<time>]] [--add <place>:<structure>.<field>]... [--word <place>=<value>]... [--mark <place>:<structure>[-<field>,...]]... [--reads <place>:<structure>]... | dsw-kernel [--system <folder>] --call <library> <function> [<number>]... | \
     dsw-kernel [--system <folder>] --about | dsw-kernel --holds";
 
 /// What the words ask for.
@@ -143,6 +145,7 @@ struct Asked {
     options: String,
     account: Option<String>,
     serve: bool,
+    processors: Option<u8>,
     call: Option<(String, String, Vec<u64>)>,
     about: bool,
     holds: bool,
@@ -200,6 +203,10 @@ fn read(words: &[String]) -> Option<Asked> {
                 asked.account = Some(name.clone());
             }
             "--serve" => asked.serve = true,
+            "--processors" => {
+                let count = number(words.next()?)?;
+                asked.processors = Some(u8::try_from(count).ok().filter(|count| *count > 0)?);
+            }
             "--no-disk" => asked.no_disk = true,
             "--again" => asked.again = true,
             "--faults" => asked.faults = true,
@@ -441,6 +448,26 @@ fn starts<D: Disk>(
     Ok(())
 }
 
+/// How many processors the guest has: as many as this computer, unless somebody says so or looks into the run, which is done
+/// with one.
+fn processors(asked: &Asked) -> u8 {
+    let is_looked_into = asked.faults
+        || asked.trace.is_some()
+        || asked.from.is_some()
+        || asked.until.is_some()
+        || asked.until_end.is_some()
+        || !asked.reads.is_empty();
+    #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+    let most = dsx_syscall::bare::most_processors();
+    #[cfg(not(all(target_arch = "x86_64", any(windows, target_os = "linux"))))]
+    let most = 1;
+    match (is_looked_into, asked.processors) {
+        (true, _) => 1,
+        (false, Some(count)) => count,
+        (false, None) => u8::try_from(most).unwrap_or(u8::MAX),
+    }
+}
+
 /// One start of the guest, from `begun` to its end. Whether it asked for another one.
 fn once<D: Disk>(
     asked: &Asked,
@@ -461,7 +488,14 @@ fn once<D: Disk>(
                 disk,
                 drivers: &[(dsw_nt::disk::PATH, DRIVER)],
             });
-            prepare(&memory, files, &read, &asked.options, own)?
+            prepare(
+                &memory,
+                files,
+                &read,
+                &asked.options,
+                own,
+                processors(asked),
+            )?
         }
         (None, None) => return Err(USAGE.to_owned()),
     };
@@ -590,7 +624,7 @@ fn run(
     serving: &Serving,
 ) -> Result<bool, String> {
     use dsw_nt::firmware::{ANEW, OFF};
-    use dsw_nt::start::{run_from, Ended, Ran, Watch};
+    use dsw_nt::start::{run_on, Ended, Has, Ran, Watch};
 
     let (says, hears) = std::sync::mpsc::channel();
     // The programs that were there at a look. One that is gone at the end was perhaps what mattered.
@@ -718,15 +752,13 @@ fn run(
                 news::hear(&link, memory, &pictures)
             });
         }
-        run_from(
-            memory,
-            &ready.start,
-            watch,
+        let has = Has {
             disk,
-            Some(&picture),
-            Some(&input),
-            Some(&*link),
-        )
+            screen: Some(&picture),
+            input: Some(&input),
+            link: Some(&link),
+        };
+        run_on(processors(asked), memory, &ready.start, watch, has)
     })?;
     pictures.tell(asked.windows.as_deref());
     println!("{}", input.tells());
@@ -859,6 +891,11 @@ mod tests {
         let asked = read(&words("--account me --serve")).unwrap();
         assert!(asked.serve && asked.account.as_deref() == Some("me"));
         assert!(read(&words("--account a/b")).is_none());
+        let asked = read(&words("--processors 2")).unwrap();
+        assert_eq!(processors(&asked), 2);
+        let asked = read(&words("--processors 2 --faults")).unwrap();
+        assert_eq!(processors(&asked), 1);
+        assert!(read(&words("--processors 0")).is_none());
         let asked = read(&words("--for 300 --logs l")).unwrap();
         assert_eq!(asked.logs, Some("l".into()));
         let asked = read(&words("--do 5:key=enter --do 6:wheel=1")).unwrap();

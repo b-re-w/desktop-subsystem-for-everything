@@ -89,14 +89,17 @@ impl Stopper {
 pub struct Raiser(Weak<OwnedFd>);
 
 impl Raiser {
-    pub fn raise(&self, vector: u8) -> Result<()> {
+    pub fn raise(&self, to: &crate::bare::Interrupt) -> Result<()> {
         let Some(vm) = self.0.upgrade() else {
             return Ok(());
         };
-        // A fixed one, at an edge, for the processor whose controller has the number 0.
+        // At an edge. There is one processor, and whom it is for is in the address as on any computer.
         let message = Message {
-            address: crate::bare::LOCAL_APIC,
-            data: vector.into(),
+            address: crate::bare::LOCAL_APIC
+                | u64::from(to.destination) << 12
+                | u64::from(to.goes_to_the_least_busy) << 3
+                | u64::from(to.is_logical) << 2,
+            data: u32::from(to.vector) | u32::from(to.goes_to_the_least_busy) << 8,
             flags: 0,
             device: 0,
             pad: [0; 12],
@@ -119,6 +122,10 @@ pub struct Bare<'a> {
     _memory: PhantomData<&'a Pool>,
 }
 
+// SAFETY: the page is a mapping that this value alone has, and KVM lets a processor go from one thread to another between its
+// runs.
+unsafe impl Send for Bare<'_> {}
+
 impl Drop for Bare<'_> {
     fn drop(&mut self) {
         // SAFETY: the mapping is this value's own.
@@ -128,7 +135,13 @@ impl Drop for Bare<'_> {
 
 impl<'a> Bare<'a> {
     /// KVM has no way to tell of a fault that the code handles itself, which `watch` asks for.
-    pub fn new(pool: &'a Pool, watch: Option<bool>) -> Result<Self> {
+    pub fn new(pool: &'a Pool, watch: Option<bool>, count: u32) -> Result<Self> {
+        if count != 1 {
+            return Err(Error::new(
+                ErrorKind::Unsupported,
+                "a compartment of the host's KVM has one processor here",
+            ));
+        }
         if watch.is_some() {
             return Err(Error::new(
                 ErrorKind::Unsupported,
@@ -191,6 +204,10 @@ impl<'a> Bare<'a> {
             memory: pool.len(),
             _memory: PhantomData,
         })
+    }
+
+    pub fn others(&self) -> Result<Vec<Self>> {
+        Ok(Vec::new())
     }
 
     /// KVM ends a run for another thread only by a signal to the one that runs it, and this module takes
@@ -440,7 +457,7 @@ fn describe(leaves: &mut Vec<u32>) {
             continue;
         }
         let values = [entry[3], entry[4], entry[5], entry[6]];
-        let values = described(entry[0], entry[1], values, 0);
+        let values = described(entry[0], entry[1], values, 0, (0, 1));
         own.extend_from_slice(&entry[..3]);
         own.extend(values);
         own.extend_from_slice(&entry[7..]);
