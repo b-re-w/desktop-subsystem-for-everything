@@ -11,6 +11,9 @@ pub const SERVICE: &str = "DswTextService";
 pub const THERE_IS: u32 = 0x8001;
 /// The service is ready for it (to the agent, with the service's window). The text comes before this is answered.
 pub const ASKS: u32 = 0x8002;
+/// The same as [`THERE_IS`], as a key that no keyboard has and that means nothing to Windows or an app. An input method puts
+/// text into an app of the older way as it takes a key, and at no other time.
+pub const KEY: u16 = 0xe8;
 
 // What a message with data is.
 pub const TEXT: usize = 0x4453_5401;

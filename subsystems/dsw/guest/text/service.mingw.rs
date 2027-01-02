@@ -365,11 +365,15 @@ impl Thread {
 
     /// Takes the text that the agent has, and puts it into the app.
     fn goes_on(self: &Rc<Self>) {
+        if !self.has_key() {
+            self.takes();
+        }
+    }
+
+    /// As that, behind every key that waits.
+    fn takes(self: &Rc<Self>) {
         if self.changes.get() {
             self.more.set(true);
-            return;
-        }
-        if self.has_key() {
             return;
         }
         // What there is comes while this waits for the answer.
@@ -499,28 +503,39 @@ impl ITfTextLayoutSink_Impl for Hears_Impl {
     }
 }
 
-/// No key is this one's. Each is heard of so that text goes on behind it.
+/// No key is this one's but the one that says that there is text. Each is heard of so that text goes on behind it.
 impl ITfKeyEventSink_Impl for Hears_Impl {
     fn OnSetFocus(&self, _: BOOL) -> Result<()> {
         Ok(())
     }
 
-    fn OnTestKeyDown(&self, _: Ref<ITfContext>, _: WPARAM, _: LPARAM) -> Result<BOOL> {
-        self.0.come_again();
-        Ok(false.into())
+    fn OnTestKeyDown(&self, _: Ref<ITfContext>, key: WPARAM, _: LPARAM) -> Result<BOOL> {
+        let is_ours = key.0 == usize::from(words::KEY);
+        if !is_ours {
+            self.0.come_again();
+        }
+        Ok(is_ours.into())
     }
 
-    fn OnTestKeyUp(&self, _: Ref<ITfContext>, _: WPARAM, _: LPARAM) -> Result<BOOL> {
-        self.0.come_again();
-        Ok(false.into())
+    fn OnTestKeyUp(&self, _: Ref<ITfContext>, key: WPARAM, _: LPARAM) -> Result<BOOL> {
+        let is_ours = key.0 == usize::from(words::KEY);
+        if !is_ours {
+            self.0.come_again();
+        }
+        Ok(is_ours.into())
     }
 
-    fn OnKeyDown(&self, _: Ref<ITfContext>, _: WPARAM, _: LPARAM) -> Result<BOOL> {
-        Ok(false.into())
+    fn OnKeyDown(&self, _: Ref<ITfContext>, key: WPARAM, _: LPARAM) -> Result<BOOL> {
+        let is_ours = key.0 == usize::from(words::KEY);
+        if is_ours {
+            // Every key before this one was taken.
+            self.0.takes();
+        }
+        Ok(is_ours.into())
     }
 
-    fn OnKeyUp(&self, _: Ref<ITfContext>, _: WPARAM, _: LPARAM) -> Result<BOOL> {
-        Ok(false.into())
+    fn OnKeyUp(&self, _: Ref<ITfContext>, key: WPARAM, _: LPARAM) -> Result<BOOL> {
+        Ok((key.0 == usize::from(words::KEY)).into())
     }
 
     fn OnPreservedKey(&self, _: Ref<ITfContext>, _: *const GUID) -> Result<BOOL> {

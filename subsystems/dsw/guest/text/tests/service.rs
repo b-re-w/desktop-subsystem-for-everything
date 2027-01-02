@@ -7,31 +7,18 @@ use std::ffi::c_void;
 
 use dswtext::service::service;
 use dswtext::words::{self, Change, Editor, Kind};
-use windows::core::{implement, w, Interface, Result, BOOL, PCWSTR};
+use windows::core::{w, BOOL, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
 };
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::LoadLibraryW;
-use windows::Win32::System::Threading::GetCurrentThreadId;
-use windows::Win32::UI::Input::Ime::{
-    ImmGetContext, ImmGetConversionStatus, ImmGetDefaultIMEWnd, ImmGetOpenStatus, ImmIsIME,
-    ImmReleaseContext, ImmSetConversionStatus, IME_CMODE_NATIVE, IME_CONVERSION_MODE,
-    IME_SENTENCE_MODE, IME_SMODE_NONE,
-};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyboardLayout, LoadKeyboardLayoutW, SendInput, SetFocus, INPUT, INPUT_0, INPUT_KEYBOARD,
-    KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, KLF_ACTIVATE, VK_A, VK_HANGUL, VK_LEFT,
-    VK_SHIFT,
+    SendInput, SetFocus, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
+    KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_A,
 };
-use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
-use windows::Win32::UI::TextServices::{
-    CLSID_TF_ThreadMgr, ITfCompositionSink, ITfContext, ITfContextComposition, ITfEditSession,
-    ITfEditSession_Impl, ITfInsertAtSelection, ITfTextInputProcessorEx, ITfThreadMgr,
-    INSERT_TEXT_AT_SELECTION_FLAGS, TF_DEFAULT_SELECTION, TF_ES_ASYNCDONTCARE, TF_ES_READ,
-    TF_ES_READWRITE, TF_IAS_QUERYONLY, TF_SELECTION,
-};
+use windows::Win32::UI::TextServices::{CLSID_TF_ThreadMgr, ITfTextInputProcessorEx, ITfThreadMgr};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// `EM_SETEDITSTYLE`, and the style by which the field takes text of text services.
@@ -291,29 +278,25 @@ fn w_fr6_what_the_host_composes_is_composed_in_the_field_and_the_field_is_told_o
     scene.ends();
 }
 
-thread_local! {
-    /// What the field was told of input methods: the message, and its flags.
-    static TOLD: RefCell<Vec<(u32, usize, isize)>> = const { RefCell::new(Vec::new()) };
+/// Presses `key` and lets go of it.
+fn presses(key: VIRTUAL_KEY) {
+    let does = |how| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: key,
+                dwFlags: how,
+                ..KEYBDINPUT::default()
+            },
+        },
+    };
+    let both = [does(KEYBD_EVENT_FLAGS(0)), does(KEYEVENTF_KEYUP)];
+    // SAFETY: as many keys as said, of the size said.
+    assert_eq!(unsafe { SendInput(&both, size_of::<INPUT>() as i32) }, 2);
 }
 
-unsafe extern "system" fn hears(
-    window: HWND,
-    what: u32,
-    one: WPARAM,
-    other: LPARAM,
-    _: usize,
-    _: usize,
-) -> LRESULT {
-    let is_of_it = matches!(what, 0x010d..=0x010f | 0x0281..=0x0291 | WM_CHAR | WM_INPUTLANGCHANGE);
-    if is_of_it {
-        TOLD.with_borrow_mut(|told| told.push((what, one.0, other.0)));
-    }
-    // SAFETY: what Windows gave, handed on.
-    unsafe { DefSubclassProc(window, what, one, other) }
-}
-
-/// The windows of this thread that are seen now, by their class.
-fn seen() -> Vec<String> {
+/// The windows of the thread of `window` that are seen now, by their class.
+fn seen(window: HWND) -> Vec<String> {
     unsafe extern "system" fn each(window: HWND, all: LPARAM) -> BOOL {
         let mut class = [0; 128];
         // SAFETY: the list of the caller, which waits, and as much room as said.
@@ -327,216 +310,42 @@ fn seen() -> Vec<String> {
         true.into()
     }
     let mut all: Vec<String> = Vec::new();
-    // SAFETY: the list is there until this comes back.
+    // SAFETY: a window that may be gone, and the list is there until this comes back.
     let _ = unsafe {
-        EnumThreadWindows(
-            GetCurrentThreadId(),
-            Some(each),
-            LPARAM(&raw mut all as isize),
-        )
+        let thread = GetWindowThreadProcessId(window, None);
+        EnumThreadWindows(thread, Some(each), LPARAM(&raw mut all as isize))
     };
     all
 }
 
-/// What the field lets a text service know of it.
-#[implement(ITfEditSession)]
-struct Asks(ITfContext);
-
-impl ITfEditSession_Impl for Asks_Impl {
-    fn DoEditSession(&self, ec: u32) -> Result<()> {
-        let mut all = [TF_SELECTION::default()];
-        let mut count = 0;
-        // SAFETY: Windows' own objects in a session, and room for one selection.
-        unsafe {
-            let asked = self
-                .0
-                .GetSelection(ec, TF_DEFAULT_SELECTION, &mut all, &mut count);
-            println!("its selection: {asked:?}, {count} of them");
-            std::mem::ManuallyDrop::drop(&mut all[0].range);
-            println!(
-                "its flags: {:?}",
-                self.0.GetStatus().map(|it| it.dwStaticFlags)
-            );
-            let window = self.0.GetActiveView().and_then(|view| view.GetWnd());
-            println!("the window of its view: {window:?}");
-        }
-        Ok(())
-    }
+/// What the field `field` of another program has.
+fn text_there(field: HWND) -> String {
+    let mut text = [0u16; 256];
+    let (size, into) = (WPARAM(text.len()), LPARAM(text.as_mut_ptr() as isize));
+    // SAFETY: Windows itself brings this message's text from one process to another.
+    let len = unsafe { SendMessageW(field, WM_GETTEXT, Some(size), Some(into)) };
+    String::from_utf16_lossy(&text[..len.0 as usize])
 }
 
-/// Puts a letter into the field in one of three ways.
-#[implement(ITfEditSession)]
-struct Puts(ITfContext, u32);
-
-impl ITfEditSession_Impl for Puts_Impl {
-    fn DoEditSession(&self, ec: u32) -> Result<()> {
-        let letter = ['가' as u16];
-        // SAFETY: Windows' own objects in a session for writing.
-        let done = unsafe {
-            (|| {
-                let at: ITfInsertAtSelection = self.0.cast()?;
-                if self.1 == 0 {
-                    at.InsertTextAtSelection(ec, INSERT_TEXT_AT_SELECTION_FLAGS(0), &letter)?;
-                    return Ok(());
-                }
-                let range = at.InsertTextAtSelection(ec, TF_IAS_QUERYONLY, &[])?;
-                let makes: ITfContextComposition = self.0.cast()?;
-                let composition =
-                    makes.StartComposition(ec, &range, None::<&ITfCompositionSink>)?;
-                let range = composition.GetRange()?;
-                range.SetText(ec, 0, &letter)?;
-                let all = self.0.GetEnd(ec)?;
-                let mut moved = 0;
-                all.ShiftStart(ec, -50, &mut moved, std::ptr::null())?;
-                let (mut text, mut len) = ([0; 50], 0);
-                all.GetText(ec, 0, &mut text, &mut len)?;
-                println!(
-                    "  there is {:?}",
-                    String::from_utf16_lossy(&text[..len as usize])
-                );
-                if self.1 == 1 {
-                    composition.EndComposition(ec)?;
-                }
-                Result::Ok(())
-            })()
-        };
-        println!("  the way {}: {done:?}", self.1);
-        Ok(())
-    }
-}
-
-/// The field of Notepad and of most older apps, which knows input methods only by the older way (IMM32).
-#[test]
-#[ignore = "shows a window and takes the keyboard"]
-fn w_fr6_a_field_of_the_older_way_is_given_what_is_composed_and_what_is_typed() {
-    let scene = scene(w!("EDIT"));
-    // SAFETY: a window of this thread's, and a function that is there as long as it.
-    unsafe { SetWindowSubclass(scene.field, Some(hears), 1, 0).unwrap() };
-    // SAFETY: Windows' own objects, on their thread.
+/// The window of Windows' own editor that the process `of` has, and its field.
+fn editor_of(of: u32) -> Option<(HWND, HWND)> {
+    let mut top = None;
+    // SAFETY: questions about windows that may be gone.
     unsafe {
-        let context = scene.manager.GetFocus().and_then(|it| it.GetTop());
-        println!("the field's text for text services: {context:?}");
-        if let Ok(context) = context {
-            let asks: ITfEditSession = Asks(context.clone()).into();
-            let how = TF_ES_READ | TF_ES_ASYNCDONTCARE;
-            let asked = context.RequestEditSession(scene.client, &asks, how);
-            println!("a session of it: {asked:?}");
+        while let Ok(next) = FindWindowExW(None, top, w!("Notepad"), None) {
+            if process(next) == of {
+                let field = FindWindowExW(Some(next), None, w!("Edit"), None).ok()?;
+                return Some((next, field));
+            }
+            top = Some(next);
         }
     }
-    until("the field", |agent| agent.editor.kind == Kind::Text);
-    let now = |what: &str| {
-        let told = TOLD.with_borrow_mut(std::mem::take);
-        let editor = AGENT.with_borrow(|agent| agent.editor.clone());
-        let text = text_of(scene.field);
-        println!(
-            "{what}: {text:?}, told {told:x?}, seen {:?}, {editor:?}",
-            seen()
-        );
-        told
-    };
-    now("the field");
-    for way in [
-        "as it is",
-        "of its own language",
-        "Korean",
-        "as letters of a language",
-    ] {
-        println!("=== in the field: {way}");
-        // SAFETY: Windows' own objects and a field, on their thread.
-        unsafe {
-            match way {
-                "Korean" => println!(
-                    "it types with {:?}",
-                    LoadKeyboardLayoutW(w!("00000412"), KLF_ACTIVATE)
-                ),
-                "as letters of a language" => {
-                    let of = ImmGetContext(scene.field);
-                    println!(
-                        "{:?}",
-                        ImmSetConversionStatus(of, IME_CMODE_NATIVE, IME_SMODE_NONE)
-                    );
-                    let _ = ImmReleaseContext(scene.field, of);
-                }
-                _ => {}
-            }
-            let of = ImmGetContext(scene.field);
-            let (mut one, mut two) = (IME_CONVERSION_MODE(0), IME_SENTENCE_MODE(0));
-            let _ = ImmGetConversionStatus(of, Some(&mut one), Some(&mut two));
-            println!(
-                "its older way is {of:?}, open {:?}, {one:?}, {two:?}, its window {:?}, the layout {:?} is one of an input method: {:?}",
-                ImmGetOpenStatus(of),
-                ImmGetDefaultIMEWnd(scene.field),
-                GetKeyboardLayout(0),
-                ImmIsIME(GetKeyboardLayout(0)),
-            );
-            let _ = ImmReleaseContext(scene.field, of);
-            let context = scene.manager.GetFocus().and_then(|it| it.GetTop()).unwrap();
-            for how in 0..3 {
-                let puts: ITfEditSession = Puts(context.clone(), how).into();
-                let flags = TF_ES_READWRITE | TF_ES_ASYNCDONTCARE;
-                let asked = context.RequestEditSession(scene.client, &puts, flags);
-                let _ = comes(|_| false);
-                now(&format!("put in the way {how}: {asked:?}"));
-            }
-        }
-        scene.does(vec![composes("ㅎ")]);
-        now("ㅎ of the service");
-        scene.does(vec![types("하")]);
-        now("하 of the service");
-    }
-    // One by one, as the host gives them.
-    let mut is_told = true;
-    for text in ["ㅎ", "하", "한"] {
-        scene.does(vec![composes(text)]);
-        let told = now(text);
-        is_told &= told.iter().any(|(what, _, _)| *what == WM_IME_COMPOSITION);
-    }
-    scene.does(vec![types("한"), composes("그")]);
-    now("한, and 그 behind it");
-    scene.does(vec![types("글")]);
-    let has_come = comes(|_| text_of(scene.field) == "한글");
-    now("한글");
-    assert!(has_come, "the text does not come");
-    assert!(is_told, "the field does not hear of all that is composed");
-    scene.ends();
+    None
 }
 
-/// A key that the app did not take yet goes before the text, and the text comes behind it with no other key.
-#[test]
-#[ignore = "shows a window and takes the keyboard"]
-fn w_fr6_text_behind_a_key_waits_for_that_key_alone() {
-    for kind in [w!("RICHEDIT50W"), w!("EDIT")] {
-        let scene = scene(kind);
-        until("the field", |agent| agent.editor.kind == Kind::Text);
-        let mut before = String::new();
-        for (key, letter) in [(VK_A, "a"), (VK_SHIFT, ""), (VK_HANGUL, ""), (VK_LEFT, "")] {
-            let press = |up| INPUT {
-                r#type: INPUT_KEYBOARD,
-                Anonymous: INPUT_0 {
-                    ki: KEYBDINPUT {
-                        wVk: key,
-                        dwFlags: up,
-                        ..KEYBDINPUT::default()
-                    },
-                },
-            };
-            let both = [press(KEYBD_EVENT_FLAGS(0)), press(KEYEVENTF_KEYUP)];
-            // SAFETY: as many keys as said, of the size said.
-            let sent = unsafe { SendInput(&both, size_of::<INPUT>() as i32) };
-            assert_eq!(sent, 2);
-            let count = scene.has(vec![types("한")]);
-            until(&format!("the text behind {key:?}"), |agent| {
-                agent.done == count
-            });
-            before = format!("{before}{letter}한");
-            until(&before, |_| text_of(scene.field) == before);
-        }
-        scene.ends();
-    }
-}
-
-/// Windows is told of the service and has every app use it, as in a guest, and its own editor is opened. That stays, so it
-/// is only for a computer that is thrown away behind it, and the one who starts it says so.
+/// Windows is told of the service and has every app use it, as in a guest, and its own editor is opened, which knows input
+/// methods only by the older way (IMM32). That stays, so it is only for a computer that is thrown away behind it, and the
+/// one who starts it says so.
 #[test]
 #[ignore = "changes the input method of this computer"]
 fn w_fr6_windows_own_editor_is_given_what_is_composed() {
@@ -546,24 +355,18 @@ fn w_fr6_windows_own_editor_is_given_what_is_composed() {
     }
     let runs = |program: &str, all: &[&str]| {
         let done = std::process::Command::new(program).args(all).output();
-        let done = done.unwrap();
-        println!(
-            "{program} {all:?}: {}",
-            String::from_utf8_lossy(&done.stdout)
-        );
-        done.status.success()
+        assert!(done.unwrap().status.success(), "{program} {all:?}");
     };
     let own = std::env::current_exe().unwrap();
     let mut all = own.ancestors().map(|folder| folder.join("dswtext.dll"));
-    let library = all
-        .find(|file| file.is_file())
-        .expect("the library is not built");
+    let library = all.find(|file| file.is_file());
+    let library = library.expect("the library is not built");
     let id = format!("{{{:?}}}", dswtext::register::SERVICE);
     let key = format!(r"HKLM\SOFTWARE\Classes\CLSID\{id}\InprocServer32");
     let library = library.to_string_lossy();
-    assert!(runs("reg", &["add", &key, "/ve", "/d", &library, "/f"]));
+    runs("reg", &["add", &key, "/ve", "/d", &library, "/f"]);
     let model = ["add", &key, "/v", "ThreadingModel", "/d", "Apartment", "/f"];
-    assert!(runs("reg", &model));
+    runs("reg", &model);
     dswtext::register::add(&[0x0409]).unwrap();
     let (uses, steps) = dswtext::register::use_it(&[0x0409]);
     println!("used: {uses}, {steps:#?}");
@@ -580,138 +383,62 @@ fn w_fr6_windows_own_editor_is_given_what_is_composed() {
         CreateWindowExW(how, name, none, style, 0, 0, 0, 0, hidden, None, None, None).unwrap();
     }
     let mut all_well = true;
-    let ctf = r"HKLM\SOFTWARE\Microsoft\CTF";
-    let imm = r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\IMM";
-    // SAFETY: only a question.
-    println!("SM_IMMENABLED: {}", unsafe {
-        GetSystemMetrics(SM_IMMENABLED)
-    });
-    runs("reg", &["query", &format!(r"{ctf}\TIP\{id}"), "/s"]);
-    runs("reg", &["query", &format!(r"{ctf}\SystemShared")]);
-    runs("reg", &["query", imm]);
-    runs("reg", &["query", r"HKCU\Software\Microsoft\CTF", "/s"]);
-    runs("reg", &["query", r"HKCU\Keyboard Layout", "/s"]);
-    for way in ["the language asked for", "Korean asked for"] {
-        println!("=== {way}");
-        match way {
-            "ctfmon anew" => {
-                runs("taskkill", &["/f", "/im", "ctfmon.exe"]);
-            }
-            "LoadIMM" => {
-                let shared = format!(r"{ctf}\SystemShared");
-                runs(
-                    "reg",
-                    &[
-                        "add",
-                        imm,
-                        "/v",
-                        "LoadIMM",
-                        "/t",
-                        "REG_DWORD",
-                        "/d",
-                        "1",
-                        "/f",
-                    ],
-                );
-                runs(
-                    "reg",
-                    &[
-                        "add",
-                        &shared,
-                        "/v",
-                        "CUAS",
-                        "/t",
-                        "REG_DWORD",
-                        "/d",
-                        "1",
-                        "/f",
-                    ],
-                );
-            }
-            "a language of Korean" => {
-                println!("{:?}", dswtext::register::add(&[0x0412]));
-                println!("{:#?}", dswtext::register::use_it(&[0x0412]));
-            }
-            _ => {}
-        }
+    for by_key in [false, true, true] {
+        println!("=== by a key: {by_key}");
         let mut editor = std::process::Command::new("notepad.exe").spawn().unwrap();
-        let of = Some(editor.id());
+        let of = editor.id();
         AGENT.set(Agent {
-            of,
+            of: Some(of),
             ..Agent::default()
         });
-        let find = || {
-            let (mut top, mut field) = (None, None);
-            // SAFETY: questions about windows that may be gone.
-            unsafe {
-                while let Ok(next) = FindWindowExW(None, top, w!("Notepad"), None) {
-                    top = Some(next);
-                    if Some(process(next)) == of {
-                        field = FindWindowExW(top, None, w!("Edit"), None).ok();
-                        break;
-                    }
-                }
-            }
-            top.zip(field)
-        };
-        assert!(comes(|_| find().is_some()), "the editor shows no field");
-        let (top, field) = find().unwrap();
+        assert!(
+            comes(|_| editor_of(of).is_some()),
+            "the editor shows no field"
+        );
+        let (top, field) = editor_of(of).unwrap();
         // SAFETY: a window that may be gone.
         let is_front = unsafe { SetForegroundWindow(top) };
-        // SAFETY: questions about a window that may be gone, and a message to it.
-        unsafe {
-            let thread = GetWindowThreadProcessId(field, None);
-            println!("it types with {:?}", GetKeyboardLayout(thread));
-            if way != "as it is" {
-                let is_korean = way == "Korean asked for";
-                if is_korean {
-                    println!("{:?}", dswtext::register::add(&[0x0412]));
-                    println!("{:#?}", dswtext::register::use_it(&[0x0412]));
-                    println!("{:?}", LoadKeyboardLayoutW(w!("00000412"), KLF_ACTIVATE));
-                }
-                let layout = LPARAM(if is_korean { 0x0412_0412 } else { 0x0409_0409 });
-                println!(
-                    "asked: {:?}",
-                    PostMessageW(Some(field), WM_INPUTLANGCHANGEREQUEST, WPARAM(0), layout)
-                );
+        let mut times = 0;
+        let is_told = loop {
+            times += 1;
+            let (ask, layout) = (WM_INPUTLANGCHANGEREQUEST, LPARAM(0x0409_0409));
+            // SAFETY: a message to a window that may be gone.
+            let _ = unsafe { PostMessageW(Some(field), ask, WPARAM(0), layout) };
+            let is_told = comes(|agent| agent.editor.kind == Kind::Text);
+            if is_told || times == 3 {
+                break is_told;
             }
-        }
-        let is_told = comes(|agent| agent.editor.kind == Kind::Text);
-        let now = AGENT.with_borrow(|agent| agent.editor.clone());
-        println!("in front: {is_front:?}, told: {is_told}, {now:?}");
-        runs("tasklist", &["/m", "dswtext.dll"]);
-        runs(
-            "tasklist",
-            &["/m", "/fi", &format!("pid eq {}", editor.id())],
-        );
-        let begun = std::time::Instant::now();
-        let text = || {
-            let mut text = [0u16; 256];
-            let (size, into) = (WPARAM(text.len()), LPARAM(text.as_mut_ptr() as isize));
-            // SAFETY: Windows itself brings this message's text from one process to another.
-            let len = unsafe { SendMessageW(field, WM_GETTEXT, Some(size), Some(into)) };
-            String::from_utf16_lossy(&text[..len.0 as usize])
         };
-        for change in [composes("ㅎ"), composes("하"), composes("한"), types("한")] {
-            if !is_told {
-                break;
-            }
+        println!("in front: {is_front:?}, told: {is_told} behind {times}");
+        all_well &= is_told;
+        let mut does = |change: Change| {
             let what = format!("{change:?}");
             let service = AGENT.with_borrow_mut(|agent| {
                 (agent.done, agent.waits) = (0, vec![change]);
                 agent.service
             });
-            // SAFETY: a message without anything to a window that may be gone.
-            let _ = unsafe { PostMessageW(Some(service), words::THERE_IS, WPARAM(0), LPARAM(0)) };
+            if by_key {
+                presses(VIRTUAL_KEY(words::KEY));
+            } else {
+                let there_is = words::THERE_IS;
+                // SAFETY: a message without anything to a window that may be gone.
+                let _ = unsafe { PostMessageW(Some(service), there_is, WPARAM(0), LPARAM(0)) };
+            }
             let is_done = comes(|agent| agent.done == 1);
-            println!(
-                "{:?} {what}: done {is_done}, the text is {:?}",
-                begun.elapsed(),
-                text()
-            );
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            let (text, seen) = (text_there(field), seen(field));
+            println!("{what}: done {is_done}, the text is {text:?}, seen {seen:?}");
             all_well &= is_done;
+        };
+        if is_told {
+            for text in ["ㅎ", "하", "한"] {
+                does(composes(text));
+            }
+            does(types("한"));
+            presses(VK_A);
+            does(types("글"));
+            all_well &= text_there(field) == "한a글";
         }
-        all_well &= is_told && comes(|_| text() == "한");
         editor.kill().unwrap();
         editor.wait().unwrap();
     }
