@@ -367,10 +367,17 @@ fn read_elf(program: &File) -> std::result::Result<Elf, Failure> {
     })
 }
 
+/// The lowest address on a host that does not say it. Android keeps it from an app: it is 32 KiB there, and on x86-64
+/// its SELinux lets nobody below 64 KiB (`CONFIG_LSM_MMAP_MIN_ADDR`).
+const LOWEST_UNSAID: u64 = match cfg!(all(target_os = "android", target_arch = "aarch64")) {
+    true => 32 << 10,
+    false => 64 << 10,
+};
+
 /// The lowest address a program may map (`vm.mmap_min_addr`).
 pub(crate) fn lowest() -> u64 {
     let read = std::fs::read_to_string("/proc/sys/vm/mmap_min_addr").ok();
-    let lowest = (read.and_then(|text| text.trim().parse().ok())).unwrap_or(65536);
+    let lowest = (read.and_then(|text| text.trim().parse().ok())).unwrap_or(LOWEST_UNSAID);
     layout::up(lowest)
 }
 
