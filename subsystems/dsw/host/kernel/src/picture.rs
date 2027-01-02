@@ -98,7 +98,7 @@ impl Screen for Picture {
         *times += 1;
         // Some of it comes again with every change of what is shown.
         if *times == 1 {
-            println!("the screen's driver: {what}");
+            crate::steps::came(&format!("the screen's driver: {what}"));
         }
     }
 }

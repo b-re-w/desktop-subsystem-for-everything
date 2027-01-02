@@ -11,6 +11,7 @@ use crate::input::Raises;
 use dsx_memory::{Pool, PAGE};
 use std::collections::VecDeque;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 /// How many requests are seen to at once, each by a thread that sleeps while there is none.
 pub const WORKERS: usize = 4;
@@ -42,6 +43,8 @@ struct Held {
     is_told: bool,
     counts: Counts,
     wrong: Vec<String>,
+    /// When the interrupt was first let in, from the beginning on.
+    heard_after: Option<Duration>,
 }
 
 pub struct Later<'a> {
@@ -51,6 +54,7 @@ pub struct Later<'a> {
     held: Mutex<Held>,
     comes: Condvar,
     is_idle: Condvar,
+    begun: Instant,
 }
 
 impl<'a> Later<'a> {
@@ -62,6 +66,7 @@ impl<'a> Later<'a> {
             held: Mutex::default(),
             comes: Condvar::new(),
             is_idle: Condvar::new(),
+            begun: Instant::now(),
         }
     }
 
@@ -81,6 +86,9 @@ impl<'a> Later<'a> {
     pub fn is_heard(&self, is: bool) {
         let mut held = self.held();
         held.is_heard = is;
+        if is {
+            held.heard_after.get_or_insert(self.begun.elapsed());
+        }
         if !is {
             drop(self.until_idle(held));
         }
@@ -203,6 +211,11 @@ impl<'a> Later<'a> {
         self.held().is_over = true;
         self.comes.notify_all();
         self.is_idle.notify_all();
+    }
+
+    /// How long after the beginning the guest first let the interrupt come. Until then it waited for every request.
+    pub fn heard_after(&self) -> Option<Duration> {
+        self.held().heard_after
     }
 
     /// What was done so, and what went wrong with it.

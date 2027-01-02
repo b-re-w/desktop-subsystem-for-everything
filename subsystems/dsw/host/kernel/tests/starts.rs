@@ -55,6 +55,8 @@ fn x_fr15_the_program_gives_a_system_several_processors() {
     let (out, wrong) = said(&kernel(&system, &words));
     // All four began, and each was interrupted by another one.
     assert!(out.contains("returned 0xf00000004\n"), "{out}\n{wrong}");
+    // Where the time went is told at the end.
+    assert!(out.contains("its processors ran "), "{out}");
 }
 
 #[test]

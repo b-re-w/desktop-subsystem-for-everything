@@ -21,6 +21,9 @@ const PLACES: [(&str, &[&str]); 4] = [
             "-Winlogon%4Operational.evtx",
             "-LocalSessionManager%4Operational.evtx",
             "-User Profile Service%4Operational.evtx",
+            "-GroupPolicy%4Operational.evtx",
+            "-AppReadiness%4Admin.evtx",
+            "-Diagnostics-Performance%4Operational.evtx",
         ],
     ),
 ];

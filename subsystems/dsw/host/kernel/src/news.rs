@@ -329,7 +329,7 @@ pub fn told(body: &Body) -> String {
 
 /// Takes the news of the guest of `link`, whose memory is `memory`, and says them, until the guest is over.
 pub fn hear(link: &Arc<Link>, memory: &Pool, pictures: &Pictures) {
-    let says = |what: &str| println!("the windows: {what}");
+    let says = |what: &str| crate::steps::came(&format!("the windows: {what}"));
     take(link, memory, pictures, &says, &mut |body| {
         says(&told(&body))
     });

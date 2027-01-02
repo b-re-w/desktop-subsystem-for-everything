@@ -26,7 +26,7 @@ use crate::Result;
 use dsx_memory::{Access, Pool, PAGE};
 use dsx_syscall::bare::Start;
 #[cfg(target_arch = "x86_64")]
-use dsx_syscall::bare::{Bare, Controller, Counts, Fault, Left, Standing, Stopper};
+use dsx_syscall::bare::{Bare, Controller, Counts, Fault, Left, SeenTo, Standing, Stopper};
 use dsx_syscall::x86_64::{Reg, Value};
 use std::collections::BTreeMap;
 #[cfg(target_arch = "x86_64")]
@@ -436,6 +436,23 @@ pub fn stack(memory: &Pool, standing: &Standing) -> Vec<u64> {
         .collect()
 }
 
+/// Where the time of a run went, for whoever wants it to be shorter.
+#[cfg(target_arch = "x86_64")]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Spent {
+    /// How long the processors ran, all together.
+    pub ran: Option<Duration>,
+    /// What the host's hypervisor saw to without them leaving.
+    pub seen_to: Vec<SeenTo>,
+    /// How often they left to ask what they are, by what they asked for, and how often for a register that the hypervisor
+    /// does not know, by its number.
+    pub leaves: BTreeMap<u32, u64>,
+    pub registers: BTreeMap<u32, u64>,
+    /// How long they waited for the disk in all, and how long after the beginning they no longer had to.
+    pub stood: Duration,
+    pub heard_after: Option<Duration>,
+}
+
 /// A run of the kernel's code.
 #[cfg(target_arch = "x86_64")]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -451,6 +468,8 @@ pub struct Ran {
     pub interrupted: u32,
     /// How the unit for the interrupts of devices stands ([`Unit::tells`]).
     pub unit: Vec<String>,
+    /// Only of a run that is over.
+    pub spent: Spent,
 }
 
 /// An address that leads to `at` for a processor that stands so, where the host does not tell it: one near what the
@@ -583,6 +602,15 @@ pub struct Has<'a> {
     pub link: Option<&'a Link>,
 }
 
+#[cfg(target_arch = "x86_64")]
+impl Spent {
+    fn asks(&mut self, leaves: &BTreeMap<u32, u64>) {
+        for (leaf, count) in leaves {
+            *self.leaves.entry(*leaf).or_default() += count;
+        }
+    }
+}
+
 /// What came of something that a processor left for.
 #[cfg(target_arch = "x86_64")]
 enum Went {
@@ -603,10 +631,15 @@ struct Answers<'a> {
     has: Has<'a>,
     later: Option<&'a Later<'a>>,
     asked: Mutex<Asked>,
+    spent: Mutex<Spent>,
 }
 
 #[cfg(target_arch = "x86_64")]
 impl Answers<'_> {
+    fn spent(&self) -> MutexGuard<'_, Spent> {
+        self.spent.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn asked(&self) -> MutexGuard<'_, Asked> {
         self.asked.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -646,9 +679,11 @@ impl Answers<'_> {
                 let stands = || bare.standing().map(|stands| (stands.tables, stands.given));
                 if let Some(disk) = disk {
                     let (tables, given) = stands()?;
+                    let begun = Instant::now();
                     // The others go on with theirs meanwhile.
                     let mut counts = disk::Counts::default();
                     let done = disk::answer(disk, memory, tables, given, self.later, &mut counts);
+                    self.spent().stood += begun.elapsed();
                     self.asked().disk.add(counts);
                     done
                 } else if let Some(screen) = screen {
@@ -672,6 +707,7 @@ impl Answers<'_> {
                 return Ok(Went::Done);
             }
             Left::RegisterRead { number } => {
+                *self.spent().registers.entry(number).or_default() += 1;
                 if let Some(value) = processor::register(number) {
                     bare.give(value)?;
                     return Ok(Went::Done);
@@ -680,6 +716,7 @@ impl Answers<'_> {
                 return Ok(Went::Refused);
             }
             Left::RegisterWrite { number, .. } => {
+                *self.spent().registers.entry(number).or_default() += 1;
                 if processor::register(number).is_some() {
                     return Ok(Went::Done);
                 }
@@ -719,6 +756,12 @@ struct Together {
 
 #[cfg(target_arch = "x86_64")]
 impl Together {
+    /// Keeps why a processor behind the first left, which is not run any more.
+    fn gone(&self, bare: &Bare<'_>, answers: &Answers<'_>) {
+        self.counts().add(&bare.counts());
+        answers.spent().asks(bare.leaves());
+    }
+
     fn counts(&self) -> MutexGuard<'_, Counts> {
         self.counts.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -738,7 +781,7 @@ impl Together {
     fn runs(&self, mut bare: Bare<'_>, number: usize, answers: &Answers<'_>) {
         let why = loop {
             if self.is_over.load(Ordering::SeqCst) {
-                self.counts().add(&bare.counts());
+                self.gone(&bare, answers);
                 return;
             }
             let came = bare.run();
@@ -760,7 +803,7 @@ impl Together {
         };
         let standing = bare.standing().unwrap_or_default();
         self.ended().get_or_insert((why, standing));
-        self.counts().add(&bare.counts());
+        self.gone(&bare, answers);
         self.stop();
     }
 }
@@ -862,6 +905,7 @@ pub fn run_on(
         has,
         later,
         asked: Mutex::default(),
+        spent: Mutex::default(),
     };
     let mut faults: Vec<Met> = Vec::new();
     let interrupted = std::cell::Cell::new(0);
@@ -881,6 +925,7 @@ pub fn run_on(
         controller: bare.controller(),
         interrupted: interrupted.get(),
         unit: unit.tells(),
+        spent: Spent::default(),
     };
     let is_watched = watch.as_ref().is_some_and(Watch::is_close);
     let mut place = Place::Outside;
@@ -1186,6 +1231,12 @@ pub fn run_on(
     ran.map(|mut ran| {
         ran.asked = asked();
         ran.counts.add(&together.counts());
+        ran.spent = std::mem::take(&mut *answers.spent());
+        ran.spent.asks(bare.leaves());
+        if let Some(stopper) = &together.stopper {
+            (ran.spent.ran, ran.spent.seen_to) = (stopper.ran(), stopper.seen_to());
+        }
+        ran.spent.heard_after = later.and_then(Later::heard_after);
         ran
     })
 }
@@ -2449,6 +2500,9 @@ mod tests {
             let counts = ran.asked.disk;
             assert_eq!((counts.reads, counts.bytes, counts.kept), (3, 2048, 1));
             assert_eq!((counts.later, counts.at_once), (2, 2));
+            // It let the interrupt come, and waited for the third.
+            assert!(ran.spent.heard_after.is_some() && !ran.spent.stood.is_zero());
+            assert!(ran.spent.ran.is_some());
             let byte = |at: u64| {
                 let mut byte = [0];
                 memory.read(page + at, &mut byte).unwrap();

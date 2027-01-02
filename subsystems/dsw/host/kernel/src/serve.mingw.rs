@@ -278,7 +278,7 @@ impl Serving {
             let mut guest = Guest::new(link, with);
             match host_accept(&mut guest, &own_hello(), HELLO) {
                 Ok(peer) => {
-                    println!("the guest: {} is there", peer.build);
+                    crate::steps::came(&format!("the guest: {} is there", peer.build));
                     self.guest_came(&peer.build, link, with);
                 }
                 Err(why) => {
@@ -293,7 +293,7 @@ impl Serving {
                 let done = heard.and_then(|body| match body {
                     Body::ProgramOpened(_) | Body::ProgramEnded(_) => {
                         checked::program(&body)?;
-                        println!("the guest: {}", told(&body));
+                        crate::steps::came(&format!("the guest: {}", told(&body)));
                         self.answer(body);
                         Ok(())
                     }
@@ -606,14 +606,14 @@ impl<'a> Shown<'a> {
                 let now = (at.right - at.left, at.bottom - at.top, window.density_dpi);
                 if self.sizes.insert(window.task_id, now) != Some(now) {
                     let (width, height, dpi) = now;
-                    println!(
+                    crate::steps::came(&format!(
                         "the guest: the window {} is {width} by {height}, drawn for {dpi} dots an inch{}",
                         window.task_id,
                         match said.maximize_button {
                             Some(_) => "",
                             None => ", without buttons that Windows knows of",
                         }
-                    );
+                    ));
                 }
             }
             Body::WindowRemoved(gone) => {

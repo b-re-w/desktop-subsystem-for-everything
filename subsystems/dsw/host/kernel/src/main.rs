@@ -107,6 +107,16 @@ mod seat;
 #[path = "serve.mingw.rs"]
 mod serve;
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+mod steps;
+/// No kernel runs on another computer yet, so no time is told there.
+#[cfg(not(all(target_arch = "x86_64", any(windows, target_os = "linux"))))]
+mod steps {
+    #[allow(dead_code)]
+    pub fn came(what: &str) {
+        println!("{what}");
+    }
+}
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 mod stopped;
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 mod threads;
@@ -584,6 +594,37 @@ fn end_guest() -> bool {
     stops.as_ref().is_some_and(|stop| stop(Why::Late))
 }
 
+/// Says where the time of a run went.
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+fn told_of(spent: &dsw_nt::start::Spent) {
+    /// How many numbers of one kind are told, those that came most often first.
+    const MOST: usize = 12;
+    if let Some(ran) = spent.ran {
+        println!("its processors ran {ran:?} in all");
+    }
+    let stood = spent.stood;
+    match spent.heard_after {
+        Some(after) => println!(
+            "they waited {stood:?} for the disk, and from {after:?} after the beginning on they had not to"
+        ),
+        None => println!("they waited {stood:?} for the disk, and had to for every request"),
+    }
+    for (what, count, long) in &spent.seen_to {
+        println!("the hypervisor saw to: {what}: {count} times, {long:?}");
+    }
+    let kinds = [
+        ("to ask what it is", &spent.leaves),
+        ("for a register", &spent.registers),
+    ];
+    for (why, all) in kinds {
+        let mut all: Vec<_> = all.iter().collect();
+        all.sort_by_key(|(number, count)| (std::cmp::Reverse(**count), **number));
+        for (number, count) in all.into_iter().take(MOST) {
+            println!("left {why}: {number:#x}: {count} times");
+        }
+    }
+}
+
 /// Ends the way to the guest's programs when it goes.
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 struct Over<'a>(&'a dsw_nt::link::Link);
@@ -666,7 +707,10 @@ fn run(
     let addresses = heard.as_ref().map(heard::Heard::addresses);
     let mut hears = |standing: &_| heard.as_mut().is_none_or(|heard| heard.at(standing));
     let mut begins = |stopper: Option<_>| match stopper {
-        Some(stopper) => stop_when_asked(stopper, asked.seconds, says.clone()),
+        Some(stopper) => {
+            steps::begins(&stopper);
+            stop_when_asked(stopper, asked.seconds, says.clone())
+        }
         None => println!("on this host the run cannot be stopped from outside"),
     };
     for one in &asked.add {
@@ -757,6 +801,7 @@ fn run(
         counts.brought / 1024,
         counts.bringing
     );
+    told_of(&ran.spent);
     // Without a disk there is nobody who would tell of a picture.
     if disk.is_some() {
         picture.tell(asked.picture.as_deref());

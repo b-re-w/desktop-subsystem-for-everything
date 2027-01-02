@@ -319,7 +319,7 @@ fn act(input: &Input, deed: &Deed, size: (u32, u32), user: &mut User) {
 
 /// The input of a guest that starts now, whose user does what `does` says. Its screen has `size` points.
 pub fn user(does: &[Done], size: (u32, u32)) -> Arc<Input> {
-    let input = Input::new(|what| println!("the input's driver: {what}"));
+    let input = Input::new(|what| crate::steps::came(&format!("the input's driver: {what}")));
     let input = Arc::new(input);
     let mut does = does.to_vec();
     does.sort_by_key(|done| done.after);
