@@ -2575,6 +2575,9 @@ mod tests {
         let words = words.bytes_mut().as_mut_ptr();
         // SAFETY: the pages are there until the end of this, and nobody else uses them.
         let asking = unsafe { crate::asks::Asking::new(words, words.add(2 * PAGE as usize)) };
+        // It is said before the first partition is made, and this one has one already.
+        assert!(compartment.rest(Duration::ZERO).unwrap());
+        ASKS.take();
         // SAFETY: as above.
         unsafe { compartment.asks_by(asking) };
         let threads = [(); 6].map(|()| compartment.thread().unwrap());
