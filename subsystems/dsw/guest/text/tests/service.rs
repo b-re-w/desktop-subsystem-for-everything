@@ -147,7 +147,6 @@ struct Scene {
     top: HWND,
     field: HWND,
     manager: ITfThreadMgr,
-    client: u32,
     service: ITfTextInputProcessorEx,
     own: HWND,
 }
@@ -182,7 +181,7 @@ fn scene(kind: PCWSTR) -> Scene {
         (top, field, manager)
     };
     // SAFETY: as above.
-    let (client, service, own) = unsafe {
+    let (service, own) = unsafe {
         let client = manager.Activate().unwrap();
         let _ = SetForegroundWindow(top);
         SetFocus(Some(field)).unwrap();
@@ -190,13 +189,12 @@ fn scene(kind: PCWSTR) -> Scene {
         service.ActivateEx(&manager, client, 0).unwrap();
         let name = PCWSTR(service_class.as_ptr());
         let own = FindWindowExW(Some(HWND_MESSAGE), None, name, None).unwrap();
-        (client, service, own)
+        (service, own)
     };
     Scene {
         top,
         field,
         manager,
-        client,
         service,
         own,
     }
@@ -398,17 +396,43 @@ fn w_fr6_windows_own_editor_is_given_what_is_composed() {
         let (top, field) = editor_of(of).unwrap();
         // SAFETY: a window that may be gone.
         let is_front = unsafe { SetForegroundWindow(top) };
-        let mut times = 0;
-        let is_told = loop {
-            times += 1;
+        let ask = || {
             let (ask, layout) = (WM_INPUTLANGCHANGEREQUEST, LPARAM(0x0409_0409));
             // SAFETY: a message to a window that may be gone.
             let _ = unsafe { PostMessageW(Some(field), ask, WPARAM(0), layout) };
-            let is_told = comes(|agent| agent.editor.kind == Kind::Text);
-            if is_told || times == 3 {
-                break is_told;
-            }
+            comes(|agent| agent.editor.kind == Kind::Text)
         };
+        let mut times = 0;
+        let mut is_told = ask();
+        while !is_told && times < 5 {
+            times += 1;
+            match times {
+                1 => println!("{:?}", dswtext::register::use_it(&[0x0409]).0),
+                2 => {
+                    // SAFETY: a window that may be gone.
+                    unsafe {
+                        println!("{:?}", SetForegroundWindow(GetDesktopWindow()));
+                        println!("{:?}", SetForegroundWindow(top));
+                    }
+                }
+                3 => {
+                    // SAFETY: a window that may be gone.
+                    unsafe {
+                        println!("{:?}", ShowWindow(top, SW_MINIMIZE));
+                        println!("{:?}", ShowWindow(top, SW_RESTORE));
+                    }
+                }
+                4 => {
+                    presses(VK_A);
+                }
+                _ => {
+                    let mut other = std::process::Command::new("notepad.exe").spawn().unwrap();
+                    comes(|_| false);
+                    other.kill().unwrap();
+                }
+            }
+            is_told = ask();
+        }
         println!("in front: {is_front:?}, told: {is_told} behind {times}");
         all_well &= is_told;
         let mut does = |change: Change| {
@@ -425,7 +449,11 @@ fn w_fr6_windows_own_editor_is_given_what_is_composed() {
                 let _ = unsafe { PostMessageW(Some(service), there_is, WPARAM(0), LPARAM(0)) };
             }
             let is_done = comes(|agent| agent.done == 1);
-            std::thread::sleep(std::time::Duration::from_millis(200));
+            // What the app does of it may wait for an answer of this thread.
+            let since = std::time::Instant::now();
+            while since.elapsed().as_millis() < 200 {
+                comes(|_| true);
+            }
             let (text, seen) = (text_there(field), seen(field));
             println!("{what}: done {is_done}, the text is {text:?}, seen {seen:?}");
             all_well &= is_done;
