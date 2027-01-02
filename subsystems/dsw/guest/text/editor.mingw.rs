@@ -33,21 +33,6 @@ fn compartment(context: &ITfContext, name: &windows::core::GUID) -> Option<i32> 
     }
 }
 
-/// Says that this input method is on. Windows gives an app of the older way nothing of one that is off.
-pub fn is_on(manager: &ITfThreadMgr, client: u32) -> Result<()> {
-    let all: ITfCompartmentMgr = manager.cast()?;
-    // SAFETY: Windows' own objects, on their thread, and a number.
-    unsafe {
-        let open = all.GetCompartment(&GUID_COMPARTMENT_KEYBOARD_OPENCLOSE)?;
-        let value = open.GetValue()?;
-        let inside = &value.Anonymous.Anonymous;
-        match inside.vt == VT_I4 && inside.Anonymous.lVal != 0 {
-            true => Ok(()),
-            false => open.SetValue(client, &number(1)),
-        }
-    }
-}
-
 /// The selection, and whether its first end is the one that moves.
 fn selection(ec: u32, context: &ITfContext) -> Result<(ITfRange, bool)> {
     let mut all = [TF_SELECTION::default()];

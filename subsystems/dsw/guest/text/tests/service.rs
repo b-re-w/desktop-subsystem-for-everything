@@ -368,6 +368,7 @@ fn w_fr6_windows_own_editor_is_given_what_is_composed() {
     dswtext::register::add(&[0x0409]).unwrap();
     let (uses, steps) = dswtext::register::use_it(&[0x0409]);
     println!("used: {uses}, {steps:#?}");
+    println!("again: {}", dswtext::register::use_it(&[0x0409]).0);
     let class: Vec<u16> = words::AGENT.encode_utf16().chain([0]).collect();
     // SAFETY: a window of this thread's that nobody sees, and a name that ends with a zero.
     unsafe {
@@ -381,8 +382,8 @@ fn w_fr6_windows_own_editor_is_given_what_is_composed() {
         CreateWindowExW(how, name, none, style, 0, 0, 0, 0, hidden, None, None, None).unwrap();
     }
     let mut all_well = true;
-    for by_key in [false, true, true] {
-        println!("=== by a key: {by_key}");
+    for which in 1..=2 {
+        println!("=== editor {which}");
         let mut editor = std::process::Command::new("notepad.exe").spawn().unwrap();
         let of = editor.id();
         AGENT.set(Agent {
@@ -402,38 +403,10 @@ fn w_fr6_windows_own_editor_is_given_what_is_composed() {
             let _ = unsafe { PostMessageW(Some(field), ask, WPARAM(0), layout) };
             comes(|agent| agent.editor.kind == Kind::Text)
         };
-        let mut times = 0;
-        let mut is_told = ask();
-        while !is_told && times < 5 {
-            times += 1;
-            match times {
-                1 => println!("{:?}", dswtext::register::use_it(&[0x0409]).0),
-                2 => {
-                    // SAFETY: a window that may be gone.
-                    unsafe {
-                        println!("{:?}", SetForegroundWindow(GetDesktopWindow()));
-                        println!("{:?}", SetForegroundWindow(top));
-                    }
-                }
-                3 => {
-                    // SAFETY: a window that may be gone.
-                    unsafe {
-                        println!("{:?}", ShowWindow(top, SW_MINIMIZE));
-                        println!("{:?}", ShowWindow(top, SW_RESTORE));
-                    }
-                }
-                4 => {
-                    presses(VK_A);
-                }
-                _ => {
-                    let mut other = std::process::Command::new("notepad.exe").spawn().unwrap();
-                    comes(|_| false);
-                    other.kill().unwrap();
-                }
-            }
-            is_told = ask();
-        }
-        println!("in front: {is_front:?}, told: {is_told} behind {times}");
+        let is_there = comes(|agent| agent.editor.kind == Kind::Text);
+        println!("told without a request: {is_there}");
+        let is_told = is_there || ask();
+        println!("in front: {is_front:?}, told: {is_told}");
         all_well &= is_told;
         let mut does = |change: Change| {
             let what = format!("{change:?}");
@@ -441,13 +414,9 @@ fn w_fr6_windows_own_editor_is_given_what_is_composed() {
                 (agent.done, agent.waits) = (0, vec![change]);
                 agent.service
             });
-            if by_key {
-                presses(VIRTUAL_KEY(words::KEY));
-            } else {
-                let there_is = words::THERE_IS;
-                // SAFETY: a message without anything to a window that may be gone.
-                let _ = unsafe { PostMessageW(Some(service), there_is, WPARAM(0), LPARAM(0)) };
-            }
+            let there_is = words::THERE_IS;
+            // SAFETY: a message without anything to a window that may be gone.
+            let _ = unsafe { PostMessageW(Some(service), there_is, WPARAM(0), LPARAM(0)) };
             let is_done = comes(|agent| agent.done == 1);
             // What the app does of it may wait for an answer of this thread.
             let since = std::time::Instant::now();

@@ -22,7 +22,10 @@ use windows::Win32::System::LibraryLoader::{
     GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
     GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetFocus, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
+    KEYEVENTF_KEYUP, VIRTUAL_KEY,
+};
 use windows::Win32::UI::TextServices::*;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, FindWindowExW, GetQueueStatus, IsWindow,
@@ -31,7 +34,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_CHAR, WM_COPYDATA, WNDCLASSW,
 };
 
-use crate::editor::{is_on, read, window, Composed};
+use crate::editor::{read, window, Composed};
 use crate::looks::{self, COMPOSED};
 use crate::register::SERVICE;
 use crate::words::{self, Change, Editor};
@@ -72,6 +75,8 @@ struct Thread {
     reads: Cell<bool>,
     /// There was more for it while it waited for the one that changes.
     more: Cell<bool>,
+    /// A key of this one's own stands behind those that the app did not take yet.
+    stands: Cell<bool>,
     /// Why the last change that could not be done was not.
     why: RefCell<String>,
     told: RefCell<Editor>,
@@ -222,6 +227,8 @@ impl Thread {
             let before = std::mem::replace(&mut *self.watched.borrow_mut(), watched);
             drop(before);
             self.reads.set(false);
+            // Keys that waited may have gone elsewhere.
+            self.stands.set(false);
         }
         self.look_at_it();
         self.goes_on();
@@ -338,7 +345,6 @@ impl Thread {
         unsafe {
             let waits = GetQueueStatus(QS_KEY) >> 16;
             if waits & QS_KEY.0 != 0 {
-                // It is heard of when the app takes it.
                 return true;
             }
             let how = PM_NOREMOVE | PM_QS_POSTMESSAGE;
@@ -366,7 +372,25 @@ impl Thread {
     /// Takes the text that the agent has, and puts it into the app.
     fn goes_on(self: &Rc<Self>) {
         if !self.has_key() {
-            self.takes();
+            return self.takes();
+        }
+        // An app of the older way says nothing of most keys that it takes, so one of this one's own goes behind them.
+        if !self.stands.replace(true) {
+            let does = |how| INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: VIRTUAL_KEY(words::KEY),
+                        dwFlags: how,
+                        ..KEYBDINPUT::default()
+                    },
+                },
+            };
+            let both = [does(KEYBD_EVENT_FLAGS(0)), does(KEYEVENTF_KEYUP)];
+            // SAFETY: as many keys as said, of the size said.
+            if unsafe { SendInput(&both, size_of::<INPUT>() as i32) } == 0 {
+                self.stands.set(false);
+            }
         }
     }
 
@@ -386,11 +410,6 @@ impl Thread {
         let Some(context) = self.context() else {
             return self.is_done(count);
         };
-        // An app turns it off as the user comes to another field.
-        let manager = self.manager.borrow().clone();
-        if let Some(Err(why)) = manager.map(|manager| is_on(&manager, self.client.get())) {
-            self.cannot(&format!("it cannot be on: {:#010x}", why.code().0));
-        }
         self.changes.set(true);
         let (own, of) = (Rc::clone(self), context.clone());
         let work = Box::new(move |ec| {
@@ -529,6 +548,7 @@ impl ITfKeyEventSink_Impl for Hears_Impl {
         let is_ours = key.0 == usize::from(words::KEY);
         if is_ours {
             // Every key before this one was taken.
+            self.0.stands.set(false);
             self.0.takes();
         }
         Ok(is_ours.into())
