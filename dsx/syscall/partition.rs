@@ -206,9 +206,15 @@ pub(crate) unsafe trait Hypervisor: Sized + Send + Sync {
     #[cfg(target_arch = "x86_64")]
     fn tables(&self, index: u32) -> [u64; 2];
 
-    /// From here on the processors of this partition, which has none yet, ask each other by `asking`.
+    /// From here on the processors of this partition, which has none yet, ask each other by `asking`. With `beside`
+    /// those of another one still do, and it is left as it is until [`Hypervisor::asks_alone`].
     #[cfg(target_arch = "x86_64")]
-    fn asks_by(&self, asking: crate::asks::Asking);
+    fn asks_by(&self, asking: crate::asks::Asking, beside: bool);
+
+    /// The other partition runs nothing any more, and has the registers of none of its threads. What the processors
+    /// ask by is that of this one's `count` processors now.
+    #[cfg(target_arch = "x86_64")]
+    fn asks_alone(&self, count: u32);
 
     /// Asks processor `index`, whose code runs, to forget all that it looked up, without taking the code out. What
     /// it returns is for [`crate::asks::Asking::heard`]. `None` where nothing runs there, or where that
@@ -734,7 +740,7 @@ impl<H: Hypervisor> Compartment<H> {
             #[cfg(target_arch = "x86_64")]
             if let Some(asking) = self.asking.get() {
                 asking.begins();
-                made.hypervisor.asks_by(*asking);
+                made.hypervisor.asks_by(*asking, false);
             }
             // Before any thread can run on it. What is named from here on finds the partition.
             let way = self.on_the_way();
@@ -842,7 +848,11 @@ impl<H: Hypervisor> Compartment<H> {
         let Some((made, keeps)) = wanted else {
             return Ok(false);
         };
-        let next = Partition::new(self.trap)?;
+        let next: Partition<H> = Partition::new(self.trap)?;
+        #[cfg(target_arch = "x86_64")]
+        if let Some(asking) = self.asking.get() {
+            next.hypervisor.asks_by(*asking, true);
+        }
         let mut known = self.shown_to(&next);
         next.processors.ready(&next.hypervisor, keeps)?;
 
@@ -870,6 +880,11 @@ impl<H: Hypervisor> Compartment<H> {
         partition
             .processors
             .clear(&partition.hypervisor, &self.seats)?;
+        // Not before: a thread that left by a page of its processor's is known by where that page leads.
+        #[cfg(target_arch = "x86_64")]
+        if self.asking.get().is_some() {
+            next.hypervisor.asks_alone(next.processors.made() as u32);
+        }
         for (at, region) in regions.iter_mut() {
             region.there = known.contains_key(at);
         }
@@ -1975,11 +1990,22 @@ mod tests {
     /// The ranges of one call that had pages taken up, and whether to write.
     type TakenUp = (Vec<(u64, u64)>, bool);
 
+    #[cfg(target_arch = "x86_64")]
+    #[derive(Debug, PartialEq)]
+    enum Asks {
+        By { beside: bool },
+        Saved,
+        Alone(u32),
+    }
+
     thread_local! {
         static MEANWHILE: RefCell<Option<Meanwhile>> = const { RefCell::new(None) };
         static MADE: Cell<u32> = const { Cell::new(0) };
         /// What a test does as a processor is made.
         static MAKING: RefCell<Option<Meanwhile>> = const { RefCell::new(None) };
+        /// What partitions were told of how their processors ask, and when registers were taken from one.
+        #[cfg(target_arch = "x86_64")]
+        static ASKS: RefCell<Vec<Asks>> = const { RefCell::new(Vec::new()) };
         /// What another thread does as it makes the next processor.
         static ASIDE: RefCell<Option<Makes>> = const { RefCell::new(None) };
         /// The most processors of a partition, and whether the host refuses to make one.
@@ -2070,6 +2096,8 @@ mod tests {
             Ok(())
         }
         fn save(&self, _: u32) -> Result<(), Error> {
+            #[cfg(target_arch = "x86_64")]
+            ASKS.with_borrow_mut(|asks| asks.push(Asks::Saved));
             Ok(())
         }
         fn put(&self, _: u32, (): &()) -> Result<(), Error> {
@@ -2090,8 +2118,12 @@ mod tests {
             [0; 2]
         }
         #[cfg(target_arch = "x86_64")]
-        fn asks_by(&self, _: crate::asks::Asking) {
-            unreachable!("its compartments have no kernel inside");
+        fn asks_by(&self, _: crate::asks::Asking, beside: bool) {
+            ASKS.with_borrow_mut(|asks| asks.push(Asks::By { beside }));
+        }
+        #[cfg(target_arch = "x86_64")]
+        fn asks_alone(&self, count: u32) {
+            ASKS.with_borrow_mut(|asks| asks.push(Asks::Alone(count)));
         }
         #[cfg(target_arch = "x86_64")]
         fn asks(&self, _: u32) -> Result<Option<u32>, Error> {
@@ -2530,6 +2562,30 @@ mod tests {
             "the partition went while it was used"
         );
         tells.join().unwrap();
+    }
+
+    /// The processors of the partition that takes the place ask each other as those of the one before. What they ask by
+    /// is the one before's until it has no thread's registers any more.
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    fn x_nfr5_the_partition_that_takes_the_place_asks_as_the_one_before() {
+        MOST.set(8);
+        let (compartment, _page) = with_a_page::<false>();
+        let mut words = Pages::new(4);
+        let words = words.bytes_mut().as_mut_ptr();
+        // SAFETY: the pages are there until the end of this, and nobody else uses them.
+        let asking = unsafe { crate::asks::Asking::new(words, words.add(2 * PAGE as usize)) };
+        // SAFETY: as above.
+        unsafe { compartment.asks_by(asking) };
+        let threads = [(); 6].map(|()| compartment.thread().unwrap());
+        drop(threads.each_ref().map(|thread| thread.sit().unwrap()));
+        assert_eq!(ASKS.take(), [Asks::By { beside: false }]);
+        assert_eq!(compartment.sheds_processors(Duration::ZERO), Ok(true));
+        let wanted: Vec<Asks> = std::iter::once(Asks::By { beside: true })
+            .chain([(); 6].map(|()| Asks::Saved))
+            .chain([Asks::Alone(2)])
+            .collect();
+        assert_eq!(ASKS.take(), wanted);
     }
 
     /// The hypervisor gives back what it keeps for processors only with the partition. So one that has some that

@@ -261,6 +261,8 @@ pub struct Partition {
     forgot_at: Box<[AtomicU32]>,
     /// What its processors ask each other by. Nothing before a compartment says so, and where they do not.
     asking: OnceLock<Asking>,
+    /// Another partition's processors ask by it still.
+    asks_beside: AtomicBool,
     /// Where the kernel's own function reads the page that it leaves by. 0 before it did.
     kernels_page: AtomicU64,
     /// What making it took, in a build that says where the time goes.
@@ -1018,6 +1020,7 @@ unsafe impl partition::Hypervisor for Partition {
                     .map(|_| AtomicU32::new(0))
                     .collect(),
                 asking: OnceLock::new(),
+                asks_beside: AtomicBool::new(false),
                 kernels_page: AtomicU64::new(0),
                 steps,
             };
@@ -1220,7 +1223,9 @@ unsafe impl partition::Hypervisor for Partition {
                 // In a computer it waits for the first one's word to begin.
                 self.set_word(index, WHvRegisterInternalActivityState, 0)?;
             }
-            asking.made(index);
+            if !self.asks_beside.load(Ordering::Relaxed) {
+                asking.made(index);
+            }
             let at = u64::from(index) * size_of::<asks::Beside>() as u64;
             if index != 0 && at % 0x1000 == 0 {
                 // As for the first ones (`Compartment::on_way_to_handler`). The first touch does it where this fails.
@@ -1236,9 +1241,18 @@ unsafe impl partition::Hypervisor for Partition {
         self.set_tables(index)
     }
 
-    fn asks_by(&self, asking: Asking) {
+    fn asks_by(&self, asking: Asking, beside: bool) {
+        self.asks_beside.store(beside, Ordering::Relaxed);
         let set = self.asking.set(asking);
         debug_assert!(set.is_ok() && self.inside);
+    }
+
+    fn asks_alone(&self, count: u32) {
+        self.asks_beside.store(false, Ordering::Relaxed);
+        if let Some(asking) = self.asking.get() {
+            asking.begins();
+            (0..count).for_each(|index| asking.made(index));
+        }
     }
 
     fn asks(&self, index: u32) -> Result<Option<u32>, Error> {
@@ -4651,6 +4665,34 @@ mod tests {
                 }
             });
         }
+    }
+
+    /// So it does in a partition that took the place of another one while the thread was out, and from then on.
+    #[test]
+    fn x_nfr5_the_kernels_code_leaves_by_its_page_in_the_partition_that_took_the_place() {
+        if !asks() {
+            return;
+        }
+        with_door(
+            &leaves_by_its_page(),
+            CALLS,
+            |compartment, thread, _, data| {
+                for turn in 0..8 {
+                    thread.set(&[(Reg::Rip, Value::Word(0x40_0000))]).unwrap();
+                    let left = thread.run().unwrap();
+                    assert_eq!(left, Exit::Rings { number: 7 }, "turn {turn}");
+                    if turn == 3 {
+                        let more =
+                            [(); 6].map(|()| compartment.thread(0x40_0000, 0x60_0000).unwrap());
+                        drop(more.each_ref().map(|one| one.host().sit().unwrap()));
+                        let done = compartment.sheds_processors(std::time::Duration::ZERO);
+                        assert_eq!(done, Ok(true));
+                    }
+                    assert_eq!(thread.run().unwrap(), RETURNED, "turn {turn}");
+                    assert_eq!(word(data, LEFT as usize), turn + 1);
+                }
+            },
+        );
     }
 
     #[test]
