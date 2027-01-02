@@ -423,15 +423,41 @@ impl<'a> Bare<'a> {
     }
 
     fn word(&self, name: WHV_REGISTER_NAME) -> Result<u64> {
-        let mut value = Aligned(WHV_REGISTER_VALUE::default());
-        // SAFETY: one name and one value, as the call is told, and any bits are a word.
-        unsafe {
-            check(
-                "WHvGetVirtualProcessorRegisters",
-                WHvGetVirtualProcessorRegisters(self.partition.0, 0, &name, 1, &mut value.0),
-            )?;
-            Ok(value.0.Reg64)
-        }
+        // SAFETY: any bits are a word.
+        self.values([name]).map(|[value]| unsafe { value.0.Reg64 })
+    }
+
+    /// What several registers have, with one call of the host for all of them: each call goes into the host's kernel and
+    /// its hypervisor, and a guest's start has very many.
+    fn values<const N: usize>(&self, names: [WHV_REGISTER_NAME; N]) -> Result<[Aligned; N]> {
+        let mut values = std::array::from_fn(|_| Aligned(WHV_REGISTER_VALUE::default()));
+        // SAFETY: as many names and values as the call is told. Each of them is as long as the platform's own.
+        check("WHvGetVirtualProcessorRegisters", unsafe {
+            WHvGetVirtualProcessorRegisters(
+                self.partition.0,
+                0,
+                names.as_ptr(),
+                N as u32,
+                (&raw mut values).cast(),
+            )
+        })?;
+        Ok(values)
+    }
+
+    /// Gives several registers their words, with one call as well.
+    fn set_words<const N: usize>(&self, all: [(WHV_REGISTER_NAME, u64); N]) -> Result<()> {
+        let names = all.map(|(name, _)| name);
+        let values = all.map(|(_, word)| Aligned(WHV_REGISTER_VALUE { Reg64: word }));
+        // SAFETY: as above.
+        check("WHvSetVirtualProcessorRegisters", unsafe {
+            WHvSetVirtualProcessorRegisters(
+                self.partition.0,
+                0,
+                names.as_ptr(),
+                N as u32,
+                (&raw const values).cast(),
+            )
+        })
     }
 
     pub fn start(&mut self, start: &Start) -> Result<()> {
@@ -739,13 +765,19 @@ impl<'a> Bare<'a> {
                         if leaf == POWER {
                             values[3] |= host_cpuid(leaf, subleaf)[3] & EVEN;
                         }
-                        let on = self.word(WHvX64RegisterCr4)?;
+                        // Only these two say something of what the code turned on.
+                        let on = match leaf {
+                            1 | 7 => self.word(WHvX64RegisterCr4)?,
+                            _ => 0,
+                        };
                         let [eax, ebx, ecx, edx] = described(leaf, subleaf, values, on);
-                        self.set_word(WHvX64RegisterRax, eax.into())?;
-                        self.set_word(WHvX64RegisterRbx, ebx.into())?;
-                        self.set_word(WHvX64RegisterRcx, ecx.into())?;
-                        self.set_word(WHvX64RegisterRdx, edx.into())?;
-                        self.set_word(WHvX64RegisterRip, next)?;
+                        self.set_words([
+                            (WHvX64RegisterRax, eax.into()),
+                            (WHvX64RegisterRbx, ebx.into()),
+                            (WHvX64RegisterRcx, ecx.into()),
+                            (WHvX64RegisterRdx, edx.into()),
+                            (WHvX64RegisterRip, next),
+                        ])?;
                     }
                     WHvRunVpExitReasonMemoryAccess => {
                         let access = &context.Anonymous.MemoryAccess;
@@ -1007,14 +1039,16 @@ impl<'a> Bare<'a> {
             Asked::Port { len, rax, next } => {
                 // Four bytes clear the upper half of the register, and fewer leave the rest.
                 let kept = if len == 4 { 0 } else { rax & !mask(len) };
-                self.set_word(WHvX64RegisterRax, kept | value & mask(len))?;
-                self.set_word(WHvX64RegisterRip, next)
+                self.set_words([
+                    (WHvX64RegisterRax, kept | value & mask(len)),
+                    (WHvX64RegisterRip, next),
+                ])
             }
-            Asked::ReadRegister { next } => {
-                self.set_word(WHvX64RegisterRax, value & mask(4))?;
-                self.set_word(WHvX64RegisterRdx, value >> 32)?;
-                self.set_word(WHvX64RegisterRip, next)
-            }
+            Asked::ReadRegister { next } => self.set_words([
+                (WHvX64RegisterRax, value & mask(4)),
+                (WHvX64RegisterRdx, value >> 32),
+                (WHvX64RegisterRip, next),
+            ]),
             _ => Err(nothing_asked()),
         }
     }
@@ -1035,48 +1069,50 @@ impl<'a> Bare<'a> {
     }
 
     pub fn standing(&self) -> Result<Standing> {
-        let mut code = Aligned(WHV_REGISTER_VALUE::default());
-        // SAFETY: one name and one value, as the call is told, and any bits are a segment.
-        let selector = unsafe {
-            check(
-                "WHvGetVirtualProcessorRegisters",
-                WHvGetVirtualProcessorRegisters(
-                    self.partition.0,
-                    0,
-                    &WHvX64RegisterCs,
-                    1,
-                    &mut code.0,
-                ),
-            )?;
-            code.0.Segment.Selector
+        const NAMES: [WHV_REGISTER_NAME; 20] = [
+            WHvX64RegisterRip,
+            WHvX64RegisterRsp,
+            WHvX64RegisterRflags,
+            WHvX64RegisterRax,
+            WHvX64RegisterRcx,
+            WHvX64RegisterRdx,
+            WHvX64RegisterR8,
+            WHvX64RegisterR9,
+            WHvX64RegisterRbx,
+            WHvX64RegisterRbp,
+            WHvX64RegisterRsi,
+            WHvX64RegisterRdi,
+            WHvX64RegisterR12,
+            WHvX64RegisterR13,
+            WHvX64RegisterR14,
+            WHvX64RegisterR15,
+            WHvX64RegisterCr3,
+            WHvX64RegisterEfer,
+            WHvX64RegisterCr2,
+            WHvX64RegisterCs,
+        ];
+        let values = self.values(NAMES)?;
+        // SAFETY: any bits are a word, and the last one is a segment, of which any bits are a value too.
+        let (words, code) = unsafe {
+            (
+                values.each_ref().map(|value| value.0.Reg64),
+                values[NAMES.len() - 1].0.Segment.Selector,
+            )
         };
-        let stack = self.word(WHvX64RegisterRsp)?;
+        let [at, stack, flags, result, c, d, r8, r9, b, bp, si, di, r12, r13, r14, r15, tables, modes, fault, _] =
+            words;
         self.seen.set(stack);
         Ok(Standing {
-            at: self.word(WHvX64RegisterRip)?,
+            at,
             stack,
-            flags: self.word(WHvX64RegisterRflags)?,
-            result: self.word(WHvX64RegisterRax)?,
-            given: [
-                self.word(WHvX64RegisterRcx)?,
-                self.word(WHvX64RegisterRdx)?,
-                self.word(WHvX64RegisterR8)?,
-                self.word(WHvX64RegisterR9)?,
-            ],
-            kept: [
-                self.word(WHvX64RegisterRbx)?,
-                self.word(WHvX64RegisterRbp)?,
-                self.word(WHvX64RegisterRsi)?,
-                self.word(WHvX64RegisterRdi)?,
-                self.word(WHvX64RegisterR12)?,
-                self.word(WHvX64RegisterR13)?,
-                self.word(WHvX64RegisterR14)?,
-                self.word(WHvX64RegisterR15)?,
-            ],
-            tables: self.word(WHvX64RegisterCr3)?,
-            modes: self.word(WHvX64RegisterEfer)?,
-            fault: self.word(WHvX64RegisterCr2)?,
-            program: selector & 3 != 0,
+            flags,
+            result,
+            given: [c, d, r8, r9],
+            kept: [b, bp, si, di, r12, r13, r14, r15],
+            tables,
+            modes,
+            fault,
+            program: code & 3 != 0,
         })
     }
 }
