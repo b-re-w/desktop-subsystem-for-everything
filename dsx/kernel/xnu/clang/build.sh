@@ -55,6 +55,31 @@ sed -i '0,/^#include "clang\/Sema\//s//#include "clang\/Sema\/Sema.h"\n&/' "$cla
 ln -s SemaExprCXX.cpp "$clang/lib/Sema/SemaTypeTraits.cpp"
 (cd "$clang" && python3 -I "$change/patch.py")
 rm "$clang/lib/Sema/SemaTypeTraits.cpp"
+# LLVM 21 has a function there that names a builtin of a compiler, and the change calls it. What stands here
+# names __alignof__ itself, in the same way.
+python3 -I - "$clang/lib/AST/ItaniumMangle.cpp" <<'PY'
+import sys
+
+file = sys.argv[1]
+with open(file) as source:
+    text = source.read()
+before = "    switch(SAE->getKind()) {\n    case UETT_XnuTypeSignature:"
+if text.count(before) != 1 or "auto MangleExtensionBuiltin" in text:
+    sys.exit("ItaniumMangle.cpp is not as it is known here")
+with open(file, "w") as source:
+    source.write(text.replace(before, """\
+    auto MangleExtensionBuiltin = [&](const UnaryExprOrTypeTraitExpr *E,
+                                      StringRef Name) {
+      Out << 'u' << Name.size() << Name;
+      if (E->isArgumentType())
+        mangleType(E->getArgumentType());
+      else
+        mangleTemplateArgExpr(E->getArgumentExpr());
+      Out << 'E';
+    };
+
+""" + before))
+PY
 cp "$change"/XnuTypeLayout.{cpp,h} "$clang/lib/Sema/"
 sed -i 's/^  SemaExprCXX\.cpp$/&\n  XnuTypeLayout.cpp/' "$clang/lib/Sema/CMakeLists.txt"
 grep -q XnuTypeLayout "$clang/lib/Sema/CMakeLists.txt"
