@@ -272,7 +272,7 @@ impl State {
             bars::forget(&mut window, pictures);
         }
         if window.told.is_some() {
-            self.tell(Body::WindowRemoved(control::TaskRemoved { task_id: id }));
+            self.tell(Body::WindowRemoved(control::GuestWindowRemoved { task_id: id }));
         }
         window.frames.end(self.pictures.as_mut(), window.display);
         self.input_window_gone(id);
@@ -466,7 +466,7 @@ impl State {
                     let display = window.display;
                     let frames = std::mem::take(&mut window.frames);
                     frames.end(self.pictures.as_mut(), display);
-                    self.tell(Body::WindowRemoved(control::TaskRemoved { task_id: id }));
+                    self.tell(Body::WindowRemoved(control::GuestWindowRemoved { task_id: id }));
                     self.input_window_gone(id);
                     if let Some(Window {
                         role: Role::Toplevel(toplevel),
@@ -495,7 +495,7 @@ impl State {
         ));
         let (left, top) = window.place;
         let mut told = WindowUpdated {
-            window: Some(control::TaskUpdated {
+            window: Some(control::GuestWindowUpdated {
                 task_id: id,
                 bounds: Some(rect(left, top, left + width as i32, top + height as i32)),
                 focused: window.activated,

@@ -170,7 +170,7 @@ pub mod tests {
     use super::*;
     use crate::windows::guests::Guest;
     use dsx_guest_windows::types::WindowUpdated;
-    use dsx_protocol::control::{TaskRemoved, TaskUpdated};
+    use dsx_protocol::control::{GuestWindowRemoved, GuestWindowUpdated};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// Counts how often the guest was asked.
@@ -204,9 +204,9 @@ pub mod tests {
     }
 
     pub fn updated(guest: u32, task_id: i32) -> GuestEvent {
-        let window = Some(TaskUpdated {
+        let window = Some(GuestWindowUpdated {
             task_id,
-            ..TaskUpdated::default()
+            ..GuestWindowUpdated::default()
         });
         GuestEvent::Said(
             guest,
@@ -218,7 +218,7 @@ pub mod tests {
     }
 
     pub fn removed(guest: u32, task_id: i32) -> GuestEvent {
-        GuestEvent::Said(guest, Body::WindowRemoved(TaskRemoved { task_id }))
+        GuestEvent::Said(guest, Body::WindowRemoved(GuestWindowRemoved { task_id }))
     }
 
     #[test]
